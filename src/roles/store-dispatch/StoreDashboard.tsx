@@ -66,6 +66,9 @@ export function StoreDashboard() {
     { id: 'locations', icon: <Boxes size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('inventory:rackManagement'), onPress: () => router.push('/(app)/store/locations') },
     { id: 'stock-count', icon: <ClipboardList size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('inventory:stockCount'), onPress: () => router.push('/(app)/store/stock-count') },
     { id: 'dispatch', icon: <Plane size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('inventory:dispatchManifest'), onPress: () => router.push('/(app)/store/dispatch') },
+    { id: 'fabric-trace', icon: <Boxes size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('inventory:fabricTraceability', { defaultValue: 'Fabric Lots' }), onPress: () => router.push('/(app)/store/fabric-traceability') },
+    { id: 'task-inbox', icon: <FileCheck2 size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:smartTaskInbox', { defaultValue: 'Task Inbox' }), onPress: () => router.push('/(app)/tasks/inbox') },
+    { id: 'shift-handover', icon: <ArrowLeftRight size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:shiftHandover', { defaultValue: 'Shift Handover' }), onPress: () => router.push('/(app)/operations/shift-handover') },
   ];
 
   return (

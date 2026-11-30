@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Alert, ScrollView, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -12,10 +12,13 @@ import { AppHeader } from '../../../src/design-system/components/AppHeader';
 import { AppCard } from '../../../src/design-system/components/AppCard';
 import { AppText } from '../../../src/design-system/components/AppText';
 import { AppButton } from '../../../src/design-system/components/AppButton';
+import { FilterBar } from '../../../src/design-system/components/FilterBar';
 import { EmptyState } from '../../../src/design-system/components/EmptyState';
 import { spacing } from '../../../src/design-system/tokens/spacing';
 
 interface ShiftHandoverSummary {
+  shift: string;
+  shiftWindow: string;
   activeJobs: number;
   pendingWipPieces: number;
   openRework: number;
@@ -24,6 +27,12 @@ interface ShiftHandoverSummary {
   criticalExceptions: number;
 }
 
+const SHIFTS = [
+  { key: 'morning', label: 'Morning (06-14)' },
+  { key: 'evening', label: 'Evening (14-22)' },
+  { key: 'overnight', label: 'Overnight (22-06)' },
+];
+
 export default function ShiftHandoverScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -31,18 +40,22 @@ export default function ShiftHandoverScreen() {
   const { tokens } = useThemeStore();
   const { user, isDemoMode } = useAuthStore();
   const { t } = useTranslation(['common', 'production']);
+  const [shift, setShift] = useState('morning');
 
   const query = useQuery({
-    queryKey: ['shift-handover', user?.id, user?.factoryId],
+    queryKey: ['shift-handover', user?.id, user?.factoryId, shift],
     enabled: !isDemoMode && !!user?.factoryId,
-    queryFn: () => apiRequest<ShiftHandoverSummary>(`/workflow/shift-handover?factoryId=${encodeURIComponent(user!.factoryId!)}`),
+    queryFn: () =>
+      apiRequest<ShiftHandoverSummary>(
+        `/workflow/shift-handover?factoryId=${encodeURIComponent(user!.factoryId!)}&shift=${encodeURIComponent(shift)}`,
+      ),
   });
 
   const ackMutation = useMutation({
     mutationFn: () =>
       apiRequest(`/workflow/shift-handover/acknowledge?factoryId=${encodeURIComponent(user!.factoryId!)}`, {
         method: 'POST',
-        body: JSON.stringify({ shiftLabel: 'Incoming Shift' }),
+        body: JSON.stringify({ shiftLabel: `${shift} shift` }),
       }),
     onSuccess: () => {
       invalidateOperationalFlow(queryClient);
@@ -55,11 +68,17 @@ export default function ShiftHandoverScreen() {
   return (
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
       <AppHeader title={t('production:shiftHandover', { defaultValue: 'Shift Handover' })} showBack onBack={() => router.back()} />
+      <View style={{ padding: spacing[4], paddingBottom: spacing[2] }}>
+        <FilterBar options={SHIFTS} selected={shift} onSelect={setShift} />
+      </View>
       <ScrollView contentContainerStyle={{ padding: spacing[4], paddingBottom: insets.bottom + spacing[6] }}>
         {isDemoMode || !d ? (
           <EmptyState title={t('common:noData')} />
         ) : (
           <AppCard padding={spacing[4]}>
+            <AppText variant="label" bold style={{ color: tokens.brand, marginBottom: spacing[2] }}>
+              {`Window: ${d.shiftWindow}`}
+            </AppText>
             <AppText variant="bodySmall">{`Active Jobs: ${d.activeJobs}`}</AppText>
             <AppText variant="bodySmall">{`Pending WIP: ${d.pendingWipPieces} pcs`}</AppText>
             <AppText variant="bodySmall">{`Open Rework: ${d.openRework} pcs`}</AppText>

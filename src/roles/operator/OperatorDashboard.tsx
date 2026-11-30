@@ -67,6 +67,9 @@ export function OperatorDashboard() {
     { id: 'sewing', icon: <Cpu size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:sewingEntry'), onPress: () => router.push('/(app)/operations/sewing-entry') },
     { id: 'kaja', icon: <CircleDot size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:kajaEntry'), onPress: () => router.push('/(app)/operations/kaja-entry') },
     { id: 'ironing', icon: <Flame size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:ironingEntry'), onPress: () => router.push('/(app)/operations/ironing-entry') },
+    { id: 'task-inbox', icon: <CheckCircle2 size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:smartTaskInbox', { defaultValue: 'Task Inbox' }), onPress: () => router.push('/(app)/tasks/inbox') },
+    { id: 'shift-handover', icon: <RotateCcw size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:shiftHandover', { defaultValue: 'Shift Handover' }), onPress: () => router.push('/(app)/operations/shift-handover') },
+    { id: 'machine-maint', icon: <Cpu size={20} color={tokens.warningText} strokeWidth={2.2} />, label: t('production:machineMaintenance', { defaultValue: 'Machine Status' }), onPress: () => router.push('/(app)/operations/machine-maintenance') },
   ];
 
   return (

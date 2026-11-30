@@ -97,6 +97,9 @@ export function QCDashboard() {
     { id: 'measurement', icon: <Ruler size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('quality:measurementCheck'), onPress: () => router.push('/(app)/inspections/measurement') },
     { id: 'evidence', icon: <Camera size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('quality:photoEvidence'), onPress: () => router.push('/(app)/inspections/photo-evidence') },
     { id: 'reinspection', icon: <RefreshCw size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('quality:reinspection'), onPress: () => router.push('/(app)/inspections/reinspection') },
+    { id: 'defect-heatmap', icon: <Target size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('quality:defectHeatmap', { defaultValue: 'Defect Heatmap' }), onPress: () => router.push('/(app)/inspections/defect-heatmap') },
+    { id: 'task-inbox', icon: <Search size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:smartTaskInbox', { defaultValue: 'Task Inbox' }), onPress: () => router.push('/(app)/tasks/inbox') },
+    { id: 'shift-handover', icon: <RefreshCw size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:shiftHandover', { defaultValue: 'Shift Handover' }), onPress: () => router.push('/(app)/operations/shift-handover') },
   ];
 
   return (

@@ -42,14 +42,14 @@ export default function ExceptionCenterScreen() {
   });
 
   const ackMutation = useMutation({
-    mutationFn: (exceptionId: string) =>
-      apiRequest(`/analytics/exceptions/${encodeURIComponent(exceptionId)}/acknowledge?factoryId=${encodeURIComponent(user!.factoryId!)}`, {
+    mutationFn: ({ exceptionId, status }: { exceptionId: string; status: 'acknowledged' | 'escalated' | 'resolved' }) =>
+      apiRequest(`/analytics/exceptions/${encodeURIComponent(exceptionId)}/transition?factoryId=${encodeURIComponent(user!.factoryId!)}`, {
         method: 'POST',
-        body: JSON.stringify({}),
+        body: JSON.stringify({ status }),
       }),
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
       invalidateOperationalFlow(queryClient);
-      Alert.alert(t('common:success'), t('production:exceptionAcknowledged', { defaultValue: 'Exception acknowledged' }));
+      Alert.alert(t('common:success'), `Exception ${vars.status}`);
     },
     onError: (err: Error) => Alert.alert(t('common:error', { defaultValue: 'Error' }), err.message),
   });
@@ -71,14 +71,28 @@ export default function ExceptionCenterScreen() {
             <AppText variant="bodySmall" color="secondary">{item.rootCause}</AppText>
             <AppText variant="caption" style={{ color: tokens.brand, marginTop: spacing[1] }}>{item.recommendedAction}</AppText>
             {['supervisor', 'factory-manager', 'md'].includes(user?.role ?? '') && (
-              <AppButton
-                title={t('common:acknowledge', { defaultValue: 'Acknowledge' })}
-                variant="outline"
-                size="sm"
-                style={{ marginTop: spacing[2] }}
-                disabled={ackMutation.isPending}
-                onPress={() => ackMutation.mutate(item.id)}
-              />
+              <View style={{ flexDirection: 'row', gap: spacing[2], marginTop: spacing[2] }}>
+                <AppButton
+                  title={t('common:acknowledge', { defaultValue: 'Acknowledge' })}
+                  variant="outline"
+                  size="sm"
+                  disabled={ackMutation.isPending}
+                  onPress={() => ackMutation.mutate({ exceptionId: item.id, status: 'acknowledged' })}
+                />
+                <AppButton
+                  title={t('production:escalate', { defaultValue: 'Escalate' })}
+                  variant="outline"
+                  size="sm"
+                  disabled={ackMutation.isPending}
+                  onPress={() => ackMutation.mutate({ exceptionId: item.id, status: 'escalated' })}
+                />
+                <AppButton
+                  title={t('common:resolve', { defaultValue: 'Resolve' })}
+                  size="sm"
+                  disabled={ackMutation.isPending}
+                  onPress={() => ackMutation.mutate({ exceptionId: item.id, status: 'resolved' })}
+                />
+              </View>
             )}
           </AppCard>
         )}

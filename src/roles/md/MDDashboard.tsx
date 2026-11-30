@@ -294,6 +294,46 @@ export function MDDashboard() {
                 label={t('production:workOrders')}
                 onPress={() => router.push('/(app)/jobs')}
               />
+              <DashboardQuickAction
+                icon={<AlertTriangle size={18} color={tokens.warningText} />}
+                label={t('production:exceptionCenter', { defaultValue: 'Exception Center' })}
+                onPress={() => router.push('/(app)/exceptions')}
+              />
+              <DashboardQuickAction
+                icon={<BarChart3 size={18} color={tokens.brand} />}
+                label={t('production:dailyDigest', { defaultValue: 'Daily Digest' })}
+                onPress={() => router.push('/(app)/reports/daily-digest')}
+              />
+              <DashboardQuickAction
+                icon={<TrendingUp size={18} color={tokens.brand} />}
+                label={t('production:lineBalancing', { defaultValue: 'Line Balancing' })}
+                onPress={() => router.push('/(app)/planning/line-balancing')}
+              />
+              <DashboardQuickAction
+                icon={<Scissors size={18} color={tokens.brand} />}
+                label={t('quality:reworkCost', { defaultValue: 'Rework Cost' })}
+                onPress={() => router.push('/(app)/planning/rework-cost')}
+              />
+              <DashboardQuickAction
+                icon={<Zap size={18} color={tokens.brand} />}
+                label={t('production:wipAging', { defaultValue: 'WIP Aging' })}
+                onPress={() => router.push('/(app)/planning/wip-aging')}
+              />
+              <DashboardQuickAction
+                icon={<Building2 size={18} color={tokens.brand} />}
+                label={t('production:skillMatrix', { defaultValue: 'Skill Matrix' })}
+                onPress={() => router.push('/(app)/planning/skills')}
+              />
+              <DashboardQuickAction
+                icon={<AlertTriangle size={18} color={tokens.brand} />}
+                label={t('quality:defectHeatmap', { defaultValue: 'Defect Heatmap' })}
+                onPress={() => router.push('/(app)/inspections/defect-heatmap')}
+              />
+              <DashboardQuickAction
+                icon={<Truck size={18} color={tokens.brand} />}
+                label={t('inventory:fabricTraceability', { defaultValue: 'Fabric Traceability' })}
+                onPress={() => router.push('/(app)/store/fabric-traceability')}
+              />
             </View>
           </>
         ) : null}

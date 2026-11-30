@@ -160,6 +160,16 @@ export function PackingDashboard() {
                 label={t('packing:scanBundleToPack')}
                 onPress={() => router.push('/(app)/(tabs)/scan')}
               />
+              <DashboardQuickAction
+                icon={<Box size={18} color={tokens.brand} />}
+                label={t('production:smartTaskInbox', { defaultValue: 'Task Inbox' })}
+                onPress={() => router.push('/(app)/tasks/inbox')}
+              />
+              <DashboardQuickAction
+                icon={<PackageCheck size={18} color={tokens.brand} />}
+                label={t('production:shiftHandover', { defaultValue: 'Shift Handover' })}
+                onPress={() => router.push('/(app)/operations/shift-handover')}
+              />
             </View>
 
             <DashboardSection title={t('packing:packedCartons')} count={cartonList.length} />

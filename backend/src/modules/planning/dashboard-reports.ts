@@ -4,6 +4,7 @@ import { IsDateString, IsOptional, Matches } from 'class-validator';
 import { CurrentUser } from '../../common/decorators/auth.decorators';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
 import { buildExcelXml, buildPdfBuffer } from '../../common/utilities/document-export';
+import { buildXlsxBuffer } from '../../common/utilities/xlsx-builder';
 import { DatabaseService } from '../../database/database.service';
 import { JobListQuery } from '../jobs/jobs.dto';
 import { factoryScope, jobReadScope, jobScopeParams } from '../jobs/jobs.service';
@@ -324,6 +325,28 @@ export class DashboardController {
     const doc = await this.dashboard.roleExport(user, query);
     return new StreamableFile(Buffer.from(doc.excelXml, 'utf8'), {
       disposition: `attachment; filename="stitchflow-${user.role}-report.xls"`,
+    });
+  }
+
+  @Get('reports/jobs.xlsx')
+  @Header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  async exportXlsx(@CurrentUser() user: AuthenticatedUser, @Query() query: ReportQuery) {
+    const jobs = await this.dashboard.jobs(user, query);
+    const xlsx = buildXlsxBuffer(
+      'Jobs Report',
+      ['Job Code', 'Factory', 'Status', 'Order Qty', 'Cutting Qty', 'Packed Qty', 'Dispatched Qty', 'Target Date'],
+      jobs.map(j => [j.job_code, j.factory_name, j.status, j.order_quantity, j.cut, j.packed, j.dispatched, j.target_date]),
+    );
+    return new StreamableFile(xlsx, { disposition: 'attachment; filename="stitchflow-jobs-report.xlsx"' });
+  }
+
+  @Get('reports/role-export.xlsx')
+  @Header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  async roleExportXlsx(@CurrentUser() user: AuthenticatedUser, @Query() query: ReportQuery) {
+    const doc = await this.dashboard.roleExport(user, query);
+    const xlsx = buildXlsxBuffer(doc.sheetName, doc.headers, doc.rows);
+    return new StreamableFile(xlsx, {
+      disposition: `attachment; filename="stitchflow-${user.role}-report.xlsx"`,
     });
   }
 }

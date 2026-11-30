@@ -66,6 +66,14 @@ export function SupervisorDashboard() {
     { id: 'tag-reprint', icon: <Tag size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:tagReprints'), onPress: () => router.push('/(app)/operations/tag-reprint') },
     { id: 'report-issue', icon: <AlertTriangle size={20} color={tokens.warningText} strokeWidth={2.2} />, label: t('production:reportMachineStoppage') || 'Report Issue', onPress: () => router.push('/(app)/operations/report-issue') },
     { id: 'scan-floor', icon: <ScanLine size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('common:scanBarcode'), onPress: () => router.push('/(app)/(tabs)/scan') },
+    { id: 'task-inbox', icon: <Layers size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:smartTaskInbox', { defaultValue: 'Task Inbox' }), onPress: () => router.push('/(app)/tasks/inbox') },
+    { id: 'exceptions', icon: <AlertTriangle size={20} color={tokens.warningText} strokeWidth={2.2} />, label: t('production:exceptionCenter', { defaultValue: 'Exceptions' }), onPress: () => router.push('/(app)/exceptions') },
+    { id: 'shift-handover', icon: <Scissors size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:shiftHandover', { defaultValue: 'Shift Handover' }), onPress: () => router.push('/(app)/operations/shift-handover') },
+    { id: 'machine-maint', icon: <AlertTriangle size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:machineMaintenance', { defaultValue: 'Machine Maint.' }), onPress: () => router.push('/(app)/operations/machine-maintenance') },
+    { id: 'wip-aging', icon: <Timer size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:wipAging', { defaultValue: 'WIP Aging' }), onPress: () => router.push('/(app)/planning/wip-aging') },
+    { id: 'line-balancing', icon: <Layers size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:lineBalancing', { defaultValue: 'Line Balance' }), onPress: () => router.push('/(app)/planning/line-balancing') },
+    { id: 'skills', icon: <Users size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:skillMatrix', { defaultValue: 'Skill Matrix' }), onPress: () => router.push('/(app)/planning/skills') },
+    { id: 'daily-digest', icon: <ClipboardList size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:dailyDigest', { defaultValue: 'Daily Digest' }), onPress: () => router.push('/(app)/reports/daily-digest') },
   ];
 
   return (

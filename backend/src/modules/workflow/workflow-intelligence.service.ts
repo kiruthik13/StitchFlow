@@ -299,7 +299,14 @@ export class WorkflowIntelligenceService {
     }>(
       `SELECT b.id AS "bundleId", b.barcode AS "bundleCode", j.job_code AS "jobCode",
               s.stage_code AS "stageCode", l.name AS "lineName",
-              p.available, b.created_at::text AS "sinceAt"
+              p.available,
+              COALESCE(
+                (SELECT MAX(bse.created_at)
+                 FROM public.bundle_stage_events bse
+                 JOIN public.job_route_steps prev ON prev.id = bse.step_id
+                 WHERE bse.bundle_id = b.id AND prev.ordinal < s.ordinal),
+                b.created_at
+              )::text AS "sinceAt"
        FROM public.bundle_route_progress p
        JOIN public.bundles b ON b.id = p.bundle_id
        JOIN public.jobs j ON j.id = b.job_id AND j.status = 'active'
@@ -474,7 +481,38 @@ export class WorkflowIntelligenceService {
     });
   }
 
-  async getShiftHandover(user: AuthenticatedUser, factoryId: string) {
+  async transitionException(
+    user: AuthenticatedUser,
+    factoryId: string,
+    exceptionId: string,
+    status: 'assigned' | 'acknowledged' | 'in_progress' | 'escalated' | 'resolved',
+    notes?: string,
+    assigneeUserId?: string,
+  ) {
+    if (!['supervisor', 'factory-manager', 'md'].includes(user.role)) {
+      throw new ForbiddenException('Only Supervisor, Factory Manager, or MD can transition exceptions');
+    }
+    return this.db.withTransaction(async (client) => {
+      await this.audit.record(
+        {
+          organizationId: user.organizationId,
+          factoryId,
+          actorId: user.id,
+          actorEmployeeId: user.employeeId,
+          actorName: user.name,
+          actorRole: user.role,
+          action: `EXCEPTION_${status.toUpperCase()}`,
+          entityType: 'factory',
+          entityId: factoryId,
+          newValues: { exceptionId, status, assigneeUserId: assigneeUserId ?? null, notes: notes?.trim() ?? null },
+        },
+        client,
+      );
+      return { exceptionId, status, factoryId, assigneeUserId: assigneeUserId ?? null };
+    });
+  }
+
+  async getShiftHandover(user: AuthenticatedUser, factoryId: string, shift: 'morning' | 'evening' | 'overnight' = 'morning') {
     const [exceptions, wip] = await Promise.all([
       this.getExceptions(user, factoryId),
       this.getWipAging(user, factoryId),
@@ -498,6 +536,13 @@ export class WorkflowIntelligenceService {
     );
     return {
       factoryId,
+      shift,
+      shiftWindow:
+        shift === 'morning'
+          ? '06:00 - 14:00'
+          : shift === 'evening'
+            ? '14:00 - 22:00'
+            : '22:00 - 06:00 (Overnight)',
       activeJobs: Number(summary?.activeJobs ?? 0),
       pendingWipPieces: wip.totalWipPieces,
       openRework: Number(summary?.openRework ?? 0),
@@ -580,10 +625,25 @@ export class WorkflowIntelligenceController {
     return this.intel.acknowledgeException(user, factoryId, id, body?.notes);
   }
 
+  @Post('analytics/exceptions/:id/transition')
+  @RequirePermissions('CAN_LOOKUP_BARCODE')
+  transitionException(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Query('factoryId', ParseUUIDPipe) factoryId: string,
+    @Body() body: { status: 'assigned' | 'acknowledged' | 'in_progress' | 'escalated' | 'resolved'; notes?: string; assigneeUserId?: string },
+  ) {
+    return this.intel.transitionException(user, factoryId, id, body.status, body.notes, body.assigneeUserId);
+  }
+
   @Get('workflow/shift-handover')
   @RequirePermissions('CAN_LOOKUP_BARCODE')
-  shiftHandover(@CurrentUser() user: AuthenticatedUser, @Query('factoryId', ParseUUIDPipe) factoryId: string) {
-    return this.intel.getShiftHandover(user, factoryId);
+  shiftHandover(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('factoryId', ParseUUIDPipe) factoryId: string,
+    @Query('shift') shift?: 'morning' | 'evening' | 'overnight',
+  ) {
+    return this.intel.getShiftHandover(user, factoryId, shift ?? 'morning');
   }
 
   @Post('workflow/shift-handover/acknowledge')

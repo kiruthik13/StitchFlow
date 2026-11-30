@@ -84,6 +84,15 @@ export function FMDashboard() {
     { id: 'users', icon: <UserCheck size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:floorAccess'), onPress: () => router.push('/(app)/management/users') },
     { id: 'tags', icon: <Tag size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:tagReprints'), onPress: () => router.push('/(app)/management/tags') },
     { id: 'reports', icon: <BarChart3 size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('reports:reports'), onPress: () => router.push('/(app)/(tabs)/reports') },
+    { id: 'exceptions', icon: <RotateCcw size={20} color={tokens.warningText} strokeWidth={2.2} />, label: t('production:exceptionCenter', { defaultValue: 'Exception Center' }), onPress: () => router.push('/(app)/exceptions') },
+    { id: 'line-bal', icon: <BarChart3 size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:lineBalancing', { defaultValue: 'Line Balancing' }), onPress: () => router.push('/(app)/planning/line-balancing') },
+    { id: 'rework-cost', icon: <Scissors size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('quality:reworkCost', { defaultValue: 'Rework Cost' }), onPress: () => router.push('/(app)/planning/rework-cost') },
+    { id: 'skills', icon: <Users size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:skillMatrix', { defaultValue: 'Skill Matrix' }), onPress: () => router.push('/(app)/planning/skills') },
+    { id: 'wip-aging', icon: <Timer size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:wipAging', { defaultValue: 'WIP Aging' }), onPress: () => router.push('/(app)/planning/wip-aging') },
+    { id: 'digest', icon: <BarChart3 size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:dailyDigest', { defaultValue: 'Daily Digest' }), onPress: () => router.push('/(app)/reports/daily-digest') },
+    { id: 'machines', icon: <Truck size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:machineMaintenance', { defaultValue: 'Machine Maint.' }), onPress: () => router.push('/(app)/operations/machine-maintenance') },
+    { id: 'bulk-import', icon: <Plus size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:bulkImport', { defaultValue: 'Bulk Import' }), onPress: () => router.push('/(app)/jobs/import' as never) },
+    { id: 'style-images', icon: <FolderKanban size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:styleImages', { defaultValue: 'Style Images' }), onPress: () => router.push('/(app)/masters/style-image' as never) },
   ];
 
   return (
