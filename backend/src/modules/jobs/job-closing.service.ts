@@ -93,7 +93,7 @@ export class JobClosingService {
             COALESCE(SUM(c.quantity) FILTER (WHERE d.dispatched_at IS NOT NULL), 0) AS dispatched
           FROM public.bundle_cartons c LEFT JOIN public.carton_dispatch d ON d.carton_id = c.id WHERE c.bundle_id = b.id
         ) shipping
-        WHERE b.job_id = $1`, [jobId]);
+        WHERE b.job_id = $1 AND b.status = 'active'`, [jobId]);
       if (Number(rollup.allocated) !== job.order_quantity || rollup.unsettled) {
         throw new ConflictException({
           errorCode: 'ERR_JOB_UNRECONCILED',

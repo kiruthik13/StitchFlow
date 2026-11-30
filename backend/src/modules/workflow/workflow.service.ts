@@ -299,7 +299,7 @@ export class WorkflowService {
     const { rows: [bundle] } = await client.query<BundleScope>(`
       SELECT b.id, b.quantity, j.id AS job_id, j.status, f.id AS factory_id
       FROM public.bundles b JOIN public.jobs j ON j.id = b.job_id JOIN public.factories f ON f.id = j.factory_id
-      WHERE ${factoryScope} AND b.id = $4 FOR UPDATE OF b, j`, [...jobScopeParams(user), id]);
+      WHERE ${factoryScope} AND b.id = $4 AND b.status = 'active' FOR UPDATE OF b, j`, [...jobScopeParams(user), id]);
     if (!bundle) throw new NotFoundException('Bundle not found');
     return bundle;
   }

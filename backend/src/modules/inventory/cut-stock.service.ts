@@ -312,7 +312,7 @@ export class CutStockService {
       JOIN public.production_lines l ON l.id = j.line_id AND l.factory_id = f.id AND l.is_active
       JOIN public.departments d ON d.id = l.department_id AND d.is_active
       JOIN public.units u ON u.id = d.unit_id AND u.factory_id = f.id AND u.is_active
-      WHERE ${factoryScope} AND b.id = $4 FOR UPDATE OF b, j`,
+      WHERE ${factoryScope} AND b.id = $4 AND b.status = 'active' FOR UPDATE OF b, j`,
       [...jobScopeParams(user), bundleId, locationId]);
     if (!scope) throw new NotFoundException('Bundle or location not found for your factory');
     return scope;

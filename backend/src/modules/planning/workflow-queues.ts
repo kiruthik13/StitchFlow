@@ -59,6 +59,7 @@ export class WorkflowQueuesService {
           COALESCE(q.released, 0) AS released
         FROM public.bundles b JOIN scoped j ON j.id = b.job_id
         LEFT JOIN public.bundle_quality_balances q ON q.bundle_id = b.id
+        WHERE b.status = 'active'
       ), data AS (
         SELECT s.stage_code AS key, s.ordinal,
           COALESCE(SUM(p.available), 0)::text AS pending,

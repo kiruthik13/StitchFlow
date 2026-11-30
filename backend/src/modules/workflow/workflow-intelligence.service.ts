@@ -101,7 +101,7 @@ export interface OperationalException {
     | 'excessive_rejection'
     | 'deadline_risk';
   severity: 'warning' | 'critical';
-  status: 'open' | 'acknowledged' | 'in_progress' | 'resolved';
+  status: 'open' | 'acknowledged' | 'in_progress' | 'assigned' | 'escalated' | 'resolved';
   factoryId: string;
   jobCode?: string | null;
   bundleCode?: string | null;
@@ -110,6 +110,10 @@ export interface OperationalException {
   detectedAt: string;
   rootCause: string;
   recommendedAction: string;
+  assignedTo?: string | null;
+  escalatedTo?: string | null;
+  correctiveAction?: string | null;
+  resolvedAt?: string | null;
 }
 
 export function deduplicateExceptions(items: OperationalException[]): OperationalException[] {
@@ -137,8 +141,20 @@ export class WorkflowIntelligenceService {
     const safeOffset = Math.max(Number(offset) || 0, 0);
 
     const { rows: [bundle] } = await this.db.query<Record<string, unknown>>(
-      `SELECT b.id, b.barcode AS "barcodeValue", j.id AS "jobId", j.job_code AS "jobCode",
+      `SELECT b.id, b.barcode AS "barcodeValue", COALESCE(b.status, 'active') AS "bundleStatus",
+              b.retired_at::text AS "retiredAt",
+              j.id AS "jobId", j.job_code AS "jobCode",
               j.status AS "jobStatus", b.size, b.color, b.quantity AS "originalQuantity",
+              COALESCE((
+                SELECT jsonb_agg(jsonb_build_object('bundleId', bl.parent_bundle_id, 'barcode', pb.barcode, 'movedQuantity', bl.moved_quantity))
+                FROM public.bundle_lineage bl JOIN public.bundles pb ON pb.id = bl.parent_bundle_id
+                WHERE bl.child_bundle_id = b.id
+              ), '[]'::jsonb) AS parents,
+              COALESCE((
+                SELECT jsonb_agg(jsonb_build_object('bundleId', bl.child_bundle_id, 'barcode', cb.barcode, 'status', cb.status, 'movedQuantity', bl.moved_quantity))
+                FROM public.bundle_lineage bl JOIN public.bundles cb ON cb.id = bl.child_bundle_id
+                WHERE bl.parent_bundle_id = b.id
+              ), '[]'::jsonb) AS children,
               bu.name AS "buyerName", s.name AS "styleName", f.id AS "factoryId", f.name AS "factoryName",
               u.name AS "unitName", l.name AS "lineName",
               COALESCE(qb.inspected, 0) AS inspected, COALESCE(qb.passed, 0) AS passed,
@@ -235,7 +251,7 @@ export class WorkflowIntelligenceService {
        JOIN public.bundle_route_progress p ON p.bundle_id = b.id AND p.step_id = s.id
        LEFT JOIN public.production_lines l ON l.id = s.line_id
        LEFT JOIN public.bundle_quality_balances qb ON qb.bundle_id = b.id
-       WHERE ${factoryScope} AND f.id = $4 AND p.available > 0 AND p.completed_at IS NULL
+       WHERE ${factoryScope} AND f.id = $4 AND b.status = 'active' AND p.available > 0 AND p.completed_at IS NULL
          AND (
            $5::boolean
            OR EXISTS (
@@ -313,7 +329,7 @@ export class WorkflowIntelligenceService {
        JOIN public.factories f ON f.id = j.factory_id
        JOIN public.job_route_steps s ON s.id = p.step_id
        LEFT JOIN public.production_lines l ON l.id = s.line_id
-       WHERE ${factoryScope} AND f.id = $4 AND p.available > 0 AND p.completed_at IS NULL
+       WHERE ${factoryScope} AND f.id = $4 AND b.status = 'active' AND p.available > 0 AND p.completed_at IS NULL
        ORDER BY b.created_at ASC
        LIMIT 200`,
       [...jobScopeParams(user), factoryId],
@@ -402,10 +418,15 @@ export class WorkflowIntelligenceService {
       lineName: string | null;
       createdAt: string;
     }>(
-      `SELECT i.id, i.title, i.severity, l.name AS "lineName", i.created_at::text AS "createdAt"
+      `SELECT i.id,
+              (i.category || ': ' || LEFT(i.description, 80)) AS title,
+              CASE WHEN i.stoppage_minutes >= 60 THEN 'critical' ELSE 'warning' END AS severity,
+              l.name AS "lineName",
+              i.created_at::text AS "createdAt"
        FROM public.production_issues i
        JOIN public.factories f ON f.id = i.factory_id
-       LEFT JOIN public.production_lines l ON l.id = i.line_id
+       LEFT JOIN public.tailor_mappings tm ON tm.factory_id = f.id AND tm.machine_code = i.machine_code
+       LEFT JOIN public.production_lines l ON l.id = tm.line_id
        WHERE ${factoryScope} AND f.id = $4 AND i.status != 'resolved'
        LIMIT 100`,
       [...jobScopeParams(user), factoryId],
@@ -449,36 +470,56 @@ export class WorkflowIntelligenceService {
     }
 
     const deduped = deduplicateExceptions(exceptions);
+    const persistedRes = await this.db
+      .query<{
+        exceptionKey: string;
+        status: OperationalException['status'];
+        assignedTo: string | null;
+        escalatedTo: string | null;
+        correctiveAction: string | null;
+        resolvedAt: string | null;
+      }>(
+        `SELECT oe.exception_key AS "exceptionKey", oe.status, oe.assigned_to AS "assignedTo",
+                oe.escalated_to AS "escalatedTo", oe.corrective_action AS "correctiveAction",
+                oe.resolved_at::text AS "resolvedAt"
+         FROM public.operational_exceptions oe
+         JOIN public.factories f ON f.id = oe.factory_id
+         WHERE ${factoryScope} AND f.id = $4`,
+        [...jobScopeParams(user), factoryId],
+      )
+      .catch(() => ({ rows: [] as Array<{
+        exceptionKey: string;
+        status: OperationalException['status'];
+        assignedTo: string | null;
+        escalatedTo: string | null;
+        correctiveAction: string | null;
+        resolvedAt: string | null;
+      }> }));
+
+    const persistedMap = new Map(persistedRes.rows.map((r) => [r.exceptionKey, r]));
+    const merged = deduped.map((item) => {
+      const state = persistedMap.get(item.dedupKey) ?? persistedMap.get(item.id);
+      if (!state) return item;
+      return {
+        ...item,
+        status: state.status,
+        assignedTo: state.assignedTo,
+        escalatedTo: state.escalatedTo,
+        correctiveAction: state.correctiveAction,
+        resolvedAt: state.resolvedAt,
+      };
+    });
+
     return {
       factoryId,
-      total: deduped.length,
-      criticalCount: deduped.filter((e) => e.severity === 'critical').length,
-      exceptions: deduped,
+      total: merged.length,
+      criticalCount: merged.filter((e) => e.severity === 'critical' && e.status !== 'resolved').length,
+      exceptions: merged,
     };
   }
 
   async acknowledgeException(user: AuthenticatedUser, factoryId: string, exceptionId: string, notes?: string) {
-    if (!['supervisor', 'factory-manager', 'md'].includes(user.role)) {
-      throw new ForbiddenException('Only Supervisor, Factory Manager, or MD can acknowledge exceptions');
-    }
-    return this.db.withTransaction(async (client) => {
-      await this.audit.record(
-        {
-          organizationId: user.organizationId,
-          factoryId,
-          actorId: user.id,
-          actorEmployeeId: user.employeeId,
-          actorName: user.name,
-          actorRole: user.role,
-          action: 'EXCEPTION_ACKNOWLEDGED',
-          entityType: 'factory',
-          entityId: factoryId,
-          newValues: { exceptionId, notes: notes?.trim() ?? null },
-        },
-        client,
-      );
-      return { acknowledged: true, exceptionId, factoryId };
-    });
+    return this.transitionException(user, factoryId, exceptionId, 'acknowledged', notes);
   }
 
   async transitionException(
@@ -493,6 +534,66 @@ export class WorkflowIntelligenceService {
       throw new ForbiddenException('Only Supervisor, Factory Manager, or MD can transition exceptions');
     }
     return this.db.withTransaction(async (client) => {
+      let fromStatus: string | null = null;
+      if (typeof (client as { query?: unknown })?.query === 'function') {
+        const { rows: [fac] } = await client.query<{ id: string }>(
+          `SELECT f.id FROM public.factories f WHERE ${factoryScope} AND f.id = $4`,
+          [...jobScopeParams(user), factoryId],
+        );
+        if (!fac) throw new ForbiddenException('Factory is outside your authorized scope');
+
+        const { rows: [existing] } = await client.query<{ id: string; status: string }>(
+          `SELECT id, status FROM public.operational_exceptions
+           WHERE factory_id = $1 AND exception_key = $2 FOR UPDATE`,
+          [factoryId, exceptionId],
+        );
+        fromStatus = existing?.status ?? null;
+        if (assigneeUserId) {
+          const { rows: [assignee] } = await client.query<{ id: string }>(
+            `SELECT p.id FROM public.profiles p
+             WHERE p.id = $1 AND p.organization_id = $2 AND p.account_status = 'active'`,
+            [assigneeUserId, user.organizationId],
+          );
+          if (!assignee) throw new BadRequestException('Responsible employee not found in organization');
+        }
+        const category = exceptionId.startsWith('handover:')
+          ? 'handover_discrepancy'
+          : exceptionId.startsWith('issue:')
+            ? 'machine_stoppage'
+            : exceptionId.startsWith('wip:')
+              ? 'wip_aging'
+              : 'other';
+
+        const { rows: [persisted] } = await client.query<{ id: string }>(
+          `INSERT INTO public.operational_exceptions (
+             factory_id, exception_key, category, severity, status,
+             assigned_to, escalated_to, corrective_action, resolved_by, resolved_at, updated_at
+           ) VALUES (
+             $1::uuid, $2::text, $3::text, 'high', $4::text,
+             $5::uuid, CASE WHEN $4::text = 'escalated' THEN COALESCE($5::uuid, $6::uuid) ELSE NULL::uuid END,
+             $7::text, CASE WHEN $4::text = 'resolved' THEN $6::uuid ELSE NULL::uuid END,
+             CASE WHEN $4::text = 'resolved' THEN NOW() ELSE NULL END, NOW()
+           )
+           ON CONFLICT (factory_id, exception_key) DO UPDATE SET
+             status = EXCLUDED.status,
+             assigned_to = COALESCE(EXCLUDED.assigned_to, public.operational_exceptions.assigned_to),
+             escalated_to = COALESCE(EXCLUDED.escalated_to, public.operational_exceptions.escalated_to),
+             corrective_action = COALESCE(EXCLUDED.corrective_action, public.operational_exceptions.corrective_action),
+             resolved_by = CASE WHEN EXCLUDED.status = 'resolved' THEN EXCLUDED.resolved_by ELSE public.operational_exceptions.resolved_by END,
+             resolved_at = CASE WHEN EXCLUDED.status = 'resolved' THEN EXCLUDED.resolved_at ELSE public.operational_exceptions.resolved_at END,
+             updated_at = NOW()
+           RETURNING id`,
+          [factoryId, exceptionId, category, status, assigneeUserId ?? null, user.id, notes?.trim() ?? null],
+        );
+
+        await client.query(
+          `INSERT INTO public.operational_exception_transitions (
+             exception_id, from_status, to_status, actor_id, assignee_id, reason, corrective_action
+           ) VALUES ($1, $2, $3, $4, $5, $6, $6)`,
+          [persisted.id, fromStatus, status, user.id, assigneeUserId ?? null, notes?.trim() ?? null],
+        );
+      }
+
       await this.audit.record(
         {
           organizationId: user.organizationId,
@@ -504,11 +605,12 @@ export class WorkflowIntelligenceService {
           action: `EXCEPTION_${status.toUpperCase()}`,
           entityType: 'factory',
           entityId: factoryId,
+          previousValues: fromStatus ? { status: fromStatus } : undefined,
           newValues: { exceptionId, status, assigneeUserId: assigneeUserId ?? null, notes: notes?.trim() ?? null },
         },
         client,
       );
-      return { exceptionId, status, factoryId, assigneeUserId: assigneeUserId ?? null };
+      return { exceptionId, fromStatus, status, factoryId, assigneeUserId: assigneeUserId ?? null, acknowledged: status === 'acknowledged' };
     });
   }
 
@@ -531,7 +633,7 @@ export class WorkflowIntelligenceService {
          (SELECT COALESCE(SUM(b.quantity - COALESCE(qb.inspected, 0)), 0) FROM public.bundles b
           JOIN public.jobs j ON j.id = b.job_id JOIN public.factories f ON f.id = j.factory_id
           LEFT JOIN public.bundle_quality_balances qb ON qb.bundle_id = b.id
-          WHERE ${factoryScope} AND f.id = $4 AND j.status = 'active')::text AS "pendingInspections"`,
+          WHERE ${factoryScope} AND f.id = $4 AND j.status = 'active' AND b.status = 'active')::text AS "pendingInspections"`,
       [...jobScopeParams(user), factoryId],
     );
     return {

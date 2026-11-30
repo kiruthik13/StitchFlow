@@ -44,11 +44,11 @@ const dashboardMetrics = `
   FROM scoped j
   LEFT JOIN LATERAL (
     SELECT SUM(e.quantity) AS quantity FROM public.cutting_output_events e
-    JOIN public.bundles b ON b.id = e.bundle_id WHERE b.job_id = j.id
+    JOIN public.bundles b ON b.id = e.bundle_id WHERE b.job_id = j.id AND b.status = 'active'
   ) cutting ON true
   LEFT JOIN LATERAL (
     SELECT SUM(q.inspected) AS inspected, SUM(q.rework) AS rework, SUM(q.rejected) AS rejected, SUM(q.released) AS released
-    FROM public.bundle_quality_balances q JOIN public.bundles b ON b.id = q.bundle_id WHERE b.job_id = j.id
+    FROM public.bundle_quality_balances q JOIN public.bundles b ON b.id = q.bundle_id WHERE b.job_id = j.id AND b.status = 'active'
   ) quality ON true
   LEFT JOIN LATERAL (
     SELECT SUM(c.quantity) AS packed, SUM(c.quantity) FILTER (WHERE d.dispatched_at IS NOT NULL) AS dispatched
@@ -129,7 +129,7 @@ export class DashboardService {
          JOIN public.jobs j ON j.id = b.job_id
          JOIN public.factories f ON f.id = j.factory_id
          LEFT JOIN public.bundle_quality_balances q ON q.bundle_id = b.id
-         WHERE ${jobReadScope} AND ($4::uuid IS NULL OR j.factory_id = $4)
+         WHERE ${jobReadScope} AND b.status = 'active' AND ($4::uuid IS NULL OR j.factory_id = $4)
          ORDER BY b.created_at DESC LIMIT 100`,
         [...jobScopeParams(user), query.factoryId ?? null],
       );
@@ -168,7 +168,7 @@ export class DashboardService {
          JOIN public.jobs j ON j.id = b.job_id
          JOIN public.factories f ON f.id = j.factory_id
          LEFT JOIN public.bundle_quality_balances q ON q.bundle_id = b.id
-         WHERE ${jobReadScope} AND ($4::uuid IS NULL OR j.factory_id = $4)
+         WHERE ${jobReadScope} AND b.status = 'active' AND ($4::uuid IS NULL OR j.factory_id = $4)
          ORDER BY b.created_at DESC LIMIT 100`,
         [...jobScopeParams(user), query.factoryId ?? null],
       );

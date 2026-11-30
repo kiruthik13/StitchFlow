@@ -13,12 +13,23 @@ import {
   Put,
   Query,
   Body,
+  ServiceUnavailableException,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { ApiBearerAuth, ApiConsumes, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsBoolean, IsEmail, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength, Matches } from 'class-validator';
+import { randomUUID } from 'crypto';
 import { CurrentUser, RequirePermissions } from '../../common/decorators/auth.decorators';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
+import {
+  buildStyleImageObjectPath,
+  STYLE_IMAGE_BUCKET,
+  StyleImageFileInput,
+  validateStyleImageFile,
+} from '../../common/utilities/style-image.util';
 import { DatabaseService } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { FactoryQuery } from './jobs.dto';
@@ -468,6 +479,139 @@ export class SpecializedMastersService {
       return row;
     });
   }
+
+  /** Uploads/replaces a private style reference image in stitchflow-style-images and cleans up orphan paths. */
+  async uploadStyleImage(user: AuthenticatedUser, styleId: string, file: StyleImageFileInput | undefined) {
+    if (!['md', 'factory-manager', 'supervisor'].includes(user.role)) {
+      throw new ForbiddenException('Only MD, Factory Manager, or Supervisor can upload style images');
+    }
+    const image = validateStyleImageFile(file);
+    let storage: ReturnType<DatabaseService['getSupabaseAdmin']>['storage'];
+    try {
+      storage = this.db.getSupabaseAdmin().storage;
+    } catch {
+      throw new ServiceUnavailableException('Private Storage service is not configured for style images');
+    }
+
+    const { rows: [style] } = await this.db.query<{
+      id: string;
+      factory_id: string;
+      code: string;
+      name: string;
+      image_path: string | null;
+    }>(
+      `SELECT s.id, s.factory_id, s.code, s.name, s.image_path
+       FROM public.garment_styles s
+       JOIN public.factories f ON f.id = s.factory_id
+       WHERE ${factoryScope} AND s.id = $4 AND s.is_active = true`,
+      [...jobScopeParams(user), styleId],
+    );
+    if (!style) throw new NotFoundException('Garment style not found in authorized factory scope');
+
+    const objectPath = buildStyleImageObjectPath(style.factory_id, style.id, randomUUID(), image.extension);
+    const { error: uploadError } = await storage.from(STYLE_IMAGE_BUCKET).upload(objectPath, file!.buffer, {
+      contentType: image.contentType,
+      upsert: false,
+    });
+    if (uploadError) {
+      throw new ServiceUnavailableException(`Failed to store style image: ${uploadError.message}`);
+    }
+
+    try {
+      const updated = await this.db.withTransaction(async (client) => {
+        const { rows: [row] } = await client.query<{
+          id: string;
+          factoryId: string;
+          code: string;
+          name: string;
+          imagePath: string;
+          imageMimeType: string;
+          imageSizeBytes: number;
+          imageUpdatedAt: string;
+        }>(
+          `UPDATE public.garment_styles
+           SET image_path = $2,
+               image_mime_type = $3,
+               image_size_bytes = $4,
+               image_sha256 = $5,
+               image_updated_at = NOW(),
+               image_updated_by = $6
+           WHERE id = $1
+           RETURNING id, factory_id AS "factoryId", code, name, image_path AS "imagePath",
+                     image_mime_type AS "imageMimeType", image_size_bytes AS "imageSizeBytes",
+                     image_updated_at::text AS "imageUpdatedAt"`,
+          [style.id, objectPath, image.contentType, image.sizeBytes, image.sha256, user.id],
+        );
+        await this.audit.record(
+          {
+            organizationId: user.organizationId,
+            factoryId: style.factory_id,
+            actorId: user.id,
+            actorEmployeeId: user.employeeId,
+            actorName: user.name,
+            actorRole: user.role,
+            action: 'STYLE_IMAGE_UPDATED',
+            entityType: 'garment_style',
+            entityId: style.id,
+            previousValues: style.image_path ? { imagePath: style.image_path } : undefined,
+            newValues: { imagePath: objectPath, mimeType: image.contentType, sizeBytes: image.sizeBytes, sha256: image.sha256 },
+          },
+          client,
+        );
+        return row;
+      });
+
+      if (style.image_path && style.image_path !== objectPath) {
+        await storage.from(STYLE_IMAGE_BUCKET).remove([style.image_path]).catch(() => undefined);
+      }
+      return updated;
+    } catch (err) {
+      await storage.from(STYLE_IMAGE_BUCKET).remove([objectPath]).catch(() => undefined);
+      throw err;
+    }
+  }
+
+  /** Returns a short-lived signed URL for an authorized factory user to view a garment style image. */
+  async getStyleImageSignedUrl(user: AuthenticatedUser, styleId: string) {
+    const { rows: [style] } = await this.db.query<{
+      id: string;
+      factory_id: string;
+      code: string;
+      name: string;
+      image_path: string | null;
+      image_mime_type: string | null;
+      image_updated_at: string | null;
+    }>(
+      `SELECT s.id, s.factory_id, s.code, s.name, s.image_path, s.image_mime_type, s.image_updated_at::text
+       FROM public.garment_styles s
+       JOIN public.factories f ON f.id = s.factory_id
+       WHERE ${factoryScope} AND s.id = $4`,
+      [...jobScopeParams(user), styleId],
+    );
+    if (!style) throw new NotFoundException('Garment style not found in authorized factory scope');
+    if (!style.image_path) {
+      return { styleId: style.id, code: style.code, name: style.name, signedUrl: null, imagePath: null };
+    }
+    let storage: ReturnType<DatabaseService['getSupabaseAdmin']>['storage'];
+    try {
+      storage = this.db.getSupabaseAdmin().storage;
+    } catch {
+      throw new ServiceUnavailableException('Private Storage service is not configured for signed image access');
+    }
+    const { data, error } = await storage.from(STYLE_IMAGE_BUCKET).createSignedUrl(style.image_path, 300);
+    if (error || !data?.signedUrl) {
+      throw new ServiceUnavailableException('Unable to generate signed style image URL');
+    }
+    return {
+      styleId: style.id,
+      code: style.code,
+      name: style.name,
+      signedUrl: data.signedUrl,
+      mimeType: style.image_mime_type,
+      updatedAt: style.image_updated_at,
+      expiresInSeconds: 300,
+    };
+  }
 }
 
 @ApiTags('Masters')
@@ -553,5 +697,23 @@ export class SpecializedMastersController {
   @RequirePermissions('CAN_MANAGE_JOBS')
   upsertConfig(@CurrentUser() user: AuthenticatedUser, @Body() body: ConfigUpsertInput) {
     return this.masters.upsertConfig(user, body);
+  }
+
+  @Post('styles/:id/image')
+  @ApiConsumes('multipart/form-data')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }))
+  @RequirePermissions('CAN_MANAGE_JOBS')
+  uploadStyleImage(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @UploadedFile() file: StyleImageFileInput,
+  ) {
+    return this.masters.uploadStyleImage(user, id, file);
+  }
+
+  @Get('styles/:id/image-url')
+  @RequirePermissions('CAN_LOOKUP_BARCODE')
+  getStyleImageUrl(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.masters.getStyleImageSignedUrl(user, id);
   }
 }

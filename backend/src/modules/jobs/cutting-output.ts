@@ -47,7 +47,7 @@ export class CuttingOutputService {
           AND a.factory_id = f.id AND a.line_id = l.id AND a.department_id = d.id AND a.unit_id = u.id
         JOIN public.profiles p ON p.id = a.profile_id AND p.organization_id = f.organization_id
           AND p.role_code = 'operator' AND p.account_status = 'active'
-        WHERE p.id = $1 AND f.organization_id = $2 AND b.id = $3 AND 'Cutting' = ANY(l.stages)
+        WHERE p.id = $1 AND f.organization_id = $2 AND b.id = $3 AND b.status = 'active' AND 'Cutting' = ANY(l.stages)
         ORDER BY a.is_primary DESC, a.id LIMIT 1 FOR UPDATE OF b, j
         FOR SHARE OF c, a, p`, [user.id, user.organizationId, input.bundleId]);
       if (!scope) throw new ForbiddenException('No active cutting assignment covers this bundle');

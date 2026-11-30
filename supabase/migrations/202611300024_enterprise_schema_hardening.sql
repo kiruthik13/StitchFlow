@@ -197,7 +197,9 @@ BEGIN
   SELECT COALESCE(SUM(bfl.allocated_quantity), 0)
   INTO v_already_allocated
   FROM public.bundle_fabric_lots bfl
-  WHERE bfl.material_movement_id = NEW.material_movement_id;
+  JOIN public.bundles b ON b.id = bfl.bundle_id
+  WHERE bfl.material_movement_id = NEW.material_movement_id
+    AND b.status = 'active';
 
   IF v_already_allocated + NEW.allocated_quantity > v_movement_qty THEN
     RAISE EXCEPTION 'Fabric allocation (% + %) exceeds issued material quantity (%)',
@@ -408,7 +410,7 @@ CREATE TABLE public.operational_exceptions (
   category text NOT NULL CHECK (category IN ('handover_discrepancy', 'machine_stoppage', 'wip_aging', 'quality_alert', 'material_shortage', 'other')),
   severity text NOT NULL CHECK (severity IN ('low', 'medium', 'high', 'critical')),
   status text NOT NULL DEFAULT 'open'
-    CHECK (status IN ('open', 'acknowledged', 'assigned', 'escalated', 'resolved')),
+    CHECK (status IN ('open', 'acknowledged', 'in_progress', 'assigned', 'escalated', 'resolved')),
   assigned_to uuid REFERENCES public.profiles(id),
   escalated_to uuid REFERENCES public.profiles(id),
   corrective_action text CHECK (corrective_action IS NULL OR length(btrim(corrective_action)) <= 1000),
@@ -424,8 +426,8 @@ CREATE TABLE public.operational_exceptions (
 CREATE TABLE public.operational_exception_transitions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   exception_id uuid NOT NULL REFERENCES public.operational_exceptions(id),
-  from_status text CHECK (from_status IS NULL OR from_status IN ('open', 'acknowledged', 'assigned', 'escalated', 'resolved')),
-  to_status text NOT NULL CHECK (to_status IN ('open', 'acknowledged', 'assigned', 'escalated', 'resolved')),
+  from_status text CHECK (from_status IS NULL OR from_status IN ('open', 'acknowledged', 'in_progress', 'assigned', 'escalated', 'resolved')),
+  to_status text NOT NULL CHECK (to_status IN ('open', 'acknowledged', 'in_progress', 'assigned', 'escalated', 'resolved')),
   actor_id uuid NOT NULL REFERENCES public.profiles(id),
   assignee_id uuid REFERENCES public.profiles(id),
   reason text CHECK (reason IS NULL OR length(btrim(reason)) <= 500),

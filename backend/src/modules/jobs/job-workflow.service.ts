@@ -57,14 +57,14 @@ export class JobWorkflowService {
   async allocation(user: AuthenticatedUser, jobId: string) {
     const { rows: [job] } = await this.db.query(`
       SELECT gen_random_uuid() AS "requestId", j.sizes, j.colors,
-        j.order_quantity - COALESCE((SELECT SUM(b.quantity) FROM public.bundles b WHERE b.job_id = j.id), 0) AS remaining,
+        j.order_quantity - COALESCE((SELECT SUM(b.quantity) FROM public.bundles b WHERE b.job_id = j.id AND b.status = 'active'), 0) AS remaining,
         COALESCE((SELECT jsonb_agg(jsonb_build_object('size', v.size, 'color', v.color,
           'remaining', v.quantity - COALESCE((SELECT SUM(b.quantity) FROM public.bundles b
-            WHERE b.job_id = j.id AND b.size = v.size AND b.color = v.color), 0)) ORDER BY v.size, v.color)
+            WHERE b.job_id = j.id AND b.size = v.size AND b.color = v.color AND b.status = 'active'), 0)) ORDER BY v.size, v.color)
           FROM public.job_items v WHERE v.job_id = j.id), '[]'::jsonb) AS variants,
         COALESCE((SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM (
-          SELECT b.id, b.barcode AS "bundleCode", b.quantity, b.size, b.color FROM public.bundles b
-          WHERE b.job_id = j.id ORDER BY b.id LIMIT 100
+          SELECT b.id, b.barcode AS "bundleCode", b.quantity, b.size, b.color, b.status FROM public.bundles b
+          WHERE b.job_id = j.id AND b.status = 'active' ORDER BY b.id LIMIT 100
         ) AS t), '[]'::jsonb) AS bundles
       FROM public.jobs j JOIN public.factories f ON f.id = j.factory_id
       WHERE ${factoryScope} AND j.id = $4`, [...jobScopeParams(user), jobId]);
@@ -97,7 +97,7 @@ export class JobWorkflowService {
           COALESCE(SUM(quantity) FILTER (WHERE size = $2 AND color = $3), 0) AS variant_total,
           EXISTS (SELECT 1 FROM public.job_items v WHERE v.job_id = $1) AS has_items,
           (SELECT quantity FROM public.job_items v WHERE v.job_id = $1 AND v.size = $2 AND v.color = $3) AS variant_limit
-        FROM public.bundles WHERE job_id = $1`, [jobId, size, color]);
+        FROM public.bundles WHERE job_id = $1 AND status = 'active'`, [jobId, size, color]);
       if (Number(allocation.total) + input.quantity > job.order_quantity) {
         throw new ConflictException('Bundle quantity exceeds the unallocated job quantity');
       }
@@ -140,6 +140,7 @@ export class JobWorkflowService {
     const { rows: bundleRows } = await this.db.query(
       `SELECT b.id, b.barcode AS "bundleCode", b.job_id AS "jobId", j.job_code AS "jobCode",
               j.factory_id AS "factoryId", j.line_id AS "lineId", b.size, b.color, b.quantity,
+              COALESCE(b.status, 'active') AS "bundleStatus",
               b.created_at AS "createdAt", gen_random_uuid() AS "requestId",
               bu.name AS "buyerName", s.name AS "styleName", f.name AS "factoryName",
               u.name AS "unitName", l.name AS "lineName",

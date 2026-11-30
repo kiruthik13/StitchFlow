@@ -149,7 +149,7 @@ export class ProductionFloorService {
       const bundleCheck = await client.query(
         `SELECT 1 FROM public.bundles b
          JOIN public.jobs j ON j.id = b.job_id
-         WHERE b.id = $1 AND j.factory_id = $2`,
+         WHERE b.id = $1 AND j.factory_id = $2 AND b.status = 'active'`,
         [body.bundleId, body.factoryId],
       );
       if (!bundleCheck.rowCount) throw new BadRequestException('Bundle does not belong to this factory');

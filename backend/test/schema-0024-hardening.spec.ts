@@ -1,10 +1,29 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import {
   buildStyleImageObjectPath,
   STYLE_IMAGE_MAX_BYTES,
   validateStyleImageFile,
 } from '../src/common/utilities/style-image.util';
+import { buildXlsxBuffer, parseXlsxBuffer } from '../src/common/utilities/xlsx-builder';
+import { JobImportService, parseImportXlsx } from '../src/modules/jobs/job-import.service';
+import { Phase10IntelligenceService } from '../src/modules/planning/phase10-intelligence.service';
 import { Phase11OptimizationService } from '../src/modules/planning/phase11-optimization.service';
+import { WorkflowIntelligenceService } from '../src/modules/workflow/workflow-intelligence.service';
+
+const orgId = '10000000-0000-4000-8000-000000000001';
+const facId = '20000000-0000-4000-8000-000000000001';
+const userOf = (role: any, id = '30000000-0000-4000-8000-000000000001') => ({
+  id,
+  email: `${role}@stitchflow.dev`,
+  organizationId: orgId,
+  role,
+  employeeId: 'EMP-01',
+  name: 'Test User',
+  accountStatus: 'active' as const,
+  primaryFactoryId: facId,
+  assignedFactoryIds: [facId],
+  permissions: ['CAN_MANAGE_JOBS', 'CAN_MANAGE_WORKFLOW', 'CAN_LOOKUP_BARCODE', 'CAN_VIEW_EXECUTIVE_REPORTS'],
+});
 
 describe('Migration 0024 Schema & Service Hardening', () => {
   it('validates JPEG, PNG, and WebP style images and rejects invalid/oversized payloads', () => {
@@ -42,12 +61,32 @@ describe('Migration 0024 Schema & Service Hardening', () => {
     expect(path).toBe(
       'factories/10000000-0000-4000-8000-000000000001/styles/20000000-0000-4000-8000-000000000002/30000000-0000-4000-8000-000000000003.webp',
     );
-    expect(() => buildStyleImageObjectPath('../bad', '20000000-0000-4000-8000-000000000002', '30000000-0000-4000-8000-000000000003', 'png')).toThrow(
-      BadRequestException,
-    );
+    expect(() =>
+      buildStyleImageObjectPath('../bad', '20000000-0000-4000-8000-000000000002', '30000000-0000-4000-8000-000000000003', 'png'),
+    ).toThrow(BadRequestException);
   });
 
-  it('rejects duplicate bundleIds in mergeBundles and mid-route splitBundle', async () => {
+  it('round-trips genuine OOXML .xlsx buffers via independent ZIP parser and supports .xlsx job import', async () => {
+    const headers = ['jobCode', 'buyerCode', 'styleCode', 'lineCode', 'orderQuantity', 'targetDate', 'sizes', 'colors'];
+    const row = ['JOB-9001', 'BUY-1', 'STY-1', 'L1', 120, '2026-12-25', 'M|L', 'Navy'];
+    const xlsxBuf = buildXlsxBuffer('JobsImport', headers, [row]);
+
+    const parsedMatrix = parseXlsxBuffer(xlsxBuf);
+    expect(parsedMatrix).toHaveLength(2);
+    expect(parsedMatrix[0]).toEqual(headers);
+    expect(parsedMatrix[1][0]).toBe('JOB-9001');
+    expect(parsedMatrix[1][4]).toBe('120');
+
+    const importRows = parseImportXlsx(xlsxBuf.toString('base64'));
+    expect(importRows).toHaveLength(1);
+    expect(importRows[0]).toMatchObject({ jobCode: 'JOB-9001', orderQuantity: 120, sizes: ['M', 'L'], colors: ['Navy'] });
+
+    // Reject formula injection inside XLSX cells
+    const badXlsx = buildXlsxBuffer('Bad', headers, [['=CMD("calc")', 'BUY-1', 'STY-1', 'L1', 10, '2026-12-25', 'M', 'Red']]);
+    expect(() => parseImportXlsx(badXlsx.toString('base64'))).toThrow(BadRequestException);
+  });
+
+  it('rejects duplicate bundleIds in mergeBundles, mid-route pre-lineage splitBundle, and RBAC violations', async () => {
     const query = jest.fn();
     const db = {
       query,
@@ -55,27 +94,69 @@ describe('Migration 0024 Schema & Service Hardening', () => {
     } as any;
     const audit = { record: jest.fn() } as any;
     const p11 = new Phase11OptimizationService(db, audit);
-    const user = {
-      id: '30000000-0000-4000-8000-000000000001',
-      organizationId: '10000000-0000-4000-8000-000000000001',
-      role: 'supervisor',
-      employeeId: 'EMP-01',
-      name: 'Sup',
-      primaryFactoryId: '20000000-0000-4000-8000-000000000001',
-      assignedFactoryIds: ['20000000-0000-4000-8000-000000000001'],
-    } as any;
+    const p10 = new Phase10IntelligenceService(db, audit);
+    const sup = userOf('supervisor');
 
     const dupId = 'a0000000-0000-4000-8000-000000000001';
-    await expect(p11.mergeBundles(user, { bundleIds: [dupId, dupId] })).rejects.toThrow(BadRequestException);
+    await expect(p11.mergeBundles(sup, { bundleIds: [dupId, dupId] })).rejects.toThrow(BadRequestException);
 
     query
       .mockResolvedValueOnce({
-        rows: [{ id: dupId, job_id: 'j1', factory_id: user.primaryFactoryId, size: 'M', color: 'Navy', quantity: 100 }],
+        rows: [{ id: dupId, job_id: 'j1', factory_id: facId, size: 'M', color: 'Navy', quantity: 100 }],
       })
       .mockResolvedValueOnce({
         rows: [{ cartons: '0', inspected: 0, handovers: '0', extraRefs: '2' }],
       });
 
-    await expect(p11.splitBundle(user, dupId, { quantities: [60, 40] })).rejects.toThrow(ConflictException);
+    await expect(p11.splitBundle(sup, dupId, { quantities: [60, 40] })).rejects.toThrow(ConflictException);
+
+    // Self-verification of skill qualification must be rejected
+    await expect(
+      p10.upsertSkillQualification(sup, {
+        factoryId: facId,
+        profileId: sup.id,
+        operationCode: 'OVERLOCK',
+        skillLevel: 'qualified',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    // Cost rate creation restricted to MD/FM
+    await expect(
+      p10.createCostRate(sup, {
+        factoryId: facId,
+        hourlyLabourRate: 120,
+        currency: 'INR',
+        reworkMinutesDefault: 15,
+        effectiveFrom: '2026-01-01',
+      }),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('persists exception lifecycle transitions and distinguishes actual vs estimated rework cost', async () => {
+    const query = jest.fn()
+      .mockResolvedValueOnce({ rows: [{ id: facId }] }) // factory scope
+      .mockResolvedValueOnce({ rows: [{ id: 'exc-db-1', status: 'acknowledged' }] }) // existing exception
+      .mockResolvedValueOnce({ rows: [{ id: 'exc-db-1' }] }) // upsert operational_exceptions
+      .mockResolvedValueOnce({ rows: [] }); // insert transition
+    const db = {
+      query,
+      withTransaction: async (fn: (c: { query: jest.Mock }) => unknown) => fn({ query }),
+    } as any;
+    const audit = { record: jest.fn() } as any;
+    const intel = new WorkflowIntelligenceService(db, audit);
+
+    const res = await intel.transitionException(userOf('supervisor'), facId, 'wip:b1:sewing', 'in_progress', 'Reassigned operator');
+    expect(res.fromStatus).toBe('acknowledged');
+    expect(res.status).toBe('in_progress');
+
+    const p10 = new Phase10IntelligenceService({
+      query: jest.fn().mockResolvedValueOnce({
+        rows: [{ jobId: 'j1', jobCode: 'JOB-1', styleName: 'Polo', reworkPieces: '10', effectiveHourlyRate: '120', effectiveReworkMinutes: '15', rateCurrency: 'INR' }],
+      }),
+    } as any);
+    const actualCost = await p10.getReworkCost(userOf('factory-manager'), facId);
+    expect(actualCost.items[0].dataQuality).toBe('actual');
+    expect(actualCost.items[0].labourCost).toBe(300);
+    expect(actualCost.items[0].currency).toBe('INR');
   });
 });

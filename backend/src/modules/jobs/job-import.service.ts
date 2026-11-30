@@ -14,6 +14,7 @@ import { IsArray, IsOptional, IsString, IsUUID, MaxLength, ValidateNested, Array
 import { Type } from 'class-transformer';
 import { CurrentUser, RequirePermissions } from '../../common/decorators/auth.decorators';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
+import { parseXlsxBuffer } from '../../common/utilities/xlsx-builder';
 import { DatabaseService } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { factoryScope, jobScopeParams } from './jobs.service';
@@ -90,6 +91,56 @@ export class ImportCsvInput {
   @IsString() @MaxLength(200000) csvText!: string;
 }
 
+export class ImportXlsxInput {
+  @IsUUID() factoryId!: string;
+  @IsString() @MaxLength(1400000) xlsxBase64!: string;
+}
+
+function mapTabularRows(headersRaw: string[], dataRows: string[][]): ParsedImportRow[] {
+  if (dataRows.length === 0) {
+    throw new BadRequestException('Import file must contain a header row and at least one data row');
+  }
+  if (dataRows.length > 200) {
+    throw new BadRequestException('Import exceeds maximum limit of 200 rows per batch');
+  }
+  const headers = headersRaw.map((h) => h.trim().toLowerCase());
+  const required = ['jobcode', 'buyercode', 'stylecode', 'linecode', 'orderquantity', 'targetdate', 'sizes', 'colors'];
+  for (const col of required) {
+    if (!headers.includes(col)) {
+      throw new BadRequestException(`Missing required column: ${col}`);
+    }
+  }
+  const idx = Object.fromEntries(required.map((c) => [c, headers.indexOf(c)]));
+  return dataRows.map((rawCols, i) => {
+    const cols = rawCols.map((c) => sanitizeCsvCell(String(c ?? '')));
+    return {
+      rowNumber: i + 2,
+      jobCode: (cols[idx.jobcode] ?? '').toUpperCase(),
+      buyerCode: (cols[idx.buyercode] ?? '').toUpperCase(),
+      styleCode: (cols[idx.stylecode] ?? '').toUpperCase(),
+      lineCode: (cols[idx.linecode] ?? '').toUpperCase(),
+      orderQuantity: Number(cols[idx.orderquantity] ?? 0),
+      targetDate: cols[idx.targetdate] ?? '',
+      sizes: (cols[idx.sizes] ?? '').split('|').map((s) => s.trim()).filter(Boolean),
+      colors: (cols[idx.colors] ?? '').split('|').map((c) => c.trim()).filter(Boolean),
+    };
+  });
+}
+
+export function parseImportXlsx(xlsxBase64: string): ParsedImportRow[] {
+  const buf = Buffer.from(xlsxBase64.replace(/^data:[^;]+;base64,/, '').trim(), 'base64');
+  let sheetRows: string[][];
+  try {
+    sheetRows = parseXlsxBuffer(buf);
+  } catch (err) {
+    throw new BadRequestException(err instanceof Error ? err.message : 'Invalid XLSX workbook');
+  }
+  if (sheetRows.length < 2) {
+    throw new BadRequestException('XLSX workbook must contain a header row and at least one data row');
+  }
+  return mapTabularRows(sheetRows[0], sheetRows.slice(1));
+}
+
 @Injectable()
 export class JobImportService {
   constructor(private readonly db: DatabaseService, private readonly audit: AuditService) {}
@@ -107,17 +158,29 @@ export class JobImportService {
       throw new ForbiddenException('Only MD or Factory Manager can import work orders');
     }
     const parsed = parseImportCsv(input.csvText);
+    return this.validateParsedRows(user, input.factoryId, parsed);
+  }
+
+  async previewXlsx(user: AuthenticatedUser, input: ImportXlsxInput) {
+    if (!['md', 'factory-manager'].includes(user.role)) {
+      throw new ForbiddenException('Only MD or Factory Manager can import work orders');
+    }
+    const parsed = parseImportXlsx(input.xlsxBase64);
+    return this.validateParsedRows(user, input.factoryId, parsed);
+  }
+
+  private async validateParsedRows(user: AuthenticatedUser, factoryId: string, parsed: ParsedImportRow[]) {
     const { rows: [scopeOk] } = await this.db.query<{ id: string }>(
       `SELECT f.id FROM public.factories f WHERE ${factoryScope} AND f.id = $4`,
-      [...jobScopeParams(user), input.factoryId],
+      [...jobScopeParams(user), factoryId],
     );
     if (!scopeOk) throw new ForbiddenException('Factory is outside your authorized scope');
 
     const [buyers, styles, lines, existingJobs] = await Promise.all([
-      this.db.query<{ id: string; code: string }>('SELECT id, UPPER(code) AS code FROM public.buyers WHERE organization_id = $1 AND is_active = true', [user.organizationId]),
-      this.db.query<{ id: string; code: string }>('SELECT id, UPPER(code) AS code FROM public.garment_styles WHERE organization_id = $1 AND is_active = true', [user.organizationId]),
-      this.db.query<{ id: string; code: string }>('SELECT id, UPPER(code) AS code FROM public.production_lines WHERE factory_id = $1 AND is_active = true', [input.factoryId]),
-      this.db.query<{ code: string }>('SELECT UPPER(job_code) AS code FROM public.jobs WHERE organization_id = $1', [user.organizationId]),
+      this.db.query<{ id: string; code: string }>('SELECT id, UPPER(code) AS code FROM public.buyers WHERE factory_id = $1 AND is_active = true', [factoryId]),
+      this.db.query<{ id: string; code: string }>('SELECT id, UPPER(code) AS code FROM public.garment_styles WHERE factory_id = $1 AND is_active = true', [factoryId]),
+      this.db.query<{ id: string; code: string }>('SELECT id, UPPER(code) AS code FROM public.production_lines WHERE factory_id = $1 AND is_active = true', [factoryId]),
+      this.db.query<{ code: string }>('SELECT UPPER(job_code) AS code FROM public.jobs WHERE factory_id = $1', [factoryId]),
     ]);
 
     const buyerSet = new Set(buyers.rows.map((r) => r.code));
@@ -152,6 +215,20 @@ export class JobImportService {
 
   async commit(user: AuthenticatedUser, input: ImportCsvInput) {
     const preview = await this.preview(user, input);
+    return this.commitValidated(user, input.factoryId, preview, 'csv');
+  }
+
+  async commitXlsx(user: AuthenticatedUser, input: ImportXlsxInput) {
+    const preview = await this.previewXlsx(user, input);
+    return this.commitValidated(user, input.factoryId, preview, 'xlsx');
+  }
+
+  private async commitValidated(
+    user: AuthenticatedUser,
+    factoryId: string,
+    preview: { invalidCount: number; rows: ValidatedImportRow[] },
+    sourceFormat: 'csv' | 'xlsx',
+  ) {
     if (preview.invalidCount > 0) {
       throw new BadRequestException(`Cannot commit import with ${preview.invalidCount} invalid row(s)`);
     }
@@ -160,23 +237,21 @@ export class JobImportService {
       for (const item of preview.rows) {
         const d = item.data;
         const { rows: [inserted] } = await client.query<{ id: string }>(
-          `INSERT INTO public.jobs (organization_id, factory_id, line_id, buyer_id, style_id, job_code, order_quantity, target_date, sizes, colors, status, created_by)
-           SELECT $1, $2, l.id, b.id, s.id, $3, $4, $5::date, $6::text[], $7::text[], 'draft', $8
+          `INSERT INTO public.jobs (factory_id, buyer_id, style_id, line_id, job_code, order_quantity, status, start_date, target_date, colors, sizes)
+           SELECT $1, b.id, s.id, l.id, $2, $3, 'draft', CURRENT_DATE, $4::date, $5::text[], $6::text[]
            FROM public.production_lines l, public.buyers b, public.garment_styles s
-           WHERE l.factory_id = $2 AND UPPER(l.code) = $9
-             AND b.organization_id = $1 AND UPPER(b.code) = $10
-             AND s.organization_id = $1 AND UPPER(s.code) = $11
-           ON CONFLICT (organization_id, job_code) DO NOTHING
+           WHERE l.factory_id = $1 AND UPPER(l.code) = $7
+             AND b.factory_id = $1 AND UPPER(b.code) = $8
+             AND s.factory_id = $1 AND UPPER(s.code) = $9
+           ON CONFLICT (factory_id, job_code) DO NOTHING
            RETURNING id`,
           [
-            user.organizationId,
-            input.factoryId,
+            factoryId,
             d.jobCode,
             d.orderQuantity,
             d.targetDate,
-            d.sizes,
             d.colors,
-            user.id,
+            d.sizes,
             d.lineCode,
             d.buyerCode,
             d.styleCode,
@@ -191,7 +266,7 @@ export class JobImportService {
       await this.audit.record(
         {
           organizationId: user.organizationId,
-          factoryId: input.factoryId,
+          factoryId,
           actorId: user.id,
           actorEmployeeId: user.employeeId,
           actorName: user.name,
@@ -199,12 +274,12 @@ export class JobImportService {
           action: 'JOB_BULK_IMPORTED',
           entityType: 'job',
           entityId: createdIds[0] ?? null,
-          newValues: { importedCount: createdIds.length, jobIds: createdIds },
+          newValues: { importedCount: createdIds.length, jobIds: createdIds, sourceFormat },
         },
         client,
       );
 
-      return { importedCount: createdIds.length, jobIds: createdIds };
+      return { importedCount: createdIds.length, jobIds: createdIds, sourceFormat };
     });
   }
 }
@@ -231,5 +306,17 @@ export class JobImportController {
   @RequirePermissions('CAN_MANAGE_JOBS')
   commit(@CurrentUser() user: AuthenticatedUser, @Body() body: ImportCsvInput) {
     return this.importer.commit(user, body);
+  }
+
+  @Post('preview-xlsx')
+  @RequirePermissions('CAN_MANAGE_JOBS')
+  previewXlsx(@CurrentUser() user: AuthenticatedUser, @Body() body: ImportXlsxInput) {
+    return this.importer.previewXlsx(user, body);
+  }
+
+  @Post('commit-xlsx')
+  @RequirePermissions('CAN_MANAGE_JOBS')
+  commitXlsx(@CurrentUser() user: AuthenticatedUser, @Body() body: ImportXlsxInput) {
+    return this.importer.commitXlsx(user, body);
   }
 }

@@ -1,4 +1,4 @@
-import { deflateRawSync } from 'zlib';
+import { deflateRawSync, inflateRawSync } from 'zlib';
 
 function crc32(buf: Buffer): number {
   let crc = 0xffffffff;
@@ -155,4 +155,115 @@ export function buildXlsxBuffer(
     { name: 'xl/_rels/workbook.xml.rels', data: Buffer.from(wbRels, 'utf8') },
     { name: 'xl/worksheets/sheet1.xml', data: Buffer.from(sheet1, 'utf8') },
   ]);
+}
+
+function unescapeXml(value: string): string {
+  return value
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+function colIndexFromRef(ref: string): number {
+  const match = /^([A-Z]+)\d+$/i.exec(ref);
+  if (!match) return 0;
+  let idx = 0;
+  for (const ch of match[1].toUpperCase()) {
+    idx = idx * 26 + (ch.charCodeAt(0) - 64);
+  }
+  return Math.max(0, idx - 1);
+}
+
+function readZipEntries(buffer: Buffer): Map<string, Buffer> {
+  if (buffer.length < 22 || !buffer.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))) {
+    throw new Error('Invalid XLSX/ZIP archive header');
+  }
+  let eocdOffset = -1;
+  for (let i = buffer.length - 22; i >= Math.max(0, buffer.length - 65557); i--) {
+    if (buffer.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) throw new Error('Invalid XLSX ZIP central directory');
+
+  const totalEntries = buffer.readUInt16LE(eocdOffset + 10);
+  let ptr = buffer.readUInt32LE(eocdOffset + 16);
+  const files = new Map<string, Buffer>();
+
+  for (let i = 0; i < totalEntries; i++) {
+    if (buffer.readUInt32LE(ptr) !== 0x02014b50) break;
+    const method = buffer.readUInt16LE(ptr + 10);
+    const compSize = buffer.readUInt32LE(ptr + 20);
+    const nameLen = buffer.readUInt16LE(ptr + 28);
+    const extraLen = buffer.readUInt16LE(ptr + 30);
+    const commentLen = buffer.readUInt16LE(ptr + 32);
+    const localOffset = buffer.readUInt32LE(ptr + 42);
+    const name = buffer.subarray(ptr + 46, ptr + 46 + nameLen).toString('utf8');
+
+    const localNameLen = buffer.readUInt16LE(localOffset + 26);
+    const localExtraLen = buffer.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    const compressed = buffer.subarray(dataStart, dataStart + compSize);
+    const content = method === 0 ? compressed : method === 8 ? inflateRawSync(compressed) : compressed;
+    files.set(name, content);
+
+    ptr += 46 + nameLen + extraLen + commentLen;
+  }
+  return files;
+}
+
+/**
+ * Independent OOXML (.xlsx) parser reading sharedStrings and sheet1 XML from ZIP archive.
+ */
+export function parseXlsxBuffer(buffer: Buffer): string[][] {
+  const entries = readZipEntries(buffer);
+  const sharedStringsXml = entries.get('xl/sharedStrings.xml')?.toString('utf8') ?? '';
+  const sharedStrings: string[] = [];
+  if (sharedStringsXml) {
+    const siMatches = sharedStringsXml.matchAll(/<si>([\s\S]*?)<\/si>/g);
+    for (const m of siMatches) {
+      const parts = Array.from(m[1].matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)).map((t) => unescapeXml(t[1]));
+      sharedStrings.push(parts.join(''));
+    }
+  }
+
+  const sheetXml = entries.get('xl/worksheets/sheet1.xml')?.toString('utf8');
+  if (!sheetXml) throw new Error('XLSX workbook does not contain xl/worksheets/sheet1.xml');
+
+  const rows: string[][] = [];
+  for (const rowMatch of sheetXml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)) {
+    const rowCells: string[] = [];
+    for (const cellMatch of rowMatch[1].matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>/g)) {
+      const attrs = cellMatch[1];
+      const body = cellMatch[2];
+      const refMatch = /\br="([^"]+)"/.exec(attrs);
+      const typeMatch = /\bt="([^"]+)"/.exec(attrs);
+      const colIdx = refMatch ? colIndexFromRef(refMatch[1]) : rowCells.length;
+      const cellType = typeMatch ? typeMatch[1] : 'n';
+
+      let value = '';
+      if (cellType === 'inlineStr') {
+        const tMatch = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/.exec(body);
+        value = tMatch ? unescapeXml(tMatch[1]) : '';
+      } else {
+        const vMatch = /<v>([\s\S]*?)<\/v>/.exec(body);
+        const rawVal = vMatch ? unescapeXml(vMatch[1]) : '';
+        if (cellType === 's') {
+          const idx = Number(rawVal);
+          value = Number.isInteger(idx) && idx >= 0 && idx < sharedStrings.length ? sharedStrings[idx] : '';
+        } else {
+          value = rawVal;
+        }
+      }
+      while (rowCells.length <= colIdx) rowCells.push('');
+      rowCells[colIdx] = value;
+    }
+    if (rowCells.some((c) => c.trim().length > 0)) {
+      rows.push(rowCells);
+    }
+  }
+  return rows;
 }

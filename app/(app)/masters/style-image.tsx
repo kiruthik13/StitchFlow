@@ -43,6 +43,14 @@ export default function DressStyleImageScreen() {
     queryFn: () => apiRequest<StyleMasterItem[]>('/masters/styles'),
   });
 
+  const previewUrlQuery = useQuery({
+    queryKey: ['style-image-url', previewItem?.id],
+    enabled: !isDemoMode && !!previewItem?.id,
+    queryFn: () => apiRequest<{ signedUrl: string | null }>(`/masters/styles/${previewItem!.id}/image-url`),
+  });
+
+  const activeImageUrl = previewItem?.imageUrl ?? previewUrlQuery.data?.signedUrl ?? null;
+
   const items: StyleMasterItem[] = useMemo(() => {
     const raw = isDemoMode
       ? STYLES.map((s) => ({ id: s.id, code: s.code, name: s.name, buyerName: s.category, imageUrl: null }))
@@ -91,21 +99,21 @@ export default function DressStyleImageScreen() {
             <AppText variant="h4" bold>{previewItem?.name}</AppText>
             <AppText variant="caption" color="secondary" mono>{previewItem?.code}</AppText>
             <View style={[styles.previewBox, { backgroundColor: tokens.surfaceSecondary, borderColor: tokens.border }]}>
-              {previewItem?.imageUrl ? (
+              {activeImageUrl ? (
                 <Image
-                  source={{ uri: previewItem.imageUrl }}
+                  source={{ uri: activeImageUrl }}
                   style={[styles.fullImg, zoomed && { transform: [{ scale: 1.8 }] }]}
                   contentFit="contain"
                 />
               ) : (
                 <EmptyState
                   title={t('common:noData', { defaultValue: 'No style reference image' })}
-                  message="Requires approved garment_styles.image_path migration & private Supabase Storage bucket."
+                  message="No image uploaded yet in private storage."
                 />
               )}
             </View>
             <View style={styles.modalActions}>
-              {!!previewItem?.imageUrl && (
+              {!!activeImageUrl && (
                 <AppButton title={zoomed ? 'Reset Zoom' : 'Zoom 1.8x'} variant="outline" size="sm" onPress={() => setZoomed((z) => !z)} />
               )}
               <AppButton title={t('common:close', { defaultValue: 'Close' })} size="sm" onPress={() => { setZoomed(false); setPreviewItem(null); }} />

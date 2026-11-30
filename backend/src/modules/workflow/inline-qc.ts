@@ -71,7 +71,7 @@ export class InlineQcService {
        FROM public.inline_qc_audits a
        JOIN public.factories f ON f.id = a.factory_id
        LEFT JOIN public.profiles p ON p.id = a.inspector_id
-       WHERE ${factoryScope} AND f.id = $4
+       WHERE ${factoryScope} AND f.id = $4 AND b.status = 'active'
        ORDER BY a.created_at DESC LIMIT 100`,
       [...jobScopeParams(user), query.factoryId],
     );
@@ -197,7 +197,7 @@ export class InlineQcService {
        JOIN public.factories f ON f.id = j.factory_id
        LEFT JOIN public.garment_styles s ON s.id = j.style_id
        LEFT JOIN public.bundle_quality_balances q ON q.bundle_id = b.id
-       WHERE ${factoryScope} AND f.id = $4
+       WHERE ${factoryScope} AND f.id = $4 AND b.status = 'active'
        ORDER BY ready DESC, b.created_at DESC LIMIT 100`,
       [...jobScopeParams(user), query.factoryId],
     );

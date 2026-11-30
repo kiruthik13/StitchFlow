@@ -1,6 +1,6 @@
 # StitchFlow — Migration 0024 Schema Hardening & Final Approval Proposal
 
-**Status:** CANDIDATE READY FOR APPROVAL — **NOT APPLIED TO LIVE SUPABASE**  
+**Status:** APPLIED LIVE ON SUPABASE (`zmxwdzbapuiwhqtldrtm`) via `npm run migrate:up` — **24/24 MIGRATIONS VERIFIED** (`2026-11-30`)  
 **Baseline:** `202611260001` through `202611260023`  
 **Candidate File:** [202611300024_enterprise_schema_hardening.sql](file:///c:/Users/Kathik/Downloads/StitchFlow-main/supabase/migrations/202611300024_enterprise_schema_hardening.sql)
 
