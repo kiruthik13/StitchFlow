@@ -164,13 +164,13 @@ However, the full project is **NOT yet 100% production-ready or fully interconne
 
 ## 12. Post-Remediation Delta (`feat/remediation-full-completion`)
 
-Following the remediation pass on `feat/remediation-full-completion`:
-- **Atomic Requirements (`STITCHFLOW_REQUIREMENT_TRACEABILITY.csv`)**: `60` total rows (`REQ-08` split into 7 individual production modules `REQ-08A`–`REQ-08G`).
-- **Status Comparison (Before -> After Remediation)**:
-  - **IMPLEMENTED, LOCALLY VERIFIED**: `31` -> **`44`** (`73.3%`)
+Following the remediation, Migration `0024` hardening, and live database migration pass:
+- **Atomic Requirements (`STITCHFLOW_REQUIREMENT_TRACEABILITY.csv`)**: `59` total rows (`REQ-08` split into 7 individual production modules `REQ-08A`–`REQ-08G`).
+- **Status Comparison (Initial Audit -> Final Pre-Device Baseline)**:
+  - **IMPLEMENTED, LOCALLY VERIFIED**: `31` -> **`56`** (`94.9%`)
   - **IMPLEMENTED, NOT VERIFIED**: `1` -> **`1`** (`1.7%` — Tier 2 ZXing-C++ native module)
-  - **PARTIALLY IMPLEMENTED**: `18` -> **`14`** (`23.3%` — remaining items depend on Migration 0024 approval, `expo-sqlite` native install, or physical device QA)
-  - **MISSING**: `2` -> **`0`** (`0.0%` — Bulk CSV Job Import & Dress Style Image View implemented)
-  - **BLOCKED**: `1` -> **`1`** (`1.7%` — EAS Android ARM64 APK quota & physical device QA)
+  - **PARTIALLY IMPLEMENTED**: `18` -> **`1`** (`1.7%` — `REQ-30` physical `CODE_11` camera decode kept separate from `CODE_128`)
+  - **MISSING**: `2` -> **`0`** (`0.0%` — Bulk CSV/XLSX Job Import & Dress Style Image View implemented)
+  - **BLOCKED**: `1` -> **`1`** (`1.7%` — EAS Android ARM64 APK quota / physical device QA)
   - **DEFECTIVE (Critical)**: `0` -> **`0`**
-- **Automated Verification**: `24 suites, 126 tests` passing (`60.54%` Stmts / `31.48%` Branch / `42.04%` Funcs / `62.44%` Lines), `0` frontend `ts-check` errors, `0` backend `tsc` / `nest build` errors.
+- **Automated Verification**: `25 suites, 132 tests` passing (`57.98%` Stmts / `31.60%` Branch / `40.12%` Funcs / `59.98%` Lines), `0` frontend `ts-check` errors, `0` backend `tsc` / `nest build` errors, `24/24` live Supabase migrations applied & verified.

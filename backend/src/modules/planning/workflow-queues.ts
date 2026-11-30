@@ -63,10 +63,13 @@ export class WorkflowQueuesService {
       ), data AS (
         SELECT s.stage_code AS key, s.ordinal,
           COALESCE(SUM(p.available), 0)::text AS pending,
-          (SELECT COALESCE(SUM(done.quantity), 0)::text FROM public.bundle_stage_events done
-            WHERE done.step_id = s.id AND done.created_at >= now() - interval '7 days') AS completed_7d
+          (SELECT COALESCE(SUM(done.quantity), 0)::text
+            FROM public.bundle_stage_events done
+            JOIN public.bundles bd ON bd.id = done.bundle_id
+            WHERE done.step_id = s.id AND bd.status = 'active' AND done.created_at >= now() - interval '7 days') AS completed_7d
         FROM scoped j JOIN public.job_route_steps s ON s.job_id = j.id
         LEFT JOIN public.bundle_route_progress p ON p.step_id = s.id
+          AND EXISTS (SELECT 1 FROM public.bundles bp WHERE bp.id = p.bundle_id AND bp.status = 'active')
         GROUP BY s.id, s.stage_code, s.ordinal
         UNION ALL
         SELECT 'quality', 100,

@@ -28,8 +28,9 @@
 - **Navigation Wiring**: All 14 previously unreachable Phase 9–11 screens wired into role dashboards (`MDDashboard`, `FMDashboard`, `SupervisorDashboard`, `OperatorDashboard`, `QCDashboard`, `StoreDashboard`, `PackingDashboard`), `jobs/[id].tsx`, and `bundles/[id].tsx`.
 - **New Features Completed**: Bulk CSV Job Import (`job-import.service.ts`, `app/(app)/jobs/import.tsx`), Dress Style Image View (`app/(app)/masters/style-image.tsx`), Storage Location Deactivation (`PATCH /masters/locations/:id/status`), and True OOXML `.xlsx` Export (`xlsx-builder.ts`, `GET /reports/jobs.xlsx`, `GET /reports/role-export.xlsx`).
 - **Workflow & Analytics Upgrades**: WIP Aging stage-entry timestamping (`bundle_stage_events`), Exception Center transitions (`Acknowledge`/`Escalate`/`Resolve`), Shift Handover window filtering, `react-native-svg` Defect Heatmap matrix, and Production Replay Play/Pause scrubber.
-- **Schema Governance**: Consolidated Migration 0024 proposal documented in `docs/SCHEMA_APPROVAL_PROPOSAL.md` (not applied without explicit approval).
-- **Verification**: `24 suites, 126 tests` passing (`backend/test/remediation-coverage.spec.ts` added), `0` TypeScript errors.
+- **Schema Governance & Execution**: Consolidated Migration `0024` (`202611300024_enterprise_schema_hardening.sql`) verified in isolated PG18 (`E2E_STEP_1`–`E2E_STEP_9`), backed up + restore-tested, and applied to live Supabase (`24/24` migrations verified via `verify-live-e2e.js`).
+- **Offline SQLite & XLSX**: Installed `expo-sqlite` + upgraded `offlineQueueService.ts` with AsyncStorage migration bridge; added OOXML `.xlsx` import (`preview-xlsx` / `commit-xlsx`) and independent ZIP parser check.
+- **Verification**: `25 suites, 132 tests` passing (`57.98%` Stmts / `59.98%` Lines), `0` TypeScript errors, isolated PG18 controller E2E passing.
 
 ## Current local rollout
 

@@ -148,7 +148,7 @@ export class DashboardService {
          JOIN public.bundles b ON b.id = e.bundle_id
          JOIN public.jobs j ON j.id = b.job_id
          JOIN public.job_route_steps s ON s.id = e.step_id
-         WHERE e.actor_id = $1 AND ($2::uuid IS NULL OR j.factory_id = $2)
+         WHERE e.actor_id = $1 AND b.status = 'active' AND ($2::uuid IS NULL OR j.factory_id = $2)
          ORDER BY e.created_at DESC LIMIT 100`,
         [user.id, query.factoryId ?? null],
       );

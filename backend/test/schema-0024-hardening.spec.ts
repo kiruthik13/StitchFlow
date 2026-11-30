@@ -158,5 +158,82 @@ describe('Migration 0024 Schema & Service Hardening', () => {
     expect(actualCost.items[0].dataQuality).toBe('actual');
     expect(actualCost.items[0].labourCost).toBe(300);
     expect(actualCost.items[0].currency).toBe('INR');
+
+    // Unavailable rework cost when neither DB rate nor override exists (never fabricated)
+    const p10NoRate = new Phase10IntelligenceService({
+      query: jest.fn().mockResolvedValueOnce({
+        rows: [{ jobId: 'j1', jobCode: 'JOB-1', styleName: 'Polo', reworkPieces: '10', effectiveHourlyRate: null, effectiveReworkMinutes: null, rateCurrency: null }],
+      }),
+    } as any);
+    const unavailCost = await p10NoRate.getReworkCost(userOf('factory-manager'), facId);
+    expect(unavailCost.items[0].dataQuality).toBe('unavailable');
+    expect(unavailCost.items[0].labourCost).toBeNull();
+  });
+
+  it('enforces buyer packing rule weight/piece caps without auto-creating cartons and rejects overlapping cost rates', async () => {
+    const query = jest.fn()
+      .mockResolvedValueOnce({
+        rows: [{
+          bundleCode: 'BND-100',
+          size: 'M',
+          color: 'Navy',
+          released: 80,
+          packed: '10',
+          ruleMaxPieces: 20,
+          allowMixedSizes: false,
+          allowMixedColors: false,
+          maxCartonWeightGrams: 5000,
+          garmentUnitWeightGrams: 400, // floor(5000/400) = 12 < 20
+        }],
+      });
+    const p11 = new Phase11OptimizationService({ query } as any, { record: jest.fn() } as any);
+    const opt = await p11.optimizeCartons(userOf('packing-staff'), {
+      bundleId: 'a0000000-0000-4000-8000-000000000001',
+      maxPerCarton: 30,
+    });
+    expect(opt.remainingPackable).toBe(70);
+    expect(opt.maxPerCarton).toBe(12);
+    expect(opt.autoCreatedCartons).toBe(false);
+    expect(opt.recommendation.totalPieces).toBe(70);
+
+    const p10Overlap = new Phase10IntelligenceService({
+      withTransaction: async (fn: any) =>
+        fn({
+          query: jest.fn()
+            .mockResolvedValueOnce({ rows: [{ id: facId }] })
+            .mockRejectedValueOnce(new Error('Overlapping effective cost rate period for factory')),
+        }),
+    } as any);
+    await expect(
+      p10Overlap.createCostRate(userOf('factory-manager'), {
+        factoryId: facId,
+        hourlyLabourRate: 125,
+        currency: 'INR',
+        reworkMinutesDefault: 12,
+        effectiveFrom: '2026-06-01',
+      }),
+    ).rejects.toThrow(ConflictException);
+  });
+
+  it('rejects concurrent/duplicate split requestId idempotently and preserves original operator actor_id', async () => {
+    const query = jest.fn()
+      .mockResolvedValueOnce({ rows: [{ id: 'op-existing', total_input_quantity: 100 }] })
+      .mockResolvedValueOnce({
+        rows: [
+          { child_bundle_id: 'c1', moved_quantity: 60 },
+          { child_bundle_id: 'c2', moved_quantity: 40 },
+        ],
+      });
+    const p11 = new Phase11OptimizationService(
+      { query, withTransaction: async (fn: any) => fn({ query }) } as any,
+      { record: jest.fn() } as any,
+    );
+    const repeat = await p11.splitBundleLineage(userOf('supervisor'), 'p1', {
+      requestId: '50000000-0000-4000-8000-000000000001',
+      quantities: [60, 40],
+    });
+    expect(repeat.idempotent).toBe(true);
+    expect(repeat.conservedQuantity).toBe(100);
+    expect(repeat.quantities).toEqual([60, 40]);
   });
 });

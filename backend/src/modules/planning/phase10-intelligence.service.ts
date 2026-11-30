@@ -491,11 +491,12 @@ export class Phase10IntelligenceService {
               COALESCE(wp.efficiency_percent, 75)::float8 AS "efficiencyPercent",
               COALESCE((SELECT AVG(sp.total_sam)::float8 FROM public.sam_plans sp WHERE sp.factory_id = f.id), 12.0) AS "samPerGarment",
               COALESCE((SELECT SUM(brp.available) FROM public.bundle_route_progress brp
+                        JOIN public.bundles b ON b.id = brp.bundle_id
                         JOIN public.job_route_steps jrs ON jrs.id = brp.step_id
-                        WHERE jrs.line_id = l.id AND brp.completed_at IS NULL), 0)::text AS "pendingPieces",
+                        WHERE jrs.line_id = l.id AND brp.completed_at IS NULL AND b.status = 'active'), 0)::text AS "pendingPieces",
               COALESCE((SELECT SUM(qb.rework - qb.reworked) FROM public.bundle_quality_balances qb
                         JOIN public.bundles b ON b.id = qb.bundle_id
-                        JOIN public.jobs j ON j.id = b.job_id WHERE j.line_id = l.id), 0)::text AS "reworkPieces",
+                        JOIN public.jobs j ON j.id = b.job_id WHERE j.line_id = l.id AND b.status = 'active'), 0)::text AS "reworkPieces",
               (
                 (SELECT COUNT(*) FROM public.production_issues pi
                  JOIN public.tailor_mappings tm ON tm.factory_id = pi.factory_id AND tm.machine_code = pi.machine_code
@@ -576,7 +577,7 @@ export class Phase10IntelligenceService {
        FROM public.jobs j
        JOIN public.factories f ON f.id = j.factory_id
        LEFT JOIN public.garment_styles s ON s.id = j.style_id
-       LEFT JOIN public.bundles b ON b.job_id = j.id
+       LEFT JOIN public.bundles b ON b.job_id = j.id AND b.status = 'active'
        LEFT JOIN public.bundle_quality_balances qb ON qb.bundle_id = b.id
        LEFT JOIN public.factory_cost_rates fcr
          ON fcr.factory_id = f.id
@@ -633,7 +634,7 @@ export class Phase10IntelligenceService {
               COALESCE(SUM(qb.rework), 0)::text AS "reworkUnits",
               COALESCE(SUM(qb.rejected), 0)::text AS "rejectedUnits"
        FROM public.bundle_quality_balances qb
-       JOIN public.bundles b ON b.id = qb.bundle_id
+       JOIN public.bundles b ON b.id = qb.bundle_id AND b.status = 'active'
        JOIN public.jobs j ON j.id = b.job_id
        JOIN public.factories f ON f.id = j.factory_id
        LEFT JOIN public.production_lines l ON l.id = j.line_id

@@ -552,8 +552,8 @@ export class Phase11OptimizationService {
         [parent.id],
       );
 
-      const { rows: stageRows } = await client.query<{ step_id: string; qty: string }>(
-        `SELECT step_id, SUM(quantity)::text AS qty
+      const { rows: stageRows } = await client.query<{ step_id: string; actor_id: string; qty: string }>(
+        `SELECT step_id, MAX(actor_id::text)::uuid AS actor_id, SUM(quantity)::text AS qty
          FROM public.bundle_stage_events WHERE bundle_id = $1 GROUP BY step_id`,
         [parent.id],
       );
@@ -561,11 +561,12 @@ export class Phase11OptimizationService {
 
       const { rows: cutRows } = await client.query<{
         assignment_id: string;
+        actor_id: string;
         producing_line_id: string;
         shift_type: string;
         qty: string;
       }>(
-        `SELECT assignment_id, producing_line_id, shift_type, SUM(quantity)::text AS qty
+        `SELECT assignment_id, MAX(actor_id::text)::uuid AS actor_id, producing_line_id, shift_type, SUM(quantity)::text AS qty
          FROM public.cutting_output_events WHERE bundle_id = $1
          GROUP BY assignment_id, producing_line_id, shift_type`,
         [parent.id],
@@ -637,7 +638,7 @@ export class Phase11OptimizationService {
             await client.query(
               `INSERT INTO public.bundle_stage_events (bundle_id, step_id, actor_id, request_id, quantity)
                VALUES ($1, $2, $3, $4, $5)`,
-              [child.id, sr.step_id, user.id, randomUUID(), childStage],
+              [child.id, sr.step_id, sr.actor_id, randomUUID(), childStage],
             );
           }
         }
@@ -651,7 +652,7 @@ export class Phase11OptimizationService {
             await client.query(
               `INSERT INTO public.cutting_output_events (bundle_id, assignment_id, actor_id, producing_line_id, shift_type, request_id, quantity)
                VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-              [child.id, cr.assignment_id, user.id, cr.producing_line_id, cr.shift_type, randomUUID(), childCut],
+              [child.id, cr.assignment_id, cr.actor_id, cr.producing_line_id, cr.shift_type, randomUUID(), childCut],
             );
           }
         }
@@ -662,14 +663,12 @@ export class Phase11OptimizationService {
           const childHo = isLast ? handoverRemainders[hi] : Math.floor((origHo * qty) / parent.quantity);
           handoverRemainders[hi] -= childHo;
           if (childHo > 0) {
-            const hoReceiver = hr.receiver_id === user.id ? hr.sender_id : hr.receiver_id;
-            const hoSender = hoReceiver === user.id ? hr.sender_id : user.id;
             await client.query(
               `INSERT INTO public.cut_stock_handovers (
                  bundle_id, location_id, destination_line_id, direction, quantity,
                  status, sender_id, request_id, receiver_id, received_quantity, decided_at
                ) VALUES ($1, $2, $3, $4, $5, 'received', $6, $7, $8, $5, NOW())`,
-              [child.id, hr.location_id, hr.destination_line_id, hr.direction, childHo, hoSender, randomUUID(), hoReceiver],
+              [child.id, hr.location_id, hr.destination_line_id, hr.direction, childHo, hr.sender_id, randomUUID(), hr.receiver_id],
             );
           }
         }
@@ -874,8 +873,9 @@ export class Phase11OptimizationService {
         );
       }
 
-      const { rows: mergedStages } = await client.query<{ step_id: string; qty: string }>(
-        `SELECT step_id, SUM(quantity)::text AS qty FROM public.bundle_stage_events WHERE bundle_id = ANY($1::uuid[]) GROUP BY step_id`,
+      const { rows: mergedStages } = await client.query<{ step_id: string; actor_id: string; qty: string }>(
+        `SELECT step_id, MAX(actor_id::text)::uuid AS actor_id, SUM(quantity)::text AS qty
+         FROM public.bundle_stage_events WHERE bundle_id = ANY($1::uuid[]) GROUP BY step_id`,
         [sortedIds],
       );
       for (const ms of mergedStages) {
@@ -883,18 +883,19 @@ export class Phase11OptimizationService {
           await client.query(
             `INSERT INTO public.bundle_stage_events (bundle_id, step_id, actor_id, request_id, quantity)
              VALUES ($1, $2, $3, $4, $5)`,
-            [merged.id, ms.step_id, user.id, randomUUID(), Number(ms.qty)],
+            [merged.id, ms.step_id, ms.actor_id, randomUUID(), Number(ms.qty)],
           );
         }
       }
 
       const { rows: mergedCuts } = await client.query<{
         assignment_id: string;
+        actor_id: string;
         producing_line_id: string;
         shift_type: string;
         qty: string;
       }>(
-        `SELECT assignment_id, producing_line_id, shift_type, SUM(quantity)::text AS qty
+        `SELECT assignment_id, MAX(actor_id::text)::uuid AS actor_id, producing_line_id, shift_type, SUM(quantity)::text AS qty
          FROM public.cutting_output_events WHERE bundle_id = ANY($1::uuid[])
          GROUP BY assignment_id, producing_line_id, shift_type`,
         [sortedIds],
@@ -904,7 +905,7 @@ export class Phase11OptimizationService {
           await client.query(
             `INSERT INTO public.cutting_output_events (bundle_id, assignment_id, actor_id, producing_line_id, shift_type, request_id, quantity)
              VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-            [merged.id, mc.assignment_id, user.id, mc.producing_line_id, mc.shift_type, randomUUID(), Number(mc.qty)],
+            [merged.id, mc.assignment_id, mc.actor_id, mc.producing_line_id, mc.shift_type, randomUUID(), Number(mc.qty)],
           );
         }
       }
@@ -925,14 +926,12 @@ export class Phase11OptimizationService {
       );
       for (const mh of mergedHandovers) {
         if (Number(mh.qty) > 0) {
-          const hoReceiver = mh.receiver_id === user.id ? mh.sender_id : mh.receiver_id;
-          const hoSender = hoReceiver === user.id ? mh.sender_id : user.id;
           await client.query(
             `INSERT INTO public.cut_stock_handovers (
                bundle_id, location_id, destination_line_id, direction, quantity,
                status, sender_id, request_id, receiver_id, received_quantity, decided_at
              ) VALUES ($1, $2, $3, $4, $5, 'received', $6, $7, $8, $5, NOW())`,
-            [merged.id, mh.location_id, mh.destination_line_id, mh.direction, Number(mh.qty), hoSender, randomUUID(), hoReceiver],
+            [merged.id, mh.location_id, mh.destination_line_id, mh.direction, Number(mh.qty), mh.sender_id, randomUUID(), mh.receiver_id],
           );
         }
       }

@@ -106,7 +106,7 @@ StitchFlow is a **mobile-only** React Native + Expo application designed for gar
 | API Docs | Swagger / OpenAPI (`@nestjs/swagger`) |
 | Security | Helmet, UUID validation, DTO class-validator |
 | Hosting | Railway (auto-deploy from `main` branch) |
-| Testing | Jest 29, 24 suites, 126 tests |
+| Testing | Jest 29, 25 suites, 132 tests |
 
 ---
 
@@ -655,7 +655,7 @@ npm run ts-check
 ```bash
 cd backend
 npm test
-# Expected: 24 suites, 126 tests PASS
+# Expected: 25 suites, 132 tests PASS
 ```
 
 ### Backend Test Coverage
