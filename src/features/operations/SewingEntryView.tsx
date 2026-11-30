@@ -9,6 +9,7 @@ import { useDemoStore } from '../../store/demoStore';
 import { ApiError, apiRequest } from '../../services/api/apiClient';
 import { invalidateOperationalFlow } from '../../services/api/useFactoryUpdates';
 import { enqueueProductionEvent } from '../../services/offline/offlineQueueService';
+import { useNotificationStore } from '../../store/notificationStore';
 import { AppText } from '../../design-system/components/AppText';
 import { AppCard } from '../../design-system/components/AppCard';
 import { AppButton } from '../../design-system/components/AppButton';
@@ -125,9 +126,18 @@ export function SewingEntryView() {
     },
     onSuccess: () => {
       invalidateOperationalFlow(queryClient);
-      Alert.alert(t('production:sewingEntry'), `${activeLive?.bundleCode ?? ''} · ${formatQuantity(liveQty)}`, [
-        { text: t('common:confirm'), onPress: () => router.back() },
-      ]);
+      useNotificationStore.getState().showOperationToast({
+        title: t('production:sewingEntry'),
+        message: `${activeLive?.bundleCode ?? ''} · ${formatQuantity(liveQty)} pcs confirmed`,
+        category: 'production',
+        priority: 'SUCCESS',
+        params: {
+          jobCode: activeLive?.jobCode,
+          bundleCode: activeLive?.bundleCode,
+          quantity: liveQty,
+        },
+      });
+      router.back();
     },
     onError: (err: Error) => {
       const isClientErr = err instanceof ApiError && err.statusCode >= 400 && err.statusCode < 500;

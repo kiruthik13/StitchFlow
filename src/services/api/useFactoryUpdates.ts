@@ -91,6 +91,7 @@ const realtimeRoles = new Set([
 export function invalidateOperationalFlow(queryClient: QueryClient) {
   void queryClient.invalidateQueries({
     predicate: ({ queryKey }) => syncedKeys.has(queryKey[0] as string),
+    refetchType: 'active',
   });
 }
 

@@ -8,6 +8,7 @@ import { useAuthStore } from '../../store/authStore';
 import { ApiError, apiRequest } from '../../services/api/apiClient';
 import { invalidateOperationalFlow } from '../../services/api/useFactoryUpdates';
 import { enqueueProductionEvent } from '../../services/offline/offlineQueueService';
+import { useNotificationStore } from '../../store/notificationStore';
 import { AppText } from '../../design-system/components/AppText';
 import { AppCard } from '../../design-system/components/AppCard';
 import { AppInput } from '../../design-system/components/AppInput';
@@ -106,9 +107,18 @@ export function CuttingEntryView() {
     },
     onSuccess: () => {
       invalidateOperationalFlow(queryClient);
-      Alert.alert(t('production:cuttingEntry'), `${activeBundle?.bundleCode ?? ''} · ${formatQuantity(liveQty)}`, [
-        { text: t('common:confirm'), onPress: () => router.back() },
-      ]);
+      useNotificationStore.getState().showOperationToast({
+        title: t('production:cuttingEntry'),
+        message: `${activeBundle?.bundleCode ?? ''} · ${formatQuantity(liveQty)} pcs confirmed`,
+        category: 'production',
+        priority: 'SUCCESS',
+        params: {
+          jobCode: activeBundle?.jobCode,
+          bundleCode: activeBundle?.bundleCode,
+          quantity: liveQty,
+        },
+      });
+      router.back();
     },
     onError: (err: Error) => {
       const isClientErr = err instanceof ApiError && err.statusCode >= 400 && err.statusCode < 500;

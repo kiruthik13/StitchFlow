@@ -1,5 +1,13 @@
 import React, { useEffect } from 'react';
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
+import Animated, {
+  FadeInUp,
+  FadeOutUp,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
+import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
@@ -7,6 +15,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Bell,
+  CheckCircle2,
   ClipboardCheck,
   Factory,
   Package,
@@ -15,29 +24,43 @@ import {
   X,
 } from 'lucide-react-native';
 import { useThemeStore } from '../../../store/themeStore';
-import { NotificationCategory, useNotificationStore } from '../../../store/notificationStore';
+import {
+  NotificationCategory,
+  NotificationPriority,
+  useNotificationStore,
+} from '../../../store/notificationStore';
 import { AppText } from '../AppText';
 import { StatusBadge } from '../StatusBadge';
 import { spacing } from '../../tokens/spacing';
 import { radii } from '../../tokens/radii';
 import { navigateFromNotification } from '../../../services/notifications/pushService';
 
-function getBannerIcon(category: NotificationCategory | undefined, color: string) {
+const BANNER_DURATION_MS = 5000;
+const PARAM_KEYS = ['jobCode', 'bundleCode', 'stageCode', 'lineName', 'quantity', 'rework', 'gatePass'] as const;
+
+function getBannerIcon(
+  category: NotificationCategory | undefined,
+  priority: NotificationPriority,
+  color: string,
+) {
+  if (priority === 'SUCCESS' && category === 'production') {
+    return <CheckCircle2 size={18} color={color} strokeWidth={2.2} />;
+  }
   switch (category) {
     case 'quality':
-      return <ClipboardCheck size={16} color={color} strokeWidth={2.2} />;
+      return <ClipboardCheck size={18} color={color} strokeWidth={2.2} />;
     case 'packing_dispatch':
-      return <Package size={16} color={color} strokeWidth={2.2} />;
+      return <Package size={18} color={color} strokeWidth={2.2} />;
     case 'intelligence':
-      return <AlertTriangle size={16} color={color} strokeWidth={2.2} />;
+      return <AlertTriangle size={18} color={color} strokeWidth={2.2} />;
     case 'production':
-      return <Wrench size={16} color={color} strokeWidth={2.2} />;
+      return <Wrench size={18} color={color} strokeWidth={2.2} />;
     case 'inventory':
-      return <Factory size={16} color={color} strokeWidth={2.2} />;
+      return <Factory size={18} color={color} strokeWidth={2.2} />;
     case 'admin':
-      return <ShieldAlert size={16} color={color} strokeWidth={2.2} />;
+      return <ShieldAlert size={18} color={color} strokeWidth={2.2} />;
     default:
-      return <Bell size={16} color={color} strokeWidth={2.2} />;
+      return <Bell size={18} color={color} strokeWidth={2.2} />;
   }
 }
 
@@ -48,12 +71,28 @@ export function ForegroundNotificationBanner() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { t } = useTranslation(['notifications', 'common']);
+  const progress = useSharedValue(1);
 
   useEffect(() => {
     if (!banner) return;
-    const timer = setTimeout(() => dismissBanner(), 5000);
+    progress.value = 1;
+    progress.value = withTiming(0, { duration: BANNER_DURATION_MS });
+
+    if (banner.priority === 'CRITICAL' || banner.priority === 'WARNING') {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+    } else if (banner.priority === 'SUCCESS') {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } else {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    }
+
+    const timer = setTimeout(() => dismissBanner(), BANNER_DURATION_MS);
     return () => clearTimeout(timer);
-  }, [banner, dismissBanner]);
+  }, [banner?.id, dismissBanner, progress]);
+
+  const progressStyle = useAnimatedStyle(() => ({
+    width: `${Math.max(0, Math.min(100, progress.value * 100))}%`,
+  }));
 
   if (!banner) return null;
 
@@ -66,6 +105,15 @@ export function ForegroundNotificationBanner() {
           ? tokens.success
           : tokens.brand;
 
+  const iconBg =
+    banner.priority === 'CRITICAL'
+      ? tokens.dangerLight
+      : banner.priority === 'WARNING'
+        ? tokens.warningLight
+        : banner.priority === 'SUCCESS'
+          ? tokens.successLight
+          : tokens.brandLight;
+
   const badgeVariant =
     banner.priority === 'CRITICAL'
       ? 'danger'
@@ -76,7 +124,7 @@ export function ForegroundNotificationBanner() {
           : 'brand';
 
   const title = t(banner.titleKey, {
-    defaultValue: banner.titleKey.split('.').slice(-2, -1)[0]?.replace(/_/g, ' ') ?? 'StitchFlow Update',
+    defaultValue: banner.titleKey.split('.').slice(-2, -1)[0]?.replace(/_/g, ' ') ?? banner.titleKey,
     ...(banner.messageParameters ?? {}),
   });
   const message = t(banner.messageKey, {
@@ -87,13 +135,27 @@ export function ForegroundNotificationBanner() {
     ? t(`notifications:categories.${banner.category}`, { defaultValue: banner.category.replace('_', ' ') })
     : 'StitchFlow';
 
+  const chips = PARAM_KEYS.filter(
+    (k) =>
+      banner.messageParameters?.[k] !== undefined &&
+      banner.messageParameters?.[k] !== null &&
+      String(banner.messageParameters?.[k]).trim() !== '',
+  ).slice(0, 3);
+
   return (
-    <View style={[styles.wrap, { top: insets.top + spacing[2] }]} pointerEvents="box-none">
+    <Animated.View
+      entering={FadeInUp.springify().damping(18).stiffness(190)}
+      exiting={FadeOutUp.duration(180)}
+      style={[styles.wrap, { top: insets.top + spacing[2] }]}
+      pointerEvents="box-none"
+    >
       <TouchableOpacity
-        activeOpacity={0.92}
+        activeOpacity={0.94}
         onPress={() => {
           dismissBanner();
-          navigateFromNotification(router, banner.actionRoute, banner.actionParameters);
+          if (banner.actionRoute) {
+            navigateFromNotification(router, banner.actionRoute, banner.actionParameters);
+          }
         }}
         style={[
           styles.card,
@@ -105,40 +167,65 @@ export function ForegroundNotificationBanner() {
           },
         ]}
       >
-        <View style={[styles.iconBox, { backgroundColor: tokens.surfaceSecondary }]}>
-          {getBannerIcon(banner.category, accent)}
-        </View>
-        <View style={{ flex: 1 }}>
-          <View style={styles.topMetaRow}>
-            <AppText variant="caption" bold style={{ color: accent }} numberOfLines={1}>
-              {categoryLabel.toUpperCase()}
-            </AppText>
-            <StatusBadge label={banner.priority} variant={badgeVariant} size="sm" />
+        <View style={styles.cardBody}>
+          <View style={[styles.iconBox, { backgroundColor: iconBg }]}>
+            {getBannerIcon(banner.category, banner.priority, accent)}
           </View>
-          <AppText variant="label" bold numberOfLines={1} style={{ color: tokens.textPrimary, marginTop: 2 }}>
-            {title}
-          </AppText>
-          <AppText variant="caption" color="secondary" numberOfLines={2} style={{ marginTop: 2 }}>
-            {message}
-          </AppText>
-          {!!banner.actionRoute && (
-            <View style={styles.tapHint}>
-              <AppText variant="caption" bold style={{ color: tokens.brand }}>
-                {t('common:details')}
+          <View style={styles.contentCol}>
+            <View style={styles.topMetaRow}>
+              <AppText variant="caption" bold style={{ color: accent, letterSpacing: 0.4 }} numberOfLines={1}>
+                {categoryLabel.toUpperCase()}
               </AppText>
-              <ArrowRight size={12} color={tokens.brand} />
+              <StatusBadge label={banner.priority} variant={badgeVariant} size="sm" />
             </View>
-          )}
+            <AppText variant="label" bold numberOfLines={1} style={{ color: tokens.textPrimary, marginTop: 3 }}>
+              {title}
+            </AppText>
+            <AppText variant="bodySmall" color="secondary" numberOfLines={2} style={{ marginTop: 2 }}>
+              {message}
+            </AppText>
+
+            {chips.length > 0 && (
+              <View style={styles.chipRow}>
+                {chips.map((k) => (
+                  <View
+                    key={k}
+                    style={[
+                      styles.chip,
+                      { backgroundColor: tokens.surfaceSecondary, borderColor: tokens.border },
+                    ]}
+                  >
+                    <AppText variant="caption" mono color="secondary">
+                      {`${k.replace(/Code|Name/, '').toUpperCase()}: ${String(banner.messageParameters[k])}`}
+                    </AppText>
+                  </View>
+                ))}
+              </View>
+            )}
+
+            {!!banner.actionRoute && (
+              <View style={[styles.ctaPill, { backgroundColor: tokens.brandLight }]}>
+                <AppText variant="caption" bold style={{ color: tokens.brand }}>
+                  {t('common:details')}
+                </AppText>
+                <ArrowRight size={12} color={tokens.brand} />
+              </View>
+            )}
+          </View>
+          <TouchableOpacity
+            onPress={dismissBanner}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            accessibilityLabel={t('common:close', { defaultValue: 'Dismiss' })}
+            style={[styles.closeBtn, { backgroundColor: tokens.surfaceSecondary }]}
+          >
+            <X size={16} color={tokens.textSecondary} />
+          </TouchableOpacity>
         </View>
-        <TouchableOpacity
-          onPress={dismissBanner}
-          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-          style={styles.closeBtn}
-        >
-          <X size={16} color={tokens.textSecondary} />
-        </TouchableOpacity>
+        <View style={[styles.progressTrack, { backgroundColor: tokens.surfaceSecondary }]}>
+          <Animated.View style={[styles.progressFill, { backgroundColor: accent }, progressStyle]} />
+        </View>
       </TouchableOpacity>
-    </View>
+    </Animated.View>
   );
 }
 
@@ -150,25 +237,31 @@ const styles = StyleSheet.create({
     zIndex: 999,
   },
   card: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing[3],
-    padding: spacing[3],
     borderRadius: radii.card,
     borderWidth: 1,
     borderLeftWidth: 4,
-    shadowOpacity: 0.14,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 6,
+    overflow: 'hidden',
+    shadowOpacity: 0.18,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 8,
+  },
+  cardBody: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing[3],
+    padding: spacing[3.5],
   },
   iconBox: {
-    width: 36,
-    height: 36,
+    width: 40,
+    height: 40,
     borderRadius: radii.lg,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 2,
+  },
+  contentCol: {
+    flex: 1,
   },
   topMetaRow: {
     flexDirection: 'row',
@@ -176,16 +269,40 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: spacing[2],
   },
-  tapHint: {
+  chipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing[1.5],
+    marginTop: spacing[2],
+  },
+  chip: {
+    paddingHorizontal: spacing[2],
+    paddingVertical: 2,
+    borderRadius: radii.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  ctaPill: {
+    alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    marginTop: spacing[1],
+    gap: spacing[1],
+    paddingHorizontal: spacing[2.5],
+    paddingVertical: 4,
+    borderRadius: radii.full,
+    marginTop: spacing[2],
   },
   closeBtn: {
-    minWidth: 32,
-    minHeight: 32,
+    width: 32,
+    height: 32,
+    borderRadius: radii.full,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  progressTrack: {
+    height: 3,
+    width: '100%',
+  },
+  progressFill: {
+    height: '100%',
   },
 });

@@ -46,6 +46,7 @@ import {
 import { useThemeStore } from '../../../src/store/themeStore';
 import { useAuthStore } from '../../../src/store/authStore';
 import { useDemoStore } from '../../../src/store/demoStore';
+import { useNotificationStore } from '../../../src/store/notificationStore';
 import { AppText } from '../../../src/design-system/components/AppText';
 import { AppCard } from '../../../src/design-system/components/AppCard';
 import { AppButton } from '../../../src/design-system/components/AppButton';
@@ -297,6 +298,18 @@ export default function ScanTabScreen() {
         ? { ...item, ready: false, completed: item.completed + quantity } : item));
       setSteps(await apiRequest<LiveStep[]>(`/production/bundles/${liveBundle.id}/route`));
       invalidateOperationalFlow(queryClient);
+      useNotificationStore.getState().showOperationToast({
+        title: t('production:confirmRouteStep'),
+        message: `${liveBundle.bundleCode} · ${step.stageCode} · ${quantity} pcs confirmed`,
+        category: 'production',
+        priority: 'SUCCESS',
+        params: {
+          jobCode: liveBundle.jobCode,
+          bundleCode: liveBundle.bundleCode,
+          stageCode: step.stageCode,
+          quantity,
+        },
+      });
     } catch (error) {
       if (error instanceof ApiError && error.statusCode === 0 && user?.id) {
         await enqueueProductionEvent({

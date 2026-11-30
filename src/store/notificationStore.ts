@@ -38,6 +38,14 @@ interface NotificationState {
   setCounts: (unread: number, actionRequired: number) => void;
   setActiveDeviceId: (id: string | null) => void;
   showBanner: (notif: AppNotification) => void;
+  showOperationToast: (input: {
+    title: string;
+    message: string;
+    category?: NotificationCategory;
+    priority?: NotificationPriority;
+    params?: Record<string, unknown>;
+    actionRoute?: string | null;
+  }) => void;
   dismissBanner: () => void;
   seedDemoForRole: (role: UserRole) => void;
   addDemoNotification: (notif: Omit<AppNotification, 'id' | 'createdAt' | 'readAt'>) => void;
@@ -104,6 +112,23 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
   setCounts: (unreadCount, actionRequiredCount) => set({ unreadCount, actionRequiredCount }),
   setActiveDeviceId: (activeDeviceId) => set({ activeDeviceId }),
   showBanner: (banner) => set({ banner }),
+  showOperationToast: ({ title, message, category = 'production', priority = 'SUCCESS', params = {}, actionRoute = null }) =>
+    set({
+      banner: {
+        id: `op-${Date.now()}`,
+        category,
+        priority,
+        titleKey: title,
+        messageKey: message,
+        messageParameters: params,
+        entityType: 'operation',
+        actionRoute,
+        actionParameters: {},
+        actionRequired: false,
+        readAt: null,
+        createdAt: new Date().toISOString(),
+      },
+    }),
   dismissBanner: () => set({ banner: null }),
 
   seedDemoForRole: () => {
