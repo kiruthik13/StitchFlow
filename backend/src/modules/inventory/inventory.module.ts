@@ -30,6 +30,16 @@ class StorageLocationsController {
     return this.inventory.updateLocation(user, id, body);
   }
 
+  @Patch(':id/status')
+  @RequirePermissions('CAN_MANAGE_JOBS')
+  setStatus(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: { factoryId: string; isActive: boolean },
+  ) {
+    return this.inventory.setLocationActive(user, id, body.factoryId, Boolean(body.isActive));
+  }
+
 }
 
 @ApiTags('Inventory')

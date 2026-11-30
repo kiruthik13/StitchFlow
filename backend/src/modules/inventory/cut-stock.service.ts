@@ -66,6 +66,46 @@ export class CutStockService {
     });
   }
 
+  async setLocationActive(user: AuthenticatedUser, id: string, factoryId: string, isActive: boolean) {
+    return this.db.withTransaction(async (client) => {
+      if (!isActive) {
+        const { rows: [deps] } = await client.query<{ pending: string; balance: string }>(
+          `SELECT
+             COUNT(*) FILTER (WHERE h.status = 'pending')::text AS pending,
+             COALESCE(SUM(CASE
+               WHEN h.direction = 'output-in' AND h.status = 'received' THEN h.quantity
+               WHEN h.direction = 'output-out' AND d.approved_at IS NULL THEN -h.quantity
+               ELSE 0 END), 0)::text AS balance
+           FROM public.cut_stock_handovers h
+           LEFT JOIN public.cut_stock_discrepancy_returns d ON d.handover_id = h.id
+           WHERE h.location_id = $1`,
+          [id],
+        );
+        if (Number(deps?.pending ?? 0) > 0 || Number(deps?.balance ?? 0) > 0) {
+          throw new ConflictException('Cannot deactivate location with active stock balance or pending handovers');
+        }
+      }
+      const { rows: [location] } = await client.query(
+        `UPDATE public.storage_locations s SET is_active = $6
+         FROM public.factories f
+         WHERE ${factoryScope} AND f.id = $4 AND s.factory_id = f.id AND s.id = $5
+         RETURNING s.id, s.factory_id AS "factoryId", s.code, s.name, s.is_active AS "isActive"`,
+        [...jobScopeParams(user), factoryId, id, isActive],
+      );
+      if (!location) throw new NotFoundException('Storage location not found');
+      await this.record(
+        client,
+        user,
+        factoryId,
+        isActive ? 'STORAGE_LOCATION_ACTIVATED' : 'STORAGE_LOCATION_DEACTIVATED',
+        'storage_location',
+        id,
+        { isActive },
+      );
+      return location;
+    });
+  }
+
   async list(user: AuthenticatedUser, query: FactoryQuery) {
     const { rows } = await this.db.query(`
       SELECT h.*, b.barcode AS "bundleCode", d.verified_at AS "returnVerifiedAt",
@@ -272,7 +312,7 @@ export class CutStockService {
       JOIN public.production_lines l ON l.id = j.line_id AND l.factory_id = f.id AND l.is_active
       JOIN public.departments d ON d.id = l.department_id AND d.is_active
       JOIN public.units u ON u.id = d.unit_id AND u.factory_id = f.id AND u.is_active
-      WHERE ${factoryScope} AND b.id = $4 FOR UPDATE OF b, j`,
+      WHERE ${factoryScope} AND b.id = $4 AND b.status = 'active' FOR UPDATE OF b, j`,
       [...jobScopeParams(user), bundleId, locationId]);
     if (!scope) throw new NotFoundException('Bundle or location not found for your factory');
     return scope;

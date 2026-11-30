@@ -235,7 +235,7 @@ export class PlanningIntelligenceService {
        FROM public.jobs j
        JOIN public.factories f ON f.id = j.factory_id
        JOIN public.production_lines pl ON pl.id = j.line_id
-       LEFT JOIN public.bundles b ON b.job_id = j.id
+       LEFT JOIN public.bundles b ON b.job_id = j.id AND b.status = 'active'
        LEFT JOIN public.bundle_quality_balances q ON q.bundle_id = b.id
        WHERE ${factoryScope} AND f.id = $4 AND j.status = 'active'
        GROUP BY j.id, j.job_code, pl.name
@@ -272,7 +272,7 @@ export class PlanningIntelligenceService {
               SUM(GREATEST(0, p.available - p.completed))::integer AS "queuedQty"
        FROM public.bundle_route_progress p
        JOIN public.job_route_steps s ON s.id = p.step_id
-       JOIN public.bundles b ON b.id = p.bundle_id
+       JOIN public.bundles b ON b.id = p.bundle_id AND b.status = 'active'
        JOIN public.jobs j ON j.id = b.job_id
        JOIN public.factories f ON f.id = j.factory_id
        JOIN public.production_lines pl ON pl.id = s.line_id
@@ -355,8 +355,8 @@ export class PlanningIntelligenceService {
       totalSam: number;
     }>(
       `SELECT j.id, j.job_code AS "jobCode", j.order_quantity AS "orderQuantity", j.target_date::text AS "targetDate",
-              COALESCE((SELECT SUM(q.released) FROM public.bundle_quality_balances q JOIN public.bundles b ON b.id = q.bundle_id WHERE b.job_id = j.id), 0)::integer AS "releasedQty",
-              COALESCE((SELECT SUM(q.rework) FROM public.bundle_quality_balances q JOIN public.bundles b ON b.id = q.bundle_id WHERE b.job_id = j.id), 0)::integer AS "reworkQty",
+              COALESCE((SELECT SUM(q.released) FROM public.bundle_quality_balances q JOIN public.bundles b ON b.id = q.bundle_id WHERE b.job_id = j.id AND b.status = 'active'), 0)::integer AS "releasedQty",
+              COALESCE((SELECT SUM(q.rework) FROM public.bundle_quality_balances q JOIN public.bundles b ON b.id = q.bundle_id WHERE b.job_id = j.id AND b.status = 'active'), 0)::integer AS "reworkQty",
               COALESCE(wp.present_operators, 20)::integer AS "presentOperators",
               COALESCE(wp.shift_minutes, 480)::integer AS "shiftMinutes",
               COALESCE(wp.efficiency_percent, 80)::float8 AS "efficiencyPercent",

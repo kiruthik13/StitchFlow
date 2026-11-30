@@ -188,7 +188,7 @@ export class QualityEvidenceService {
         JOIN public.departments d ON d.id = a.department_id AND d.id = l.department_id AND d.is_active
         JOIN public.units u ON u.id = a.unit_id AND u.id = d.unit_id AND u.factory_id = f.id AND u.is_active
         WHERE w.job_id = j.id AND w.duty = 'qc' AND a.profile_id = $3 AND a.factory_id = f.id AND a.is_active
-      )) ${write ? 'FOR UPDATE OF b, j' : ''}`, [...jobScopeParams(user), bundleId, user.role === 'factory-manager']);
+      )) ${write ? "AND b.status = 'active' FOR UPDATE OF b, j" : ''}`, [...jobScopeParams(user), bundleId, user.role === 'factory-manager']);
     if (!result || (user.role !== 'factory-manager' && user.role !== 'qc-inspector')) throw new NotFoundException('Bundle evidence is unavailable');
     return result;
   }

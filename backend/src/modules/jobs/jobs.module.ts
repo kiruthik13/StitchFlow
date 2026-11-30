@@ -9,6 +9,7 @@ import { JobsService } from './jobs.service';
 import { JobWorkflowService } from './job-workflow.service';
 import { BarcodesController, BundlesController, JobApprovalsController, JobBundleController } from './job-workflow.controller';
 import { SpecializedMastersController, SpecializedMastersService } from './specialized-masters';
+import { JobImportController, JobImportService } from './job-import.service';
 
 const kinds = { buyers: 'buyers', styles: 'styles' } as const;
 
@@ -83,8 +84,8 @@ class JobMastersController {
 }
 
 @Module({
-  controllers: [CuttingOutputController, JobsController, SpecializedMastersController, JobMastersController, BarcodesController, BundlesController, JobApprovalsController, JobBundleController],
-  providers: [JobsService, JobClosingService, JobWorkflowService, CuttingOutputService, SpecializedMastersService],
+  controllers: [CuttingOutputController, JobsController, SpecializedMastersController, JobMastersController, BarcodesController, BundlesController, JobApprovalsController, JobBundleController, JobImportController],
+  providers: [JobsService, JobClosingService, JobWorkflowService, CuttingOutputService, SpecializedMastersService, JobImportService],
   exports: [CuttingOutputService],
 })
 export class JobsModule {}

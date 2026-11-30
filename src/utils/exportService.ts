@@ -271,8 +271,15 @@ export async function exportRoleReport(
   }
 
   const suffix = factoryId ? `?factoryId=${encodeURIComponent(factoryId)}` : '';
-  const endpoint = format === 'pdf' ? `/reports/role-export.pdf${suffix}` : `/reports/role-export.xls${suffix}`;
-  const filename = `stitchflow-${role}-report.${ext}`;
-  await downloadAndShareDocument(endpoint, filename, mimeType, uti, `StitchFlow ${role.toUpperCase()} Report`);
+  const liveExt = format === 'pdf' ? 'pdf' : 'xlsx';
+  const liveMime =
+    format === 'pdf'
+      ? 'application/pdf'
+      : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const liveUti =
+    format === 'pdf' ? 'com.adobe.pdf' : 'org.openxmlformats.spreadsheetml.sheet';
+  const endpoint = format === 'pdf' ? `/reports/role-export.pdf${suffix}` : `/reports/role-export.xlsx${suffix}`;
+  const filename = `stitchflow-${role}-report.${liveExt}`;
+  await downloadAndShareDocument(endpoint, filename, liveMime, liveUti, `StitchFlow ${role.toUpperCase()} Report`);
   return apiRequest<RoleExportPayload>(`/reports/role-export${suffix}`);
 }

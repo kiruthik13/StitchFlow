@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { View, ScrollView, StyleSheet, ActivityIndicator, Alert } from 'react-native';
-import { useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -26,6 +26,7 @@ export default function BundleDetailScreen() {
   const { tokens } = useThemeStore();
   const { bundles, submitProductionQty } = useDemoStore();
   const { user, isDemoMode } = useAuthStore();
+  const router = useRouter();
   const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
   const { t } = useTranslation(['common', 'production', 'errors']);
@@ -98,6 +99,37 @@ export default function BundleDetailScreen() {
           onSizeSelect={perms.canPack ? setSelectedSize : undefined}
           showPackAction={perms.canPack && safeStatus === 'packing'}
         />
+
+        <View style={{ flexDirection: 'row', gap: spacing[2], marginBottom: spacing[3] }}>
+          <View style={{ flex: 1 }}>
+            <AppButton
+              title={t('production:digitalPassport', { defaultValue: 'Garment Passport' })}
+              variant="outline"
+              size="sm"
+              onPress={() => router.push({ pathname: '/(app)/bundles/passport', params: { bundleId: bundle.id } } as never)}
+            />
+          </View>
+          {(user?.role === 'supervisor' || user?.role === 'factory-manager') && (
+            <View style={{ flex: 1 }}>
+              <AppButton
+                title={t('production:bundleSplitMerge', { defaultValue: 'Split / Merge' })}
+                variant="outline"
+                size="sm"
+                onPress={() => router.push({ pathname: '/(app)/bundles/split-merge', params: { bundleId: bundle.id } } as never)}
+              />
+            </View>
+          )}
+          {user?.role === 'packing-staff' && (
+            <View style={{ flex: 1 }}>
+              <AppButton
+                title={t('packing:cartonOptimization', { defaultValue: 'Optimize Cartons' })}
+                variant="outline"
+                size="sm"
+                onPress={() => router.push({ pathname: '/(app)/packing/optimize', params: { bundleId: bundle.id } } as never)}
+              />
+            </View>
+          )}
+        </View>
 
         {/* Bundle info */}
         <SectionLabel label="Bundle Information" />

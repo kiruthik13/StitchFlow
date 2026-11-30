@@ -1,21 +1,27 @@
 import {
+  BadRequestException,
   Body,
+  ConflictException,
   Controller,
   ForbiddenException,
   Get,
+  Inject,
   Injectable,
   NotFoundException,
+  Optional,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsNumber, IsOptional, IsUUID, Max, Min } from 'class-validator';
+import { IsDateString, IsIn, IsNumber, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min } from 'class-validator';
 import { CurrentUser, RequirePermissions } from '../../common/decorators/auth.decorators';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
 import { DatabaseService } from '../../database/database.service';
+import { AuditService } from '../audit/audit.service';
 import { factoryScope, jobReadScope, jobScopeParams } from '../jobs/jobs.service';
 
 export interface LineCapacityInput {
@@ -138,12 +144,289 @@ export class LineBalanceSimInput {
   @IsOptional() @Type(() => Number) @IsNumber() @Min(0.1) @Max(500) samOverride?: number;
 }
 
+export class SkillQualificationInput {
+  @IsUUID() factoryId!: string;
+  @IsUUID() profileId!: string;
+  @IsString() @Matches(/\S/) @MaxLength(80) operationCode!: string;
+  @IsIn(['trainee', 'assisted', 'qualified', 'senior', 'master']) skillLevel!: string;
+  @IsOptional() @IsDateString() effectiveFrom?: string;
+  @IsOptional() @IsDateString() reviewAt?: string;
+  @IsOptional() @IsUUID() rankId?: string;
+  @IsOptional() @IsString() @MaxLength(300) notes?: string;
+}
+
+export class SkillQualificationUpdateInput {
+  @IsOptional() @IsIn(['trainee', 'assisted', 'qualified', 'senior', 'master']) skillLevel?: string;
+  @IsOptional() @IsIn(['active', 'expired', 'revoked', 'pending_review']) qualificationStatus?: string;
+  @IsOptional() @IsDateString() reviewAt?: string;
+  @IsOptional() @IsString() @MaxLength(300) reason?: string;
+}
+
+export class CostRateInput {
+  @IsUUID() factoryId!: string;
+  @Type(() => Number) @IsNumber({ maxDecimalPlaces: 4 }) @Min(0.01) hourlyLabourRate!: number;
+  @IsString() @Matches(/^[A-Z]{3}$/) currency!: string;
+  @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.1) @Max(1440) reworkMinutesDefault!: number;
+  @IsDateString() effectiveFrom!: string;
+  @IsOptional() @IsDateString() effectiveTo?: string;
+}
+
 @Injectable()
 export class Phase10IntelligenceService {
-  constructor(private readonly db: DatabaseService) {}
+  constructor(
+    private readonly db: DatabaseService,
+    @Optional() @Inject(AuditService) private readonly audit?: AuditService,
+  ) {}
+
+  async upsertSkillQualification(user: AuthenticatedUser, input: SkillQualificationInput) {
+    if (!['md', 'factory-manager', 'supervisor'].includes(user.role)) {
+      throw new ForbiddenException('Only MD, Factory Manager, or Supervisor can manage skill qualifications');
+    }
+    if (input.profileId === user.id) {
+      throw new BadRequestException('Employees cannot verify their own skill qualification');
+    }
+    return this.db.withTransaction(async (client) => {
+      const { rows: [scope] } = await client.query<{ id: string; org_id: string }>(
+        `SELECT f.id, f.organization_id AS org_id FROM public.factories f WHERE ${factoryScope} AND f.id = $4`,
+        [...jobScopeParams(user), input.factoryId],
+      );
+      if (!scope) throw new ForbiddenException('Factory is outside your authorized scope');
+
+      const { rows: [member] } = await client.query<{ id: string }>(
+        `SELECT p.id FROM public.profiles p
+         WHERE p.id = $1 AND p.organization_id = $2 AND p.account_status = 'active'`,
+        [input.profileId, user.organizationId],
+      );
+      if (!member) throw new NotFoundException('Employee profile not found in organization');
+
+      const effectiveFrom = input.effectiveFrom ?? new Date().toISOString().slice(0, 10);
+      const { rows: [existing] } = await client.query<{ id: string; skill_level: string; qualification_status: string }>(
+        `SELECT id, skill_level, qualification_status
+         FROM public.employee_skill_qualifications
+         WHERE factory_id = $1 AND profile_id = $2 AND operation_code = $3 AND qualification_status = 'active'`,
+        [input.factoryId, input.profileId, input.operationCode.trim()],
+      );
+
+      if (existing) {
+        await client.query(
+          `UPDATE public.employee_skill_qualifications
+           SET qualification_status = 'expired', updated_at = NOW()
+           WHERE id = $1`,
+          [existing.id],
+        );
+      }
+
+      const { rows: [created] } = await client.query(
+        `INSERT INTO public.employee_skill_qualifications (
+           organization_id, factory_id, profile_id, operation_code, skill_level,
+           qualification_status, rank_id, verified_by, effective_from, review_at, notes
+         ) VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8::date, $9::date, $10)
+         RETURNING id, factory_id AS "factoryId", profile_id AS "profileId", operation_code AS "operationCode",
+                   skill_level AS "skillLevel", qualification_status AS "qualificationStatus",
+                   effective_from::text AS "effectiveFrom", review_at::text AS "reviewAt", verified_by AS "verifiedBy"`,
+        [
+          scope.org_id,
+          input.factoryId,
+          input.profileId,
+          input.operationCode.trim(),
+          input.skillLevel,
+          input.rankId ?? null,
+          user.id,
+          effectiveFrom,
+          input.reviewAt ?? null,
+          input.notes?.trim() ?? null,
+        ],
+      );
+
+      await client.query(
+        `INSERT INTO public.employee_skill_qualification_history (
+           qualification_id, factory_id, previous_skill_level, new_skill_level, previous_status, new_status, changed_by, reason
+         ) VALUES ($1, $2, $3, $4, $5, 'active', $6, $7)`,
+        [
+          created.id,
+          input.factoryId,
+          existing?.skill_level ?? null,
+          input.skillLevel,
+          existing?.qualification_status ?? null,
+          user.id,
+          input.notes?.trim() ?? 'Verified skill qualification',
+        ],
+      );
+
+      if (this.audit) {
+        await this.audit.record(
+          {
+            organizationId: user.organizationId,
+            factoryId: input.factoryId,
+            actorId: user.id,
+            actorEmployeeId: user.employeeId,
+            actorName: user.name,
+            actorRole: user.role,
+            action: 'SKILL_QUALIFICATION_VERIFIED',
+            entityType: 'employee_skill_qualification',
+            entityId: created.id,
+            newValues: created,
+          },
+          client,
+        );
+      }
+      return created;
+    });
+  }
+
+  async updateSkillQualification(user: AuthenticatedUser, id: string, input: SkillQualificationUpdateInput) {
+    if (!['md', 'factory-manager', 'supervisor'].includes(user.role)) {
+      throw new ForbiddenException('Only MD, Factory Manager, or Supervisor can update skill qualifications');
+    }
+    return this.db.withTransaction(async (client) => {
+      const { rows: [existing] } = await client.query<{
+        id: string;
+        factory_id: string;
+        profile_id: string;
+        skill_level: string;
+        qualification_status: string;
+      }>(
+        `SELECT q.id, q.factory_id, q.profile_id, q.skill_level, q.qualification_status
+         FROM public.employee_skill_qualifications q
+         JOIN public.factories f ON f.id = q.factory_id
+         WHERE ${factoryScope} AND q.id = $4 FOR UPDATE OF q`,
+        [...jobScopeParams(user), id],
+      );
+      if (!existing) throw new NotFoundException('Skill qualification not found');
+      if (existing.profile_id === user.id) {
+        throw new BadRequestException('Employees cannot update their own skill verification');
+      }
+
+      const nextLevel = input.skillLevel ?? existing.skill_level;
+      const nextStatus = input.qualificationStatus ?? existing.qualification_status;
+      const { rows: [updated] } = await client.query(
+        `UPDATE public.employee_skill_qualifications
+         SET skill_level = $2,
+             qualification_status = $3,
+             review_at = COALESCE($4::date, review_at),
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING id, factory_id AS "factoryId", profile_id AS "profileId", operation_code AS "operationCode",
+                   skill_level AS "skillLevel", qualification_status AS "qualificationStatus",
+                   effective_from::text AS "effectiveFrom", review_at::text AS "reviewAt"`,
+        [id, nextLevel, nextStatus, input.reviewAt ?? null],
+      );
+
+      await client.query(
+        `INSERT INTO public.employee_skill_qualification_history (
+           qualification_id, factory_id, previous_skill_level, new_skill_level, previous_status, new_status, changed_by, reason
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [
+          id,
+          existing.factory_id,
+          existing.skill_level,
+          nextLevel,
+          existing.qualification_status,
+          nextStatus,
+          user.id,
+          input.reason?.trim() ?? null,
+        ],
+      );
+
+      return updated;
+    });
+  }
+
+  async getSkillHistory(user: AuthenticatedUser, qualificationId: string) {
+    const { rows } = await this.db.query(
+      `SELECT h.id, h.qualification_id AS "qualificationId",
+              h.previous_skill_level AS "previousSkillLevel", h.new_skill_level AS "newSkillLevel",
+              h.previous_status AS "previousStatus", h.new_status AS "newStatus",
+              p.name AS "changedByName", h.reason, h.changed_at::text AS "changedAt"
+       FROM public.employee_skill_qualification_history h
+       JOIN public.factories f ON f.id = h.factory_id
+       LEFT JOIN public.profiles p ON p.id = h.changed_by
+       WHERE ${factoryScope} AND h.qualification_id = $4
+       ORDER BY h.changed_at DESC`,
+      [...jobScopeParams(user), qualificationId],
+    );
+    return rows;
+  }
+
+  async listCostRates(user: AuthenticatedUser, factoryId: string) {
+    if (!['md', 'factory-manager', 'supervisor'].includes(user.role)) {
+      throw new ForbiddenException('Cost rates are restricted to management and supervisors');
+    }
+    const { rows } = await this.db.query(
+      `SELECT r.id, r.factory_id AS "factoryId", r.hourly_labour_rate::float8 AS "hourlyLabourRate",
+              r.currency, r.rework_minutes_default::float8 AS "reworkMinutesDefault",
+              r.effective_from::text AS "effectiveFrom", r.effective_to::text AS "effectiveTo",
+              r.approved_at::text AS "approvedAt"
+       FROM public.factory_cost_rates r
+       JOIN public.factories f ON f.id = r.factory_id
+       WHERE ${factoryScope} AND f.id = $4
+       ORDER BY r.effective_from DESC`,
+      [...jobScopeParams(user), factoryId],
+    );
+    return { factoryId, rates: rows };
+  }
+
+  async createCostRate(user: AuthenticatedUser, input: CostRateInput) {
+    if (!['md', 'factory-manager'].includes(user.role)) {
+      throw new ForbiddenException('Only MD or Factory Manager can approve factory cost rates');
+    }
+    return this.db.withTransaction(async (client) => {
+      const { rows: [fac] } = await client.query<{ id: string }>(
+        `SELECT f.id FROM public.factories f WHERE ${factoryScope} AND f.id = $4`,
+        [...jobScopeParams(user), input.factoryId],
+      );
+      if (!fac) throw new ForbiddenException('Factory is outside your authorized scope');
+
+      try {
+        const { rows: [created] } = await client.query(
+          `INSERT INTO public.factory_cost_rates (
+             factory_id, hourly_labour_rate, currency, rework_minutes_default,
+             effective_from, effective_to, approved_by
+           ) VALUES ($1, $2, $3, $4, $5::date, $6::date, $7)
+           RETURNING id, factory_id AS "factoryId", hourly_labour_rate::float8 AS "hourlyLabourRate",
+                     currency, rework_minutes_default::float8 AS "reworkMinutesDefault",
+                     effective_from::text AS "effectiveFrom", effective_to::text AS "effectiveTo",
+                     approved_at::text AS "approvedAt"`,
+          [
+            input.factoryId,
+            input.hourlyLabourRate,
+            input.currency,
+            input.reworkMinutesDefault,
+            input.effectiveFrom,
+            input.effectiveTo ?? null,
+            user.id,
+          ],
+        );
+        if (this.audit) {
+          await this.audit.record(
+            {
+              organizationId: user.organizationId,
+              factoryId: input.factoryId,
+              actorId: user.id,
+              actorEmployeeId: user.employeeId,
+              actorName: user.name,
+              actorRole: user.role,
+              action: 'FACTORY_COST_RATE_CREATED',
+              entityType: 'factory_cost_rate',
+              entityId: created.id,
+              newValues: created,
+            },
+            client,
+          );
+        }
+        return created;
+      } catch (err: any) {
+        if (String(err?.message ?? '').includes('Overlapping effective cost rate period')) {
+          throw new ConflictException('Effective period overlaps an existing factory cost rate');
+        }
+        throw err;
+      }
+    });
+  }
 
   async getSkillMatrix(user: AuthenticatedUser, factoryId: string) {
     const { rows } = await this.db.query<{
+      qualificationId: string | null;
       employeeId: string;
       profileId: string;
       name: string;
@@ -153,20 +436,30 @@ export class Phase10IntelligenceService {
       rankName: string | null;
       operation: string | null;
       skillLevel: string;
+      qualificationStatus: string;
+      effectiveFrom: string | null;
+      reviewAt: string | null;
     }>(
-      `SELECT p.employee_id AS "employeeId", p.id AS "profileId", p.name, p.role_code AS role,
+      `SELECT esq.id AS "qualificationId",
+              p.employee_id AS "employeeId", p.id AS "profileId", p.name, p.role_code AS role,
               l.name AS "lineName", d.name AS "departmentName",
-              r.name AS "rankName", tm.operation_name AS operation,
-              COALESCE(r.name, 'Assisted') AS "skillLevel"
+              r.name AS "rankName",
+              COALESCE(esq.operation_code, tm.operation_name) AS operation,
+              COALESCE(esq.skill_level, 'unverified') AS "skillLevel",
+              COALESCE(esq.qualification_status, 'unverified') AS "qualificationStatus",
+              esq.effective_from::text AS "effectiveFrom",
+              esq.review_at::text AS "reviewAt"
        FROM public.user_assignments ua
        JOIN public.profiles p ON p.id = ua.profile_id AND p.account_status = 'active'
        JOIN public.factories f ON f.id = ua.factory_id
        LEFT JOIN public.production_lines l ON l.id = ua.line_id
        LEFT JOIN public.departments d ON d.id = ua.department_id
-       LEFT JOIN public.tailor_mappings tm ON tm.profile_id = p.id AND tm.is_active = true
-       LEFT JOIN public.ranks r ON r.id = tm.rank_id
+       LEFT JOIN public.tailor_mappings tm ON tm.factory_id = f.id AND tm.employee_id = p.employee_id AND tm.is_active = true
+       LEFT JOIN public.employee_skill_qualifications esq
+         ON esq.factory_id = f.id AND esq.profile_id = p.id AND esq.qualification_status = 'active'
+       LEFT JOIN public.ranks r ON r.id = esq.rank_id
        WHERE ${factoryScope} AND f.id = $4 AND ua.is_active = true
-       ORDER BY p.name ASC
+       ORDER BY p.name ASC, esq.operation_code ASC
        LIMIT 200`,
       [...jobScopeParams(user), factoryId],
     );
@@ -178,6 +471,7 @@ export class Phase10IntelligenceService {
       lineId: string;
       lineName: string;
       presentOperators: number;
+      qualifiedOperators?: string;
       shiftMinutes: number;
       efficiencyPercent: number;
       samPerGarment: number;
@@ -187,17 +481,29 @@ export class Phase10IntelligenceService {
     }>(
       `SELECT l.id AS "lineId", l.name AS "lineName",
               COALESCE(wp.present_operators, 10)::int AS "presentOperators",
+              COALESCE((SELECT COUNT(DISTINCT esq.profile_id)
+                        FROM public.employee_skill_qualifications esq
+                        JOIN public.user_assignments ua2 ON ua2.profile_id = esq.profile_id AND ua2.factory_id = esq.factory_id
+                        WHERE esq.factory_id = f.id AND ua2.line_id = l.id AND ua2.is_active = true
+                          AND esq.qualification_status = 'active'
+                          AND esq.skill_level IN ('qualified', 'senior', 'master')), 0)::text AS "qualifiedOperators",
               COALESCE(wp.shift_minutes, 480)::int AS "shiftMinutes",
               COALESCE(wp.efficiency_percent, 75)::float8 AS "efficiencyPercent",
               COALESCE((SELECT AVG(sp.total_sam)::float8 FROM public.sam_plans sp WHERE sp.factory_id = f.id), 12.0) AS "samPerGarment",
               COALESCE((SELECT SUM(brp.available) FROM public.bundle_route_progress brp
+                        JOIN public.bundles b ON b.id = brp.bundle_id
                         JOIN public.job_route_steps jrs ON jrs.id = brp.step_id
-                        WHERE jrs.line_id = l.id AND brp.completed_at IS NULL), 0)::text AS "pendingPieces",
+                        WHERE jrs.line_id = l.id AND brp.completed_at IS NULL AND b.status = 'active'), 0)::text AS "pendingPieces",
               COALESCE((SELECT SUM(qb.rework - qb.reworked) FROM public.bundle_quality_balances qb
                         JOIN public.bundles b ON b.id = qb.bundle_id
-                        JOIN public.jobs j ON j.id = b.job_id WHERE j.line_id = l.id), 0)::text AS "reworkPieces",
-              (SELECT COUNT(*) FROM public.production_issues pi
-               WHERE pi.line_id = l.id AND pi.status != 'resolved')::text AS "stoppedMachines"
+                        JOIN public.jobs j ON j.id = b.job_id WHERE j.line_id = l.id AND b.status = 'active'), 0)::text AS "reworkPieces",
+              (
+                (SELECT COUNT(*) FROM public.production_issues pi
+                 JOIN public.tailor_mappings tm ON tm.factory_id = pi.factory_id AND tm.machine_code = pi.machine_code
+                 WHERE tm.line_id = l.id AND pi.status != 'resolved') +
+                (SELECT COUNT(*) FROM public.machine_service_schedules ms
+                 WHERE ms.factory_id = f.id AND ms.line_id = l.id AND ms.maintenance_status IN ('in_maintenance', 'out_of_service'))
+              )::text AS "stoppedMachines"
        FROM public.production_lines l
        JOIN public.factories f ON f.id = l.factory_id
        LEFT JOIN public.workforce_plans wp ON wp.line_id = l.id AND wp.factory_id = f.id
@@ -206,19 +512,27 @@ export class Phase10IntelligenceService {
       [...jobScopeParams(user), factoryId],
     );
 
-    const lines = rows.map((r) =>
-      computeLineBalance({
+    const lines = rows.map((r) => {
+      const qualified = r.qualifiedOperators !== undefined ? Number(r.qualifiedOperators) : null;
+      const present = Number(r.presentOperators);
+      const effectiveHeadcount = qualified !== null && qualified > 0 ? Math.min(present, qualified) : present;
+      const balanced = computeLineBalance({
         lineId: r.lineId,
         lineName: r.lineName,
-        presentOperators: Number(r.presentOperators),
+        presentOperators: effectiveHeadcount,
         shiftMinutes: Number(r.shiftMinutes),
         efficiencyPercent: overrides?.efficiencyOverride ?? Number(r.efficiencyPercent),
         samPerGarment: overrides?.samOverride ?? Number(r.samPerGarment),
         pendingPieces: Number(r.pendingPieces),
         reworkPieces: Number(r.reworkPieces),
         stoppedMachines: Number(r.stoppedMachines),
-      }),
-    );
+      });
+      return {
+        ...balanced,
+        presentOperators: present,
+        verifiedQualifiedOperators: qualified,
+      };
+    });
 
     const overloaded = lines.filter((l) => l.status === 'overloaded');
     const spare = lines.filter((l) => l.status === 'spare_capacity');
@@ -230,7 +544,7 @@ export class Phase10IntelligenceService {
       reason:
         spare.length > 0
           ? `${o.lineName} load ${o.loadPercent}% exceeds capacity; ${spare[0].lineName} has spare capacity (${spare[0].loadPercent}%).`
-          : `${o.lineName} load ${o.loadPercent}% exceeds capacity; review operator allocation or overtime.`,
+          : `${o.lineName} load ${o.loadPercent}% exceeds capacity; review qualified operator allocation or overtime.`,
       requiresApproval: true,
     }));
 
@@ -251,14 +565,23 @@ export class Phase10IntelligenceService {
       jobCode: string;
       styleName: string | null;
       reworkPieces: string;
+      effectiveHourlyRate?: string | null;
+      effectiveReworkMinutes?: string | null;
+      rateCurrency?: string | null;
     }>(
       `SELECT j.id AS "jobId", j.job_code AS "jobCode", s.name AS "styleName",
-              COALESCE(SUM(qb.rework), 0)::text AS "reworkPieces"
+              COALESCE(SUM(qb.rework), 0)::text AS "reworkPieces",
+              MAX(fcr.hourly_labour_rate)::text AS "effectiveHourlyRate",
+              MAX(fcr.rework_minutes_default)::text AS "effectiveReworkMinutes",
+              MAX(fcr.currency) AS "rateCurrency"
        FROM public.jobs j
        JOIN public.factories f ON f.id = j.factory_id
        LEFT JOIN public.garment_styles s ON s.id = j.style_id
-       LEFT JOIN public.bundles b ON b.job_id = j.id
+       LEFT JOIN public.bundles b ON b.job_id = j.id AND b.status = 'active'
        LEFT JOIN public.bundle_quality_balances qb ON qb.bundle_id = b.id
+       LEFT JOIN public.factory_cost_rates fcr
+         ON fcr.factory_id = f.id
+        AND j.start_date BETWEEN fcr.effective_from AND COALESCE(fcr.effective_to, '9999-12-31'::date)
        WHERE ${factoryScope} AND f.id = $4
        GROUP BY j.id, j.job_code, s.name
        HAVING COALESCE(SUM(qb.rework), 0) > 0
@@ -267,16 +590,31 @@ export class Phase10IntelligenceService {
       [...jobScopeParams(user), factoryId],
     );
 
-    const items = rows.map((r) => ({
-      jobId: r.jobId,
-      jobCode: r.jobCode,
-      styleName: r.styleName,
-      ...calculateReworkCost({
+    const isOverride = hourlyRate !== undefined || reworkMinutesPerPiece !== undefined;
+    const items = rows.map((r) => {
+      const dbRate = r.effectiveHourlyRate ? Number(r.effectiveHourlyRate) : null;
+      const dbMins = r.effectiveReworkMinutes ? Number(r.effectiveReworkMinutes) : null;
+      const calc = calculateReworkCost({
         reworkPieces: Number(r.reworkPieces),
-        reworkMinutesPerPiece: reworkMinutesPerPiece ?? null,
-        hourlyLabourRate: hourlyRate ?? null,
-      }),
-    }));
+        reworkMinutesPerPiece: reworkMinutesPerPiece ?? dbMins,
+        hourlyLabourRate: hourlyRate ?? dbRate,
+      });
+      return {
+        jobId: r.jobId,
+        jobCode: r.jobCode,
+        styleName: r.styleName,
+        currency: r.rateCurrency ?? null,
+        ...calc,
+        dataQuality:
+          calc.dataQuality === 'unavailable'
+            ? ('unavailable' as const)
+            : isOverride
+              ? ('estimated' as const)
+              : dbRate !== null && dbMins !== null
+                ? ('actual' as const)
+                : calc.dataQuality,
+      };
+    });
     return { factoryId, items };
   }
 
@@ -296,7 +634,7 @@ export class Phase10IntelligenceService {
               COALESCE(SUM(qb.rework), 0)::text AS "reworkUnits",
               COALESCE(SUM(qb.rejected), 0)::text AS "rejectedUnits"
        FROM public.bundle_quality_balances qb
-       JOIN public.bundles b ON b.id = qb.bundle_id
+       JOIN public.bundles b ON b.id = qb.bundle_id AND b.status = 'active'
        JOIN public.jobs j ON j.id = b.job_id
        JOIN public.factories f ON f.id = j.factory_id
        LEFT JOIN public.production_lines l ON l.id = j.line_id
@@ -377,6 +715,40 @@ export class Phase10IntelligenceController {
   @RequirePermissions('CAN_VIEW_EXECUTIVE_REPORTS')
   skills(@CurrentUser() user: AuthenticatedUser, @Query('factoryId', ParseUUIDPipe) factoryId: string) {
     return this.p10.getSkillMatrix(user, factoryId);
+  }
+
+  @Post('planning/skills')
+  @RequirePermissions('CAN_MANAGE_WORKFLOW')
+  createSkill(@CurrentUser() user: AuthenticatedUser, @Body() body: SkillQualificationInput) {
+    return this.p10.upsertSkillQualification(user, body);
+  }
+
+  @Patch('planning/skills/:id')
+  @RequirePermissions('CAN_MANAGE_WORKFLOW')
+  updateSkill(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: SkillQualificationUpdateInput,
+  ) {
+    return this.p10.updateSkillQualification(user, id, body);
+  }
+
+  @Get('planning/skills/:id/history')
+  @RequirePermissions('CAN_VIEW_EXECUTIVE_REPORTS')
+  skillHistory(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.p10.getSkillHistory(user, id);
+  }
+
+  @Get('analytics/cost-rates')
+  @RequirePermissions('CAN_VIEW_EXECUTIVE_REPORTS')
+  costRates(@CurrentUser() user: AuthenticatedUser, @Query('factoryId', ParseUUIDPipe) factoryId: string) {
+    return this.p10.listCostRates(user, factoryId);
+  }
+
+  @Post('analytics/cost-rates')
+  @RequirePermissions('CAN_MANAGE_WORKFLOW')
+  createCostRate(@CurrentUser() user: AuthenticatedUser, @Body() body: CostRateInput) {
+    return this.p10.createCostRate(user, body);
   }
 
   @Get('planning/line-balancing')

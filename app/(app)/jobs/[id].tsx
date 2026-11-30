@@ -276,13 +276,20 @@ export default function JobDetailScreen() {
         ))}
 
         {/* 7. Primary Action: Full-Width Tactile Update Button */}
-        <View style={{ marginTop: spacing[3], marginBottom: spacing[3] }}>
+        <View style={{ marginTop: spacing[3], marginBottom: spacing[3], gap: spacing[2] }}>
           <AppButton
             title="Update Production Stage"
             variant="primary"
             size="lg"
             fullWidth
             onPress={() => router.push('/(app)/(tabs)/scan')}
+          />
+          <AppButton
+            title={t('production:productionReplay', { defaultValue: 'Production Replay (Read-Only)' })}
+            variant="outline"
+            size="md"
+            fullWidth
+            onPress={() => router.push({ pathname: '/(app)/planning/replay', params: { jobId: job.id } } as never)}
           />
         </View>
 

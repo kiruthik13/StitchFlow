@@ -21,7 +21,16 @@
 | **Phase 8** | Full `AppModule` E2E OpenAPI smoke tests, migration runner (`migrate:up`), live E2E checker (`verify:e2e`), deployment guide | **Locally Verified (Code)** / **Pending (Live DB & Device)** | 17 Jest suites pass; live Supabase/Redis & physical Android/printer tests await environment credentials |
 | **Phase 9** | Digital Garment Passport, Smart Task Inbox, Production Exception Center, Smart WIP Aging, Shift Handover Intelligence | **Locally Verified** | `workflow-intelligence.service.ts`, 5 Expo Router screens, `phases-9-11-intelligence.spec.ts` |
 | **Phase 10** | Employee Skill Matrix, Intelligent Line Balancing, Rework Cost Intelligence, Defect Heatmap, Production Replay | **Locally Verified** | `phase10-intelligence.service.ts`, 5 Expo Router screens, `phases-9-11-intelligence.spec.ts` |
-| **Phase 11** | Smart Bundle Split & Merge, Machine Maintenance Intelligence, Fabric Lot Traceability, Smart Carton Optimization, Production Daily Digest | **Locally Verified** | `phase11-optimization.service.ts`, 5 Expo Router screens, `22 suites / 115 tests` pass |
+| **Phase 11** | Smart Bundle Split & Merge, Machine Maintenance Intelligence, Fabric Lot Traceability, Smart Carton Optimization, Production Daily Digest | **Locally Verified** | `phase11-optimization.service.ts`, 5 Expo Router screens, `24 suites / 126 tests` pass |
+
+## Remediation Increment (`feat/remediation-full-completion`)
+
+- **Navigation Wiring**: All 14 previously unreachable Phase 9–11 screens wired into role dashboards (`MDDashboard`, `FMDashboard`, `SupervisorDashboard`, `OperatorDashboard`, `QCDashboard`, `StoreDashboard`, `PackingDashboard`), `jobs/[id].tsx`, and `bundles/[id].tsx`.
+- **New Features Completed**: Bulk CSV Job Import (`job-import.service.ts`, `app/(app)/jobs/import.tsx`), Dress Style Image View (`app/(app)/masters/style-image.tsx`), Storage Location Deactivation (`PATCH /masters/locations/:id/status`), and True OOXML `.xlsx` Export (`xlsx-builder.ts`, `GET /reports/jobs.xlsx`, `GET /reports/role-export.xlsx`).
+- **Workflow & Analytics Upgrades**: WIP Aging stage-entry timestamping (`bundle_stage_events`), Exception Center transitions (`Acknowledge`/`Escalate`/`Resolve`), Shift Handover window filtering, `react-native-svg` Defect Heatmap matrix, and Production Replay Play/Pause scrubber.
+- **Schema Governance & Execution**: Consolidated Migration `0024` (`202611300024_enterprise_schema_hardening.sql`) verified in isolated PG18 (`E2E_STEP_1`–`E2E_STEP_9`), backed up + restore-tested, and applied to live Supabase (`24/24` migrations verified via `verify-live-e2e.js`).
+- **Offline SQLite & XLSX**: Installed `expo-sqlite` + upgraded `offlineQueueService.ts` with AsyncStorage migration bridge; added OOXML `.xlsx` import (`preview-xlsx` / `commit-xlsx`) and independent ZIP parser check.
+- **Verification**: `25 suites, 132 tests` passing (`57.98%` Stmts / `59.98%` Lines), `0` TypeScript errors, isolated PG18 controller E2E passing.
 
 ## Current local rollout
 

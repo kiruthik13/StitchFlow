@@ -12,19 +12,20 @@ const jobProjection = `
     j.start_date::text AS "startDate", j.target_date::text AS "targetDate", j.colors, j.sizes,
     COALESCE((SELECT jsonb_agg(jsonb_build_object('size', v.size, 'color', v.color, 'quantity', v.quantity)
       ORDER BY v.size, v.color) FROM public.job_items v WHERE v.job_id = j.id), '[]'::jsonb) AS items,
-    COALESCE((SELECT SUM(e.quantity) FROM public.cutting_output_events e JOIN public.bundles cb ON cb.id = e.bundle_id WHERE cb.job_id = j.id), 0)::integer AS "cuttingQty", COALESCE((SELECT SUM(e.quantity) FROM public.bundle_stage_events e
+    COALESCE((SELECT SUM(e.quantity) FROM public.cutting_output_events e JOIN public.bundles cb ON cb.id = e.bundle_id WHERE cb.job_id = j.id AND cb.status = 'active'), 0)::integer AS "cuttingQty",
+    COALESCE((SELECT SUM(e.quantity) FROM public.bundle_stage_events e
       JOIN public.bundles sb ON sb.id = e.bundle_id JOIN public.job_route_steps s ON s.id = e.step_id
-      WHERE sb.job_id = j.id AND s.stage_code = 'sewing-out'
+      WHERE sb.job_id = j.id AND sb.status = 'active' AND s.stage_code = 'sewing-out'
         AND NOT EXISTS (SELECT 1 FROM public.job_route_steps earlier
           WHERE earlier.job_id = j.id AND earlier.stage_code = 'sewing-out' AND earlier.ordinal < s.ordinal)), 0)::integer AS "sewingOutQty",
     COALESCE((SELECT SUM(c.quantity) FROM public.bundle_cartons c JOIN public.bundles pb ON pb.id = c.bundle_id
       WHERE pb.job_id = j.id), 0)::integer AS "packingQty",
     COALESCE((SELECT SUM(q.rework) FROM public.bundle_quality_balances q JOIN public.bundles qb ON qb.id = q.bundle_id
-      WHERE qb.job_id = j.id), 0)::integer AS "reworkQty",
+      WHERE qb.job_id = j.id AND qb.status = 'active'), 0)::integer AS "reworkQty",
     COALESCE((SELECT SUM(q.rejected) FROM public.bundle_quality_balances q JOIN public.bundles qb ON qb.id = q.bundle_id
-      WHERE qb.job_id = j.id), 0)::integer AS "rejectedQty",
+      WHERE qb.job_id = j.id AND qb.status = 'active'), 0)::integer AS "rejectedQty",
     COALESCE((SELECT SUM(qb.quantity - COALESCE(q.inspected, 0) + COALESCE(q.reworked, 0) + COALESCE(q.held, 0))
-      FROM public.bundles qb LEFT JOIN public.bundle_quality_balances q ON q.bundle_id = qb.id WHERE qb.job_id = j.id
+      FROM public.bundles qb LEFT JOIN public.bundle_quality_balances q ON q.bundle_id = qb.id WHERE qb.job_id = j.id AND qb.status = 'active'
         AND EXISTS (SELECT 1 FROM public.job_route_steps s WHERE s.job_id = j.id)
         AND NOT EXISTS (SELECT 1 FROM public.job_route_steps s WHERE s.job_id = j.id AND NOT EXISTS (
           SELECT 1 FROM public.bundle_route_progress e WHERE e.bundle_id = qb.id AND e.step_id = s.id AND e.completed_at IS NOT NULL))), 0)::integer AS "pendingQcQty", 0 AS efficiency, 0 AS "samValue"
