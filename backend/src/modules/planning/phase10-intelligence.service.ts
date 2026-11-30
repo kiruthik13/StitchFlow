@@ -156,15 +156,14 @@ export class Phase10IntelligenceService {
     }>(
       `SELECT p.employee_id AS "employeeId", p.id AS "profileId", p.name, p.role_code AS role,
               l.name AS "lineName", d.name AS "departmentName",
-              r.name AS "rankName", tm.operation_name AS operation,
-              COALESCE(r.name, 'Assisted') AS "skillLevel"
+              NULL::text AS "rankName", tm.operation_name AS operation,
+              CASE WHEN tm.id IS NOT NULL THEN 'Qualified' ELSE 'Assisted' END AS "skillLevel"
        FROM public.user_assignments ua
        JOIN public.profiles p ON p.id = ua.profile_id AND p.account_status = 'active'
        JOIN public.factories f ON f.id = ua.factory_id
        LEFT JOIN public.production_lines l ON l.id = ua.line_id
        LEFT JOIN public.departments d ON d.id = ua.department_id
-       LEFT JOIN public.tailor_mappings tm ON tm.profile_id = p.id AND tm.is_active = true
-       LEFT JOIN public.ranks r ON r.id = tm.rank_id
+       LEFT JOIN public.tailor_mappings tm ON tm.factory_id = f.id AND tm.employee_id = p.employee_id AND tm.is_active = true
        WHERE ${factoryScope} AND f.id = $4 AND ua.is_active = true
        ORDER BY p.name ASC
        LIMIT 200`,
@@ -197,7 +196,8 @@ export class Phase10IntelligenceService {
                         JOIN public.bundles b ON b.id = qb.bundle_id
                         JOIN public.jobs j ON j.id = b.job_id WHERE j.line_id = l.id), 0)::text AS "reworkPieces",
               (SELECT COUNT(*) FROM public.production_issues pi
-               WHERE pi.line_id = l.id AND pi.status != 'resolved')::text AS "stoppedMachines"
+               JOIN public.tailor_mappings tm ON tm.factory_id = pi.factory_id AND tm.machine_code = pi.machine_code
+               WHERE tm.line_id = l.id AND pi.status != 'resolved')::text AS "stoppedMachines"
        FROM public.production_lines l
        JOIN public.factories f ON f.id = l.factory_id
        LEFT JOIN public.workforce_plans wp ON wp.line_id = l.id AND wp.factory_id = f.id

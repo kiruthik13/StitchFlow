@@ -48,6 +48,10 @@ export function optimizeCartonPlan(availableQty: number, maxPerCarton: number) {
 }
 
 export class SplitBundleInput {
+  @IsOptional()
+  @IsUUID('4')
+  requestId?: string;
+
   @IsArray()
   @ArrayMinSize(2)
   @Type(() => Number)
@@ -57,6 +61,10 @@ export class SplitBundleInput {
 }
 
 export class MergeBundlesInput {
+  @IsOptional()
+  @IsUUID('4')
+  requestId?: string;
+
   @IsArray()
   @ArrayMinSize(2)
   @IsUUID('4', { each: true })
@@ -103,15 +111,28 @@ export class Phase11OptimizationService {
         cartons: string;
         inspected: number;
         handovers: string;
+        extraRefs?: string;
       }>(
         `SELECT
            (SELECT COUNT(*) FROM public.bundle_cartons WHERE bundle_id = $1)::text AS cartons,
            COALESCE((SELECT inspected FROM public.bundle_quality_balances WHERE bundle_id = $1), 0) AS inspected,
-           (SELECT COUNT(*) FROM public.cut_stock_handovers WHERE bundle_id = $1)::text AS handovers`,
+           (SELECT COUNT(*) FROM public.cut_stock_handovers WHERE bundle_id = $1)::text AS handovers,
+           (
+             (SELECT COUNT(*) FROM public.bundle_quality_events WHERE bundle_id = $1) +
+             (SELECT COUNT(*) FROM public.bundle_route_progress WHERE bundle_id = $1) +
+             (SELECT COUNT(*) FROM public.bundle_stage_events WHERE bundle_id = $1) +
+             (SELECT COUNT(*) FROM public.cutting_output_events WHERE bundle_id = $1) +
+             (SELECT COUNT(*) FROM public.tag_print_logs WHERE bundle_id = $1)
+           )::text AS "extraRefs"`,
         [bundleId],
       );
-      if (Number(refs?.cartons ?? 0) > 0 || Number(refs?.inspected ?? 0) > 0 || Number(refs?.handovers ?? 0) > 0) {
-        throw new ConflictException('Cannot split bundle with existing QC, carton, or handover records');
+      if (
+        Number(refs?.cartons ?? 0) > 0 ||
+        Number(refs?.inspected ?? 0) > 0 ||
+        Number(refs?.handovers ?? 0) > 0 ||
+        Number(refs?.extraRefs ?? 0) > 0
+      ) {
+        throw new ConflictException('Cannot split bundle with existing production, route, tag, QC, carton, or handover records');
       }
 
       await client.query(`UPDATE public.bundles SET quantity = $2 WHERE id = $1`, [parent.id, input.quantities[0]]);
@@ -149,6 +170,9 @@ export class Phase11OptimizationService {
   async mergeBundles(user: AuthenticatedUser, input: MergeBundlesInput) {
     if (!['factory-manager', 'supervisor'].includes(user.role)) {
       throw new ForbiddenException('Only Factory Manager or Supervisor can merge bundles');
+    }
+    if (new Set(input.bundleIds).size !== input.bundleIds.length) {
+      throw new BadRequestException('Duplicate bundle IDs are not permitted in a merge');
     }
     return this.db.withTransaction(async (client) => {
       const { rows } = await client.query<{
@@ -243,7 +267,8 @@ export class Phase11OptimizationService {
               MAX(pi.created_at)::text AS "lastReportedAt"
        FROM public.production_lines l
        JOIN public.factories f ON f.id = l.factory_id
-       LEFT JOIN public.production_issues pi ON pi.line_id = l.id
+       LEFT JOIN public.tailor_mappings tm ON tm.factory_id = f.id AND tm.line_id = l.id AND tm.is_active = true
+       LEFT JOIN public.production_issues pi ON pi.factory_id = f.id AND pi.machine_code = tm.machine_code
        WHERE ${factoryScope} AND f.id = $4 AND l.is_active = true
        GROUP BY l.id, l.name
        ORDER BY l.name ASC`,
@@ -279,13 +304,13 @@ export class Phase11OptimizationService {
       jobCode: string | null;
     }>(
       `SELECT rm.id AS "materialId", rm.sku, rm.name, rm.base_unit AS "baseUnit",
-              COALESCE(SUM(CASE WHEN t.direction = 'receipt' THEN t.quantity ELSE 0 END), 0)::text AS "receivedQty",
-              COALESCE(SUM(CASE WHEN t.direction = 'issue' THEN t.quantity ELSE 0 END), 0)::text AS "issuedQty",
-              MAX(j.job_code) AS "jobCode"
+              COALESCE(SUM(CASE WHEN m.movement = 'receipt' THEN m.quantity ELSE 0 END), 0)::text AS "receivedQty",
+              COALESCE(SUM(CASE WHEN m.movement = 'issue' THEN m.quantity ELSE 0 END), 0)::text AS "issuedQty",
+              MAX(m.reference) AS "jobCode"
        FROM public.raw_materials rm
-       JOIN public.factories f ON f.id = rm.factory_id
-       LEFT JOIN public.raw_material_transactions t ON t.material_id = rm.id
-       LEFT JOIN public.jobs j ON j.id = t.job_id
+       JOIN public.factories f ON f.organization_id = rm.organization_id
+       LEFT JOIN public.storage_locations sl ON sl.factory_id = f.id
+       LEFT JOIN public.raw_material_movements m ON m.material_id = rm.id AND m.location_id = sl.id
        WHERE ${factoryScope} AND f.id = $4
        GROUP BY rm.id, rm.sku, rm.name, rm.base_unit
        ORDER BY rm.name ASC
