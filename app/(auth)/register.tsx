@@ -573,9 +573,14 @@ export default function RegisterScreen() {
 
               {/* Step 3: Employee Identity & Security */}
               <AppCard padding={spacing[4]}>
-                <AppText variant="label" bold style={{ marginBottom: spacing[2.5] }}>
+                <AppText variant="label" bold style={{ marginBottom: spacing[2] }}>
                   {t('auth:identityAndCredentials')}
                 </AppText>
+                <View style={[styles.noticeBox, { backgroundColor: tokens.surfaceSecondary, borderColor: tokens.border, marginTop: 0, marginBottom: spacing[3] }]}>
+                  <AppText variant="caption" color="secondary">
+                    {t('auth:rosterPrecheckHint')}
+                  </AppText>
+                </View>
                 {error && (
                   <AppText variant="caption" color="danger" bold style={{ marginBottom: spacing[2] }}>
                     {error}
