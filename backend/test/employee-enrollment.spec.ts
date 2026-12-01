@@ -68,4 +68,42 @@ describe('Employee enrollment and session gates', () => {
     })).rejects.toThrow(ForbiddenException);
     expect(db.getSupabaseAdmin).not.toHaveBeenCalled();
   });
+
+  it('normalizes employeeId case-insensitively and preserves null requestedRole for management registrations', async () => {
+    const clientQuery = jest.fn()
+      .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: 'new-user-id' }] })
+      .mockResolvedValueOnce({ rowCount: 1, rows: [] })
+      .mockResolvedValueOnce({ rowCount: 1, rows: [] });
+    const db = {
+      query: jest.fn()
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ employee_id: 'EMP-MD02' }] }),
+      withTransaction: jest.fn(async (cb: (client: { query: jest.Mock }) => Promise<unknown>) => cb({ query: clientQuery })),
+      getSupabaseAdmin: () => ({
+        auth: { admin: { createUser: jest.fn().mockResolvedValue({ data: { user: { id: 'new-user-id' } }, error: null }) } },
+      }),
+      getSupabasePublic: () => ({
+        auth: { resend: jest.fn().mockResolvedValue({ error: null }) },
+      }),
+    };
+    const service = new AuthService(db as unknown as DatabaseService, new RedisService(), {} as AuditService);
+    const result = await service.register({
+      employeeId: ' emp-md02 ',
+      name: 'Karthik Subramanian',
+      email: 'Karthik.MD@Example.Test',
+      password: 'FixtureOnly99!',
+      organizationId: '11111111-1111-1111-1111-111111111111',
+      factoryId: '22222222-2222-2222-2222-222222222201',
+      designation: 'Managing Director · Multi-Factory Org · All Shifts',
+    });
+
+    expect(result.employeeId).toBe('EMP-MD02');
+    expect(db.query).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining('UPPER(btrim(e.employee_id)) = $2'),
+      ['11111111-1111-1111-1111-111111111111', 'EMP-MD02', '22222222-2222-2222-2222-222222222201', 'karthik.md@example.test'],
+    );
+    const auditPayload = JSON.parse(clientQuery.mock.calls[2][1][6] as string);
+    expect(auditPayload.requestedRole).toBeNull();
+  });
 });

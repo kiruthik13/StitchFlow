@@ -64,13 +64,20 @@ interface UserAccount {
   approved_at?: string | null;
 }
 
+interface FactorySummary {
+  id: string;
+  code: string;
+  name: string;
+}
+
 export default function UserManagementScreen() {
   const { tokens } = useThemeStore();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { t } = useTranslation(['production', 'common', 'errors']);
   const { isDemoMode, user } = useAuthStore();
-  const factoryId = user?.factoryId;
+  const [selectedFactoryId, setSelectedFactoryId] = useState<string | undefined>(user?.factoryId || undefined);
+  const factoryId = selectedFactoryId || user?.factoryId;
   const queryClient = useQueryClient();
 
   const [search, setSearch] = useState('');
@@ -80,6 +87,12 @@ export default function UserManagementScreen() {
   const [roleSelections, setRoleSelections] = useState<Record<string, UserRole>>({});
 
   const assignableRoles = user?.role === 'md' ? ALL_ROLES : FLOOR_ROLES;
+
+  const factoriesQuery = useQuery({
+    queryKey: ['management-factories', user?.id],
+    enabled: !isDemoMode && user?.role === 'md',
+    queryFn: () => apiRequest<FactorySummary[]>('/factories'),
+  });
 
   const rosterQuery = useQuery({
     queryKey: ['users-roster', user?.id, factoryId],
@@ -97,7 +110,7 @@ export default function UserManagementScreen() {
     mutationFn: () => apiRequest('/users/roster', {
       method: 'POST',
       body: JSON.stringify({
-        employeeId: empIdInput.trim(),
+        employeeId: empIdInput.trim().toUpperCase(),
         email: emailInput.trim().toLowerCase(),
         factoryId,
       }),
@@ -227,11 +240,39 @@ export default function UserManagementScreen() {
                 { label: t('production:registeredUsers'), value: rosterList.filter(r => !!r.profileId).length, tone: 'default' },
               ]}
             />
+            {user?.role === 'md' && (factoriesQuery.data?.length ?? 0) > 1 && (
+              <View style={styles.roleChipRow}>
+                {factoriesQuery.data!.map((f) => {
+                  const selected = f.id === factoryId;
+                  return (
+                    <TouchableOpacity
+                      key={f.id}
+                      onPress={() => setSelectedFactoryId(f.id)}
+                      style={[
+                        styles.roleChip,
+                        {
+                          backgroundColor: selected ? tokens.brand : tokens.surfaceSecondary,
+                          borderColor: selected ? tokens.brand : tokens.border,
+                        },
+                      ]}
+                    >
+                      <AppText
+                        variant="caption"
+                        bold={selected}
+                        style={{ color: selected ? tokens.textInverse : tokens.textPrimary }}
+                      >
+                        {f.name}
+                      </AppText>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            )}
             {factoryId && (
               <AppCard padding={spacing[4]}>
                 <AppText variant="h4" bold style={{ marginBottom: spacing[2] }}>{t('production:provisionEmployee')}</AppText>
-                <AppInput label={t('production:employeeIdLabel')} value={empIdInput} onChangeText={setEmpIdInput} placeholder="EMP-0102" />
-                <AppInput label={t('production:emailLabel')} value={emailInput} onChangeText={setEmailInput} placeholder="worker@factory.com" />
+                <AppInput label={t('production:employeeIdLabel')} value={empIdInput} onChangeText={setEmpIdInput} placeholder="EMP-0102" autoCapitalize="characters" />
+                <AppInput label={t('production:emailLabel')} value={emailInput} onChangeText={setEmailInput} placeholder="worker@factory.com" autoCapitalize="none" keyboardType="email-address" />
                 <AppButton
                   title={t('production:provisionEmployee')}
                   disabled={provision.isPending || !empIdInput.trim() || !emailInput.trim()}
@@ -288,9 +329,20 @@ export default function UserManagementScreen() {
             {usersQuery.isLoading && <AppText>{t('common:loading')}</AppText>}
             <SectionHeader title={t('production:registeredUsers')} count={filteredUsers.length} />
             {filteredUsers.map((u) => {
+              const designationHint = (u.designation ?? '').toLowerCase();
+              const inferredRole: UserRole | undefined =
+                !u.requested_role && user?.role === 'md'
+                  ? designationHint.includes('managing director')
+                    ? 'md'
+                    : designationHint.includes('factory manager')
+                    ? 'factory-manager'
+                    : undefined
+                  : undefined;
               const defaultRequested = (
                 assignableRoles.includes((u.requested_role as UserRole))
                   ? u.requested_role
+                  : inferredRole && assignableRoles.includes(inferredRole)
+                  ? inferredRole
                   : assignableRoles.includes(u.role_code as UserRole)
                   ? u.role_code
                   : 'operator'

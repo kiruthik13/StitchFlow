@@ -116,10 +116,13 @@ export class AuthService {
       );
     }
 
+    const employeeId = dto.employeeId.trim().toUpperCase();
+    const email = dto.email.trim().toLowerCase();
+
     // Prevent duplicate employeeId in the same organization before creating auth user
     const existing = await this.db.query(
-      `SELECT id FROM public.profiles WHERE organization_id = $1 AND employee_id = $2`,
-      [dto.organizationId, dto.employeeId],
+      `SELECT id FROM public.profiles WHERE organization_id = $1 AND UPPER(btrim(employee_id)) = $2`,
+      [dto.organizationId, employeeId],
     );
     if (existing.rows.length > 0) {
       throw new ConflictException({
@@ -128,19 +131,19 @@ export class AuthService {
       });
     }
 
-    const enrollment = await this.db.query(
-      `SELECT 1 FROM public.employee_enrollment e
+    const enrollment = await this.db.query<{ employee_id: string }>(
+      `SELECT e.employee_id FROM public.employee_enrollment e
        JOIN public.factories f ON f.id = e.factory_id AND f.organization_id = e.organization_id AND f.is_active
        JOIN public.organizations o ON o.id = e.organization_id AND o.is_active
-       WHERE e.organization_id = $1 AND e.employee_id = $2 AND e.factory_id = $3 AND e.email = $4 AND e.is_active`,
-      [dto.organizationId, dto.employeeId, dto.factoryId, dto.email.toLowerCase()],
+       WHERE e.organization_id = $1 AND UPPER(btrim(e.employee_id)) = $2 AND e.factory_id = $3 AND LOWER(btrim(e.email)) = $4 AND e.is_active`,
+      [dto.organizationId, employeeId, dto.factoryId, email],
     );
     if (!enrollment.rows.length) {
       throw new ForbiddenException({ errorCode: 'ERR_ENROLLMENT_REQUIRED', message: 'Employee enrollment could not be verified' });
     }
+    const enrolledEmployeeId = enrollment.rows[0].employee_id;
 
     const admin = this.db.getSupabaseAdmin();
-    const email = dto.email.toLowerCase();
     const { data: created, error } = await admin.auth.admin.createUser({
       email,
       password: dto.password,
@@ -162,9 +165,9 @@ export class AuthService {
            FROM public.employee_enrollment e
            JOIN public.factories f ON f.id = e.factory_id AND f.organization_id = e.organization_id AND f.is_active
            JOIN public.organizations o ON o.id = e.organization_id AND o.is_active
-           WHERE e.organization_id = $2 AND e.employee_id = $3 AND e.factory_id = $4 AND e.email = $8 AND e.is_active
+           WHERE e.organization_id = $2 AND UPPER(btrim(e.employee_id)) = $3 AND e.factory_id = $4 AND LOWER(btrim(e.email)) = $8 AND e.is_active
            FOR SHARE OF e, f, o RETURNING id`,
-          [userId, dto.organizationId, dto.employeeId, dto.factoryId, dto.name, dto.phone ?? null, dto.designation ?? null, email],
+          [userId, dto.organizationId, employeeId, dto.factoryId, dto.name.trim(), dto.phone?.trim() || null, dto.designation?.trim() || null, email],
         );
         if (!profile.rowCount) {
           throw new ForbiddenException({ errorCode: 'ERR_ENROLLMENT_REQUIRED', message: 'Employee enrollment could not be verified' });
@@ -178,11 +181,11 @@ export class AuthService {
           `INSERT INTO public.audit_logs (organization_id, factory_id, actor_id, actor_employee_id,
              actor_name, actor_role, action, entity_type, entity_id, new_values)
            VALUES ($1, $2, $3, $4, $5, $6, 'AUTH_REGISTER_PENDING', 'profile', $3::uuid::text, $7)`,
-          [dto.organizationId, dto.factoryId, userId, dto.employeeId, dto.name, roleCode,
+          [dto.organizationId, dto.factoryId, userId, enrolledEmployeeId, dto.name.trim(), roleCode,
             JSON.stringify({
               accountStatus: 'pending',
-              requestedRole: dto.requestedRole ?? 'operator',
-              designation: dto.designation ?? null,
+              requestedRole: dto.requestedRole ?? null,
+              designation: dto.designation?.trim() || null,
             })],
         );
       });
@@ -214,7 +217,7 @@ export class AuthService {
 
     return {
       id: created.user.id,
-      employeeId: dto.employeeId,
+      employeeId: enrolledEmployeeId,
       accountStatus: 'pending',
       message: 'Registration submitted for management approval.',
     };

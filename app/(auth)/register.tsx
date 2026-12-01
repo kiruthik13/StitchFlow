@@ -181,9 +181,9 @@ export default function RegisterScreen() {
         : (selectedRole as 'supervisor' | 'operator' | 'qc-inspector' | 'store-dispatch' | 'packing-staff');
 
       const res = await register({
-        employeeId: employeeId.trim(),
+        employeeId: employeeId.trim().toUpperCase(),
         name: name.trim(),
-        email: email.trim(),
+        email: email.trim().toLowerCase(),
         password,
         organizationId: DEFAULT_ORG_ID,
         factoryId: DEFAULT_FACTORY_ID,
@@ -193,7 +193,15 @@ export default function RegisterScreen() {
       });
       setPendingMessage(res.message);
     } catch (err: any) {
-      setError(err?.message || t('auth:registrationFailed'));
+      if (err?.errorCode === 'ERR_ENROLLMENT_REQUIRED') {
+        setError(t('auth:enrollmentRequiredError'));
+      } else if (err?.errorCode === 'ERR_DUPLICATE_EMPLOYEE_ID') {
+        setError(t('auth:duplicateEmployeeError'));
+      } else if (err?.errorCode === 'ERR_RATE_LIMITED') {
+        setError(t('auth:rateLimitedError'));
+      } else {
+        setError(err?.message || t('auth:registrationFailed'));
+      }
     } finally {
       setLoading(false);
     }

@@ -46,7 +46,7 @@ export class UsersService {
   }
 
   async provisionRoster(actor: AuthenticatedUser, dto: ProvisionRosterDto) {
-    const employeeId = dto.employeeId.trim();
+    const employeeId = dto.employeeId.trim().toUpperCase();
     const email = dto.email.trim().toLowerCase();
     return this.db.withTransaction(async client => {
       const factory = await client.query(
@@ -87,12 +87,12 @@ export class UsersService {
   }
 
   async updateRosterStatus(actor: AuthenticatedUser, employeeId: string, dto: UpdateRosterStatusDto) {
-    const normalizedId = employeeId.trim();
+    const normalizedId = employeeId.trim().toUpperCase();
     return this.db.withTransaction(async client => {
-      const existing = await client.query<{ factory_id: string; is_active: boolean; email: string }>(
-        `SELECT ee.factory_id, ee.is_active, ee.email
+      const existing = await client.query<{ employee_id: string; factory_id: string; is_active: boolean; email: string }>(
+        `SELECT ee.employee_id, ee.factory_id, ee.is_active, ee.email
          FROM public.employee_enrollment ee
-         WHERE ee.organization_id = $1 AND ee.employee_id = $2
+         WHERE ee.organization_id = $1 AND UPPER(btrim(ee.employee_id)) = $2
            AND ($3::boolean OR ee.factory_id = ANY($4::uuid[]))
          FOR UPDATE OF ee`,
         [actor.organizationId, normalizedId, actor.role === 'md', actor.assignedFactoryIds],
@@ -104,7 +104,7 @@ export class UsersService {
          SET is_active = $1
          WHERE organization_id = $2 AND employee_id = $3
          RETURNING employee_id AS "employeeId", email, factory_id AS "factoryId", is_active AS "isActive"`,
-        [dto.isActive, actor.organizationId, normalizedId],
+        [dto.isActive, actor.organizationId, prev.employee_id],
       );
       await this.audit.record({
         organizationId: actor.organizationId,
@@ -115,7 +115,7 @@ export class UsersService {
         actorRole: actor.role,
         action: 'EMPLOYEE_ROSTER_STATUS_UPDATED',
         entityType: 'employee_enrollment',
-        entityId: normalizedId,
+        entityId: prev.employee_id,
         previousValues: { isActive: prev.is_active },
         newValues: { isActive: dto.isActive },
         result: 'success',
