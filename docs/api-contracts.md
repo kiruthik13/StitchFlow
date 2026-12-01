@@ -23,7 +23,8 @@ All endpoints return structured JSON and stable `errorCode` keys for frontend `i
 |---|---|---|---|
 | `GET` | `/api/v1/health` | `@Public()` | Database & Redis readiness probe |
 | `POST` | `/api/v1/auth/login` | `@Public()` (Rate-limited) | Supabase Auth email/password login + active profile check |
-| `POST` | `/api/v1/auth/register` | `@Public()` (Rate-limited) | Roster-matched employee registration (`account_status = 'pending'`) |
+| `POST` | `/api/v1/auth/register` | `@Public()` (Rate-limited) | Roster-matched employee registration via org/factory code, UUIDs, or signed invite (`account_status = 'pending'`) |
+| `POST` | `/api/v1/auth/resend-verification` | `@Public()` (Rate-limited) | Resend email confirmation link for pending unverified employees |
 | `POST` | `/api/v1/auth/refresh` | `@Public()` | Refresh access token via Supabase Auth |
 | `POST` | `/api/v1/auth/forgot-password` | `@Public()` | Trigger Supabase password recovery email |
 | `POST` | `/api/v1/auth/logout` | Authenticated | Revoke session & clear cached profile |

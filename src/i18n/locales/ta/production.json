@@ -228,5 +228,12 @@
   "employeeIdLabel": "பணியாளர் ஐடி",
   "approveUser": "அங்கீகரி",
   "suspendUser": "நிறுத்தி வை",
-  "activateUser": "செயல்படுத்து"
+  "activateUser": "செயல்படுத்து",
+  "shareInvite": "அழைப்பைப் பகிர்",
+  "organizationCodeLabel": "நிறுவன குறியீடு",
+  "factoryCodeLabel": "ஆலை குறியீடு",
+  "emailVerified": "மின்னஞ்சல் உறுதி",
+  "emailUnverified": "மின்னஞ்சல் நிலுவை",
+  "filterAll": "அனைத்தும்",
+  "filterNotRegistered": "பதிவாகாதவை"
 }

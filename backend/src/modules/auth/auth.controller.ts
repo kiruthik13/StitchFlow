@@ -7,6 +7,7 @@ import {
   LoginDto,
   RefreshTokenDto,
   RegisterEmployeeDto,
+  ResendVerificationDto,
 } from './auth.dto';
 import { AuthService } from './auth.service';
 
@@ -37,6 +38,12 @@ export class AuthController {
   @Post('forgot-password')
   forgotPassword(@Body() dto: ForgotPasswordDto) {
     return this.authService.forgotPassword(dto);
+  }
+
+  @Public()
+  @Post('resend-verification')
+  resendVerification(@Body() dto: ResendVerificationDto) {
+    return this.authService.resendVerification(dto);
   }
 
   @ApiBearerAuth()

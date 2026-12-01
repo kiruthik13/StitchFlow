@@ -7,7 +7,8 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as Linking from 'expo-linking';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { useThemeStore } from '../../src/store/themeStore';
@@ -61,18 +62,28 @@ const DEMO_ROLES: UserRole[] = [
 
 export default function LoginScreen() {
   const { tokens, mode } = useThemeStore();
-  const { login, demoLogin } = useAuthStore();
+  const { login, demoLogin, resendVerification } = useAuthStore();
   const { t } = useTranslation(['auth', 'common']);
   const router = useRouter();
+  const params = useLocalSearchParams<{
+    verified?: string;
+    error?: string;
+    error_code?: string;
+    error_description?: string;
+  }>();
+  const incomingUrl = Linking.useURL();
   const insets = useSafeAreaInsets();
   const demoEnabled = isDemoModeAvailable();
 
   const [showDemo, setShowDemo] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [resendLoading, setResendLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
+  const [canResendVerification, setCanResendVerification] = useState(false);
+  const [infoNotice, setInfoNotice] = useState<string | null>(null);
   const [recentLogins, setRecentLogins] = useState<RecentLoginEntry[]>([]);
 
   useEffect(() => {
@@ -84,8 +95,29 @@ export default function LoginScreen() {
     });
   }, []);
 
+  useEffect(() => {
+    const queryErrorCode = typeof params.error_code === 'string' ? params.error_code : '';
+    const queryError = typeof params.error === 'string' ? params.error : '';
+    const rawUrl = incomingUrl || '';
+
+    if (queryErrorCode === 'otp_expired' || rawUrl.includes('otp_expired') || queryError === 'access_denied') {
+      setAuthError(t('auth:emailLinkExpiredError'));
+      setCanResendVerification(true);
+      setInfoNotice(null);
+      return;
+    }
+
+    if (params.verified === 'true' || rawUrl.includes('type=signup') || rawUrl.includes('#access_token=')) {
+      setInfoNotice(t('auth:emailVerifiedSuccessNotice'));
+      setAuthError(null);
+      setCanResendVerification(false);
+    }
+  }, [params.verified, params.error, params.error_code, incomingUrl, t]);
+
   const handleRealLogin = async () => {
     setAuthError(null);
+    setInfoNotice(null);
+    setCanResendVerification(false);
     if (!email.trim() || !password) {
       setAuthError(t('auth:enterCredentials'));
       return;
@@ -96,8 +128,32 @@ export default function LoginScreen() {
       router.replace('/(app)/(tabs)');
     } catch (err: any) {
       setAuthError(err?.message || t('auth:loginFailed'));
+      if (err?.errorCode === 'ERR_EMAIL_UNVERIFIED') {
+        setCanResendVerification(true);
+      }
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleResendFromLogin = async () => {
+    if (resendLoading) return;
+    const trimmed = email.trim().toLowerCase();
+    if (!trimmed) {
+      setAuthError(t('auth:emailRequired'));
+      return;
+    }
+    setResendLoading(true);
+    setInfoNotice(null);
+    try {
+      await resendVerification(trimmed);
+      setAuthError(null);
+      setCanResendVerification(false);
+      setInfoNotice(t('auth:resendVerificationSuccess'));
+    } catch (err: any) {
+      setAuthError(err?.message || t('auth:resendVerificationFailed'));
+    } finally {
+      setResendLoading(false);
     }
   };
 
@@ -219,6 +275,14 @@ export default function LoginScreen() {
               </AppText>
             </TouchableOpacity>
 
+            {infoNotice && (
+              <View style={[styles.demoBadge, { backgroundColor: tokens.infoLight, marginBottom: spacing[3] }]}>
+                <AppText variant="caption" bold style={{ color: tokens.info, flexShrink: 1 }}>
+                  {infoNotice}
+                </AppText>
+              </View>
+            )}
+
             {authError && (
               <View style={[styles.demoBadge, { backgroundColor: tokens.dangerLight, marginBottom: spacing[3] }]}>
                 <AlertTriangle size={14} color={tokens.danger} strokeWidth={2.4} />
@@ -226,6 +290,18 @@ export default function LoginScreen() {
                   {authError}
                 </AppText>
               </View>
+            )}
+
+            {canResendVerification && (
+              <AppButton
+                title={t('auth:resendVerificationButton')}
+                variant="outline"
+                size="md"
+                fullWidth
+                loading={resendLoading}
+                onPress={handleResendFromLogin}
+                style={{ marginBottom: spacing[3] }}
+              />
             )}
 
             <AppButton

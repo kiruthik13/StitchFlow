@@ -36,13 +36,37 @@ export class RegisterEmployeeDto {
   @MinLength(8)
   password!: string;
 
-  @ApiProperty({ description: 'Organization UUID' })
+  @ApiPropertyOptional({ description: 'Organization UUID' })
+  @IsOptional()
   @Matches(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, { message: '$property must be a UUID' })
-  organizationId!: string;
+  organizationId?: string;
 
-  @ApiProperty({ description: 'Factory UUID' })
+  @ApiPropertyOptional({ description: 'Factory UUID' })
+  @IsOptional()
   @Matches(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, { message: '$property must be a UUID' })
-  factoryId!: string;
+  factoryId?: string;
+
+  @ApiPropertyOptional({ example: 'ORG-STITCH-DEMO', description: 'Organization code' })
+  @IsOptional()
+  @IsString()
+  @MinLength(2)
+  @MaxLength(64)
+  @Matches(/^\S(?:.*\S)?$/)
+  organizationCode?: string;
+
+  @ApiPropertyOptional({ example: 'FAC-TPR-1', description: 'Factory code' })
+  @IsOptional()
+  @IsString()
+  @MinLength(2)
+  @MaxLength(64)
+  @Matches(/^\S(?:.*\S)?$/)
+  factoryCode?: string;
+
+  @ApiPropertyOptional({ description: 'Signed enrollment invite token provisioned by management' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2048)
+  enrollmentToken?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -72,6 +96,12 @@ export class RefreshTokenDto {
 
 export class ForgotPasswordDto {
   @ApiProperty()
+  @IsEmail()
+  email!: string;
+}
+
+export class ResendVerificationDto {
+  @ApiProperty({ example: 'employee@stitchflow.com' })
   @IsEmail()
   email!: string;
 }

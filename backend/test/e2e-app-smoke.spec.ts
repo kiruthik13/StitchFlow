@@ -39,6 +39,8 @@ describe('Phase 8 E2E AppModule & OpenAPI route smoke test', () => {
 
     const expectedPaths = [
       '/api/v1/health',
+      '/api/v1/auth/register',
+      '/api/v1/auth/resend-verification',
       '/api/v1/masters/cutting-masters',
       '/api/v1/masters/contacts',
       '/api/v1/masters/ranks',

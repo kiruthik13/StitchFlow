@@ -46,6 +46,7 @@ export class ProvisionRosterDto {
   @IsString()
   @MinLength(2)
   @MaxLength(64)
+  @Matches(/^\S(?:.*\S)?$/)
   employeeId!: string;
 
   @ApiProperty()

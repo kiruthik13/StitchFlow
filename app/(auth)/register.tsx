@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -7,7 +7,8 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as Linking from 'expo-linking';
 import { useTranslation } from 'react-i18next';
 import {
   Briefcase,
@@ -29,12 +30,82 @@ import { AppText } from '../../src/design-system/components/AppText';
 import { StatusBadge } from '../../src/design-system/components/StatusBadge';
 import { radii } from '../../src/design-system/tokens/radii';
 import { spacing } from '../../src/design-system/tokens/spacing';
-import { useAuthStore } from '../../src/store/authStore';
+import { RegisterResult, useAuthStore } from '../../src/store/authStore';
 import { useThemeStore } from '../../src/store/themeStore';
 
-// Default development org/factory UUIDs; configurable via env for multi-org deployments
-const DEFAULT_ORG_ID = process.env.EXPO_PUBLIC_DEFAULT_ORG_ID || '11111111-1111-1111-1111-111111111111';
-const DEFAULT_FACTORY_ID = process.env.EXPO_PUBLIC_DEFAULT_FACTORY_ID || '22222222-2222-2222-2222-222222222201';
+interface ParsedInvitePreview {
+  token: string;
+  orgCode: string;
+  factoryCode: string;
+  factoryName?: string;
+  employeeId: string;
+  email: string;
+}
+
+const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function decodeBase64UrlUtf8(input: string): string | null {
+  try {
+    const base64 = input.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = base64.length % 4;
+    const padded = pad ? base64 + '='.repeat(4 - pad) : base64;
+    const bytes: number[] = [];
+    for (let i = 0; i < padded.length; i += 4) {
+      const c1 = B64_CHARS.indexOf(padded[i]);
+      const c2 = B64_CHARS.indexOf(padded[i + 1]);
+      const c3 = padded[i + 2] === '=' ? -1 : B64_CHARS.indexOf(padded[i + 2]);
+      const c4 = padded[i + 3] === '=' ? -1 : B64_CHARS.indexOf(padded[i + 3]);
+      if (c1 < 0 || c2 < 0) return null;
+      bytes.push((c1 << 2) | (c2 >> 4));
+      if (c3 >= 0) bytes.push(((c2 & 15) << 4) | (c3 >> 2));
+      if (c4 >= 0) bytes.push(((c3 & 3) << 6) | c4);
+    }
+    if (typeof TextDecoder !== 'undefined') {
+      return new TextDecoder().decode(new Uint8Array(bytes));
+    }
+    return decodeURIComponent(
+      bytes.map((b) => `%${b.toString(16).padStart(2, '0')}`).join(''),
+    );
+  } catch {
+    return null;
+  }
+}
+
+function parseInviteInput(rawInput: string): ParsedInvitePreview | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+  let token = trimmed;
+  if (trimmed.includes('invite=')) {
+    const match = trimmed.match(/[?&]invite=([^&\s]+)/);
+    if (match?.[1]) {
+      token = decodeURIComponent(match[1]);
+    }
+  }
+  const parts = token.split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  const json = decodeBase64UrlUtf8(parts[0]);
+  if (!json) return null;
+  try {
+    const parsed = JSON.parse(json);
+    if (!parsed?.orgCode || !parsed?.factoryCode || !parsed?.employeeId || !parsed?.email) {
+      return null;
+    }
+    return {
+      token,
+      orgCode: String(parsed.orgCode).trim().toUpperCase(),
+      factoryCode: String(parsed.factoryCode).trim().toUpperCase(),
+      factoryName: parsed.factoryName ? String(parsed.factoryName) : undefined,
+      employeeId: String(parsed.employeeId).trim().toUpperCase(),
+      email: String(parsed.email).trim().toLowerCase(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+const INITIAL_ORG_CODE = (process.env.EXPO_PUBLIC_DEFAULT_ORG_CODE || '').trim().toUpperCase();
+const INITIAL_FACTORY_CODE = (process.env.EXPO_PUBLIC_DEFAULT_FACTORY_CODE || '').trim().toUpperCase();
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 interface RoleConfig {
   role: UserRole;
@@ -122,9 +193,11 @@ const ROLE_CONFIGS: RoleConfig[] = [
 
 export default function RegisterScreen() {
   const { tokens } = useThemeStore();
-  const { register } = useAuthStore();
+  const { register, resendVerification } = useAuthStore();
   const { t } = useTranslation(['auth', 'common']);
   const router = useRouter();
+  const params = useLocalSearchParams<{ invite?: string }>();
+  const incomingUrl = Linking.useURL();
 
   const [selectedRole, setSelectedRole] = useState<UserRole>('operator');
   const activeConfig = useMemo(
@@ -136,6 +209,10 @@ export default function RegisterScreen() {
   const [secondaryOpt, setSecondaryOpt] = useState(ROLE_CONFIGS[0].secondaryOptions[0]);
   const [roleNote, setRoleNote] = useState('');
 
+  const [inviteInput, setInviteInput] = useState('');
+  const [invitePreview, setInvitePreview] = useState<ParsedInvitePreview | null>(null);
+  const [organizationCode, setOrganizationCode] = useState(INITIAL_ORG_CODE);
+  const [factoryCode, setFactoryCode] = useState(INITIAL_FACTORY_CODE);
   const [employeeId, setEmployeeId] = useState('');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -143,8 +220,42 @@ export default function RegisterScreen() {
   const [password, setPassword] = useState('');
   const [confirmPwd, setConfirmPwd] = useState('');
   const [loading, setLoading] = useState(false);
+  const [resendLoading, setResendLoading] = useState(false);
+  const [resendFeedback, setResendFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [pendingMessage, setPendingMessage] = useState<string | null>(null);
+  const [submittedResult, setSubmittedResult] = useState<RegisterResult | null>(null);
+
+  const applyInvite = (raw: string) => {
+    setInviteInput(raw);
+    const parsed = parseInviteInput(raw);
+    if (parsed) {
+      setInvitePreview(parsed);
+      setOrganizationCode(parsed.orgCode);
+      setFactoryCode(parsed.factoryCode);
+      setEmployeeId(parsed.employeeId);
+      setEmail(parsed.email);
+      setError(null);
+    } else if (!raw.trim()) {
+      setInvitePreview(null);
+    }
+  };
+
+  useEffect(() => {
+    if (typeof params.invite === 'string' && params.invite.trim()) {
+      applyInvite(params.invite);
+    }
+  }, [params.invite]);
+
+  useEffect(() => {
+    if (incomingUrl && incomingUrl.includes('invite=')) {
+      applyInvite(incomingUrl);
+    }
+  }, [incomingUrl]);
+
+  const handleClearInvite = () => {
+    setInviteInput('');
+    setInvitePreview(null);
+  };
 
   const handleSelectRole = (cfg: RoleConfig) => {
     setSelectedRole(cfg.role);
@@ -165,9 +276,24 @@ export default function RegisterScreen() {
   };
 
   const handleRegister = async () => {
+    if (loading) return;
     setError(null);
-    if (!employeeId.trim() || !name.trim() || !email.trim() || password.length < 8) {
+
+    const normalizedOrgCode = organizationCode.trim().toUpperCase();
+    const normalizedFactoryCode = factoryCode.trim().toUpperCase();
+    const normalizedEmployeeId = employeeId.trim().toUpperCase();
+    const normalizedEmail = email.trim().toLowerCase();
+
+    if (!invitePreview && (!normalizedOrgCode || !normalizedFactoryCode)) {
+      setError(t('auth:missingOrgFactoryError'));
+      return;
+    }
+    if (!normalizedEmployeeId || normalizedEmployeeId.length < 2 || !name.trim() || !normalizedEmail || password.length < 8) {
       setError(t('auth:fillAllRequiredFields'));
+      return;
+    }
+    if (!EMAIL_RE.test(normalizedEmail)) {
+      setError(t('auth:invalidEmailFormat'));
       return;
     }
     if (password !== confirmPwd) {
@@ -181,17 +307,19 @@ export default function RegisterScreen() {
         : (selectedRole as 'supervisor' | 'operator' | 'qc-inspector' | 'store-dispatch' | 'packing-staff');
 
       const res = await register({
-        employeeId: employeeId.trim().toUpperCase(),
+        employeeId: normalizedEmployeeId,
         name: name.trim(),
-        email: email.trim().toLowerCase(),
+        email: normalizedEmail,
         password,
-        organizationId: DEFAULT_ORG_ID,
-        factoryId: DEFAULT_FACTORY_ID,
+        ...(invitePreview
+          ? { enrollmentToken: invitePreview.token }
+          : { organizationCode: normalizedOrgCode, factoryCode: normalizedFactoryCode }),
         phone: phone.trim() || undefined,
         designation: buildDesignation(),
         requestedRole,
       });
-      setPendingMessage(res.message);
+      setSubmittedResult(res);
+      setResendFeedback(null);
     } catch (err: any) {
       if (err?.errorCode === 'ERR_ENROLLMENT_REQUIRED') {
         setError(t('auth:enrollmentRequiredError'));
@@ -207,34 +335,97 @@ export default function RegisterScreen() {
     }
   };
 
+  const handleResendVerification = async () => {
+    if (resendLoading) return;
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail) return;
+    setResendLoading(true);
+    setResendFeedback(null);
+    try {
+      await resendVerification(normalizedEmail);
+      setResendFeedback({ text: t('auth:resendVerificationSuccess') });
+    } catch (err: any) {
+      setResendFeedback({
+        text: err?.message || t('auth:resendVerificationFailed'),
+        isError: true,
+      });
+    } finally {
+      setResendLoading(false);
+    }
+  };
+
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={[styles.container, { backgroundColor: tokens.background }]}>
         <AppHeader title={t('register')} showBack />
         <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-          {pendingMessage ? (
+          {submittedResult ? (
             <AppCard padding={spacing[5]} style={{ borderColor: tokens.success }}>
               <View style={styles.successHeader}>
                 <CheckCircle2 size={24} color={tokens.success} strokeWidth={2.2} />
-                <AppText variant="h4" bold style={{ color: tokens.successText }}>
+                <AppText variant="h4" bold style={{ color: tokens.successText, flex: 1 }}>
                   {t('auth:registrationSubmittedTitle')}
                 </AppText>
+                <StatusBadge label={t('auth:pendingApprovalBadge')} variant="warning" size="sm" />
               </View>
               <AppText variant="body" color="secondary" style={{ marginTop: spacing[2] }}>
-                {pendingMessage}
+                {submittedResult.message}
               </AppText>
+              <View
+                style={[
+                  styles.noticeBox,
+                  {
+                    backgroundColor: submittedResult.verificationEmailSent === false ? tokens.warningLight : tokens.infoLight,
+                    borderColor: tokens.border,
+                  },
+                ]}
+              >
+                <AppText variant="caption" bold style={{ color: submittedResult.verificationEmailSent === false ? tokens.warningText : tokens.info }}>
+                  {submittedResult.verificationEmailSent === false
+                    ? (submittedResult.verificationWarning || t('auth:emailVerificationPendingNotice'))
+                    : t('auth:emailVerificationSentNotice')}
+                </AppText>
+                <AppText variant="caption" color="secondary" style={{ marginTop: spacing[1.5] }}>
+                  {t('auth:emailVerificationSteps')}
+                </AppText>
+              </View>
               <View style={[styles.summaryBox, { backgroundColor: tokens.surfaceSecondary, borderColor: tokens.border }]}>
                 <AppText variant="caption" color="secondary">
+                  {organizationCode.trim().toUpperCase()} · {factoryCode.trim().toUpperCase()}
+                </AppText>
+                <AppText variant="caption" color="secondary" style={{ marginTop: 2 }}>
                   {t('auth:selectedRoleLabel')}: {t(`common:roles.${selectedRole}`)}
                 </AppText>
                 <AppText variant="code" mono bold style={{ marginTop: 2 }}>
-                  {employeeId.trim().toUpperCase()} · {buildDesignation()}
+                  {(submittedResult.employeeId || employeeId.trim().toUpperCase())} · {buildDesignation()}
+                </AppText>
+                <AppText variant="caption" color="secondary" style={{ marginTop: 2 }}>
+                  {email.trim().toLowerCase()}
                 </AppText>
               </View>
+              {resendFeedback && (
+                <AppText
+                  variant="caption"
+                  bold
+                  style={{
+                    marginTop: spacing[3],
+                    color: resendFeedback.isError ? tokens.danger : tokens.successText,
+                  }}
+                >
+                  {resendFeedback.text}
+                </AppText>
+              )}
+              <AppButton
+                title={t('auth:resendVerificationButton')}
+                variant="secondary"
+                loading={resendLoading}
+                style={{ marginTop: spacing[3] }}
+                onPress={handleResendVerification}
+              />
               <AppButton
                 title={t('auth:backToLogin')}
                 variant="outline"
-                style={{ marginTop: spacing[4] }}
+                style={{ marginTop: spacing[2.5] }}
                 onPress={() => router.back()}
               />
             </AppCard>
@@ -391,12 +582,54 @@ export default function RegisterScreen() {
                   </AppText>
                 )}
                 <AppInput
+                  label={t('auth:inviteLinkLabel')}
+                  value={inviteInput}
+                  onChangeText={applyInvite}
+                  placeholder={t('auth:inviteLinkPlaceholder')}
+                  autoCapitalize="none"
+                />
+                {invitePreview && (
+                  <View style={[styles.noticeBox, { backgroundColor: tokens.infoLight, borderColor: tokens.border, marginTop: 0, marginBottom: spacing[3] }]}>
+                    <AppText variant="caption" color="secondary">
+                      {t('auth:inviteLoadedNotice')}
+                    </AppText>
+                    <TouchableOpacity
+                      onPress={handleClearInvite}
+                      style={{ marginTop: spacing[1.5], minHeight: 44, justifyContent: 'center' }}
+                    >
+                      <AppText variant="caption" color="brand" bold>
+                        {t('auth:clearInvite')}
+                      </AppText>
+                    </TouchableOpacity>
+                  </View>
+                )}
+                <AppInput
+                  label={t('auth:organizationCodeLabel')}
+                  value={organizationCode}
+                  onChangeText={(v) => setOrganizationCode(v.toUpperCase())}
+                  placeholder="ORG-STITCH-DEMO"
+                  autoCapitalize="characters"
+                  editable={!invitePreview}
+                />
+                <AppInput
+                  label={t('auth:factoryCodeLabel')}
+                  value={factoryCode}
+                  onChangeText={(v) => setFactoryCode(v.toUpperCase())}
+                  placeholder="FAC-TPR-1"
+                  autoCapitalize="characters"
+                  editable={!invitePreview}
+                />
+                <AppInput
                   label={t('auth:employeeIdLabel')}
                   value={employeeId}
-                  onChangeText={setEmployeeId}
+                  onChangeText={(v) => setEmployeeId(v.toUpperCase())}
                   placeholder="EMP-1042"
                   autoCapitalize="characters"
+                  editable={!invitePreview}
                 />
+                <AppText variant="caption" color="secondary" style={{ marginTop: -spacing[1.5], marginBottom: spacing[2.5] }}>
+                  {t('auth:employeeIdHint')}
+                </AppText>
                 <AppInput
                   label={t('fullName')}
                   value={name}
@@ -410,6 +643,7 @@ export default function RegisterScreen() {
                   placeholder="employee@stitchflow.com"
                   autoCapitalize="none"
                   keyboardType="email-address"
+                  editable={!invitePreview}
                 />
                 <AppInput
                   label={t('auth:phoneLabel')}

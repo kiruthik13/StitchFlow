@@ -228,5 +228,12 @@
   "employeeIdLabel": "Employee ID",
   "approveUser": "Approve",
   "suspendUser": "Suspend",
-  "activateUser": "Activate"
+  "activateUser": "Activate",
+  "shareInvite": "Share Invite",
+  "organizationCodeLabel": "Org Code",
+  "factoryCodeLabel": "Factory Code",
+  "emailVerified": "Email Verified",
+  "emailUnverified": "Email Unverified",
+  "filterAll": "All",
+  "filterNotRegistered": "Unregistered"
 }

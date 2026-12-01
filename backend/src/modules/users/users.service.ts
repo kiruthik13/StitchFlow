@@ -3,6 +3,7 @@ import { DatabaseService } from '../../database/database.service';
 import { RedisService } from '../redis/redis.service';
 import { AuditService } from '../audit/audit.service';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
+import { buildEnrollmentInviteUrl, signEnrollmentInvite } from '../auth/enrollment-invite';
 import { ApproveEmployeeDto, ProvisionRosterDto, UpdateAccountStatusDto, UpdateRosterStatusDto } from './users.dto';
 
 @Injectable()
@@ -28,34 +29,93 @@ export class UsersService {
   ) {}
 
   async listRoster(actor: AuthenticatedUser, factoryId?: string) {
-    const res = await this.db.query(
+    const res = await this.db.query<{
+      employeeId: string;
+      email: string;
+      factoryId: string;
+      factoryCode: string;
+      factoryName: string;
+      organizationCode: string;
+      organizationName: string;
+      isActive: boolean;
+      profileId: string | null;
+      registeredName: string | null;
+      roleCode: string | null;
+      accountStatus: string | null;
+      registrationStatus: string;
+    }>(
       `SELECT ee.employee_id AS "employeeId", ee.email, ee.factory_id AS "factoryId",
-              f.name AS "factoryName", ee.is_active AS "isActive",
+              f.code AS "factoryCode", f.name AS "factoryName",
+              o.code AS "organizationCode", o.name AS "organizationName",
+              ee.is_active AS "isActive",
               p.id AS "profileId", p.name AS "registeredName", p.role_code AS "roleCode",
-              p.account_status AS "accountStatus"
+              p.account_status AS "accountStatus",
+              CASE
+                WHEN p.id IS NULL THEN 'not_registered'
+                ELSE p.account_status
+              END AS "registrationStatus"
        FROM public.employee_enrollment ee
-       JOIN public.factories f ON f.id = ee.factory_id
-       LEFT JOIN public.profiles p ON p.organization_id = ee.organization_id AND p.employee_id = ee.employee_id
+       JOIN public.factories f ON f.id = ee.factory_id AND f.organization_id = ee.organization_id
+       JOIN public.organizations o ON o.id = ee.organization_id
+       LEFT JOIN public.profiles p
+         ON p.organization_id = ee.organization_id
+        AND UPPER(btrim(p.employee_id)) = UPPER(btrim(ee.employee_id))
        WHERE ee.organization_id = $1
          AND ($2::boolean OR ee.factory_id = ANY($3::uuid[]))
          AND ($4::uuid IS NULL OR ee.factory_id = $4)
        ORDER BY ee.employee_id ASC LIMIT 200`,
       [...this.scopeParams(actor), factoryId ?? null],
     );
-    return res.rows;
+    return res.rows.map((row) => {
+      const inviteToken =
+        row.isActive && !row.profileId && row.organizationCode && row.factoryCode
+          ? signEnrollmentInvite({
+              orgId: actor.organizationId,
+              factoryId: row.factoryId,
+              orgCode: row.organizationCode,
+              factoryCode: row.factoryCode,
+              factoryName: row.factoryName,
+              employeeId: row.employeeId,
+              email: row.email,
+            })
+          : null;
+      return {
+        ...row,
+        inviteToken,
+        inviteUrl: buildEnrollmentInviteUrl(inviteToken),
+      };
+    });
   }
 
   async provisionRoster(actor: AuthenticatedUser, dto: ProvisionRosterDto) {
     const employeeId = dto.employeeId.trim().toUpperCase();
     const email = dto.email.trim().toLowerCase();
+
+    const duplicate = await this.db.query(
+      `SELECT 1 FROM public.employee_enrollment
+       WHERE organization_id = $1
+         AND (UPPER(btrim(employee_id)) = $2 OR LOWER(btrim(email)) = $3)`,
+      [actor.organizationId, employeeId, email],
+    );
+    if (duplicate?.rows?.length) {
+      throw new ConflictException('Employee ID or email is already enrolled in this organization');
+    }
+
     return this.db.withTransaction(async client => {
-      const factory = await client.query(
-        `SELECT 1 FROM public.factories f
+      const factory = await client.query<{
+        organizationCode?: string;
+        factoryCode?: string;
+        factoryName?: string;
+      }>(
+        `SELECT o.code AS "organizationCode", f.code AS "factoryCode", f.name AS "factoryName"
+         FROM public.factories f
+         JOIN public.organizations o ON o.id = f.organization_id AND o.is_active
          WHERE f.id = $1 AND f.organization_id = $2 AND f.is_active
            AND ($3::boolean OR f.id = ANY($4::uuid[]))`,
         [dto.factoryId, ...this.scopeParams(actor)],
       );
       if (!factory.rowCount) throw new ForbiddenException('Factory is outside your authorized scope');
+      const factoryMeta = factory.rows?.[0];
       try {
         const { rows: [row] } = await client.query(
           `INSERT INTO public.employee_enrollment (organization_id, employee_id, factory_id, email, is_active)
@@ -76,7 +136,26 @@ export class UsersService {
           newValues: row,
           result: 'success',
         }, client);
-        return row;
+        const inviteToken =
+          factoryMeta?.organizationCode && factoryMeta?.factoryCode
+            ? signEnrollmentInvite({
+                orgId: actor.organizationId,
+                factoryId: dto.factoryId,
+                orgCode: factoryMeta.organizationCode,
+                factoryCode: factoryMeta.factoryCode,
+                factoryName: factoryMeta.factoryName,
+                employeeId: row.employeeId,
+                email: row.email,
+              })
+            : null;
+        return {
+          ...row,
+          ...(factoryMeta?.organizationCode ? { organizationCode: factoryMeta.organizationCode } : {}),
+          ...(factoryMeta?.factoryCode ? { factoryCode: factoryMeta.factoryCode } : {}),
+          ...(factoryMeta?.factoryName ? { factoryName: factoryMeta.factoryName } : {}),
+          inviteToken,
+          inviteUrl: buildEnrollmentInviteUrl(inviteToken),
+        };
       } catch (e: unknown) {
         if ((e as { code?: string }).code === '23505') {
           throw new ConflictException('Employee ID or email is already enrolled in this organization');
@@ -125,10 +204,26 @@ export class UsersService {
   }
 
   async listUsers(actor: AuthenticatedUser) {
-    const res = await this.db.query(
+    const res = await this.db.query<{
+      id: string;
+      employee_id: string;
+      name: string;
+      email: string;
+      phone: string | null;
+      designation: string | null;
+      role_code: string;
+      account_status: string;
+      created_at: string;
+      updated_at: string;
+      approved_at: string | null;
+      factory_id: string | null;
+      factory_name: string | null;
+      line_name: string | null;
+      requested_role: string | null;
+    }>(
       `SELECT p.id, p.employee_id, p.name, p.email, p.phone, p.designation, p.role_code, p.account_status,
               p.created_at, p.updated_at, p.approved_at,
-              f.name AS factory_name, pl.name AS line_name,
+              ua.factory_id, f.name AS factory_name, pl.name AS line_name,
               reg.new_values->>'requestedRole' AS requested_role
        FROM public.profiles p
        LEFT JOIN public.user_assignments ua ON ua.profile_id = p.id AND ua.is_primary = TRUE AND ua.is_active = TRUE
@@ -145,7 +240,36 @@ export class UsersService {
          p.created_at DESC`,
       this.scopeParams(actor),
     );
-    return res.rows;
+
+    const rows = res.rows;
+    const pendingRows = rows.filter((r) => r.account_status === 'pending');
+    if (pendingRows.length === 0) {
+      return rows;
+    }
+
+    const emailConfirmedById = new Map<string, boolean>();
+    try {
+      const admin = this.db.getSupabaseAdmin();
+      await Promise.all(
+        pendingRows.map(async (row) => {
+          try {
+            const { data, error } = await admin.auth.admin.getUserById(row.id);
+            if (!error && data?.user) {
+              emailConfirmedById.set(row.id, Boolean(data.user.email_confirmed_at));
+            }
+          } catch {
+            // Non-fatal: omit verification flag if Supabase Auth admin lookup fails
+          }
+        }),
+      );
+    } catch {
+      // Non-fatal: Supabase admin client may be unconfigured in unit tests
+    }
+
+    return rows.map((row) => ({
+      ...row,
+      ...(emailConfirmedById.has(row.id) ? { email_confirmed: emailConfirmedById.get(row.id) } : {}),
+    }));
   }
 
   async approveEmployee(actor: AuthenticatedUser, targetId: string, dto: ApproveEmployeeDto) {

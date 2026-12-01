@@ -228,5 +228,12 @@
   "employeeIdLabel": "कर्मचारी आईडी",
   "approveUser": "स्वीकृत करें",
   "suspendUser": "निलंबित करें",
-  "activateUser": "सक्रिय करें"
+  "activateUser": "सक्रिय करें",
+  "shareInvite": "आमंत्रण साझा करें",
+  "organizationCodeLabel": "संगठन कोड",
+  "factoryCodeLabel": "फ़ैक्ट्री कोड",
+  "emailVerified": "ईमेल सत्यापित",
+  "emailUnverified": "ईमेल असत्यापित",
+  "filterAll": "सभी",
+  "filterNotRegistered": "अपंजीकृत"
 }

@@ -7,6 +7,7 @@ export interface AppEnv {
   databaseUrl: string;
   redisUrl: string;
   corsOrigins: string[];
+  emailRedirectUrl: string;
 }
 
 export function loadEnv(): AppEnv {
@@ -22,5 +23,6 @@ export function loadEnv(): AppEnv {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean),
+    emailRedirectUrl: (process.env.EMAIL_REDIRECT_URL || 'stitchflow://login').trim(),
   };
 }

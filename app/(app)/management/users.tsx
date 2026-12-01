@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { View, FlatList, StyleSheet, Alert, TouchableOpacity, ScrollView } from 'react-native';
+import { View, FlatList, StyleSheet, Alert, TouchableOpacity, ScrollView, Share } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -40,12 +40,18 @@ interface RosterItem {
   employeeId: string;
   email: string;
   factoryId: string;
+  factoryCode?: string;
   factoryName: string;
+  organizationCode?: string;
+  organizationName?: string;
   isActive: boolean;
   profileId?: string | null;
   registeredName?: string | null;
   roleCode?: string | null;
   accountStatus?: string | null;
+  registrationStatus?: string | null;
+  inviteToken?: string | null;
+  inviteUrl?: string | null;
 }
 
 interface UserAccount {
@@ -58,8 +64,10 @@ interface UserAccount {
   role_code: string;
   requested_role?: string | null;
   account_status: string;
+  factory_id?: string | null;
   factory_name?: string | null;
   line_name?: string | null;
+  email_confirmed?: boolean | null;
   created_at?: string | null;
   approved_at?: string | null;
 }
@@ -77,11 +85,11 @@ export default function UserManagementScreen() {
   const { t } = useTranslation(['production', 'common', 'errors']);
   const { isDemoMode, user } = useAuthStore();
   const [selectedFactoryId, setSelectedFactoryId] = useState<string | undefined>(user?.factoryId || undefined);
-  const factoryId = selectedFactoryId || user?.factoryId;
   const queryClient = useQueryClient();
 
   const [search, setSearch] = useState('');
   const [liveTab, setLiveTab] = useState<'users' | 'roster'>('users');
+  const [rosterFilter, setRosterFilter] = useState<'all' | 'unregistered' | 'pending' | 'active' | 'inactive'>('all');
   const [empIdInput, setEmpIdInput] = useState('');
   const [emailInput, setEmailInput] = useState('');
   const [roleSelections, setRoleSelections] = useState<Record<string, UserRole>>({});
@@ -90,9 +98,13 @@ export default function UserManagementScreen() {
 
   const factoriesQuery = useQuery({
     queryKey: ['management-factories', user?.id],
-    enabled: !isDemoMode && user?.role === 'md',
+    enabled: !isDemoMode && (user?.role === 'md' || user?.role === 'factory-manager'),
     queryFn: () => apiRequest<FactorySummary[]>('/factories'),
   });
+
+  const authorizedFactories = factoriesQuery.data ?? [];
+  const factoryId = selectedFactoryId || user?.factoryId || authorizedFactories[0]?.id;
+  const activeFactory = authorizedFactories.find((f) => f.id === factoryId);
 
   const rosterQuery = useQuery({
     queryKey: ['users-roster', user?.id, factoryId],
@@ -107,7 +119,7 @@ export default function UserManagementScreen() {
   });
 
   const provision = useMutation({
-    mutationFn: () => apiRequest('/users/roster', {
+    mutationFn: () => apiRequest<RosterItem>('/users/roster', {
       method: 'POST',
       body: JSON.stringify({
         employeeId: empIdInput.trim().toUpperCase(),
@@ -134,14 +146,33 @@ export default function UserManagementScreen() {
   });
 
   const approveAccount = useMutation({
-    mutationFn: ({ id, decision, role }: { id: string; decision: 'active' | 'rejected'; role?: UserRole }) =>
+    mutationFn: ({ id, decision, role, targetFactoryId }: { id: string; decision: 'active' | 'rejected'; role?: UserRole; targetFactoryId?: string | null }) =>
       apiRequest(`/users/${id}/approval`, {
         method: 'PATCH',
-        body: JSON.stringify({ decision, ...(role ? { role } : {}), ...(factoryId ? { factoryId } : {}) }),
+        body: JSON.stringify({ decision, ...(role ? { role } : {}), ...(targetFactoryId ? { factoryId: targetFactoryId } : {}) }),
       }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['users-accounts', user?.id] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['users-accounts', user?.id] });
+      void queryClient.invalidateQueries({ queryKey: ['users-roster', user?.id, factoryId] });
+    },
     onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
   });
+
+  const handleShareInvite = async (item: RosterItem) => {
+    const lines = [
+      `StitchFlow Employee Onboarding`,
+      ...(item.organizationCode ? [`Organization Code: ${item.organizationCode}`] : []),
+      `Factory: ${item.factoryName}${item.factoryCode ? ` (${item.factoryCode})` : ''}`,
+      `Employee ID: ${item.employeeId}`,
+      `Email: ${item.email}`,
+      ...(item.inviteUrl ? [`Invite Link: ${item.inviteUrl}`] : []),
+    ];
+    try {
+      await Share.share({ message: lines.join('\n') });
+    } catch {
+      Alert.alert(item.employeeId, lines.join('\n'));
+    }
+  };
 
   const updateAccountStatus = useMutation({
     mutationFn: ({ id, status }: { id: string; status: 'active' | 'suspended' }) =>
@@ -199,11 +230,19 @@ export default function UserManagementScreen() {
   const rosterList = rosterQuery.data ?? [];
   const usersList = usersQuery.data ?? [];
 
-  const filteredRoster = rosterList.filter((r) =>
-    r.employeeId.toLowerCase().includes(term) ||
-    r.email.toLowerCase().includes(term) ||
-    (r.registeredName ?? '').toLowerCase().includes(term)
-  );
+  const filteredRoster = rosterList.filter((r) => {
+    const matchesTerm =
+      r.employeeId.toLowerCase().includes(term) ||
+      r.email.toLowerCase().includes(term) ||
+      (r.registeredName ?? '').toLowerCase().includes(term) ||
+      (r.factoryName ?? '').toLowerCase().includes(term);
+    if (!matchesTerm) return false;
+    if (rosterFilter === 'unregistered') return !r.profileId;
+    if (rosterFilter === 'pending') return r.accountStatus === 'pending';
+    if (rosterFilter === 'active') return r.isActive;
+    if (rosterFilter === 'inactive') return !r.isActive;
+    return true;
+  });
   const filteredUsers = usersList.filter((u) =>
     u.name.toLowerCase().includes(term) ||
     u.employee_id.toLowerCase().includes(term) ||
@@ -240,9 +279,9 @@ export default function UserManagementScreen() {
                 { label: t('production:registeredUsers'), value: rosterList.filter(r => !!r.profileId).length, tone: 'default' },
               ]}
             />
-            {user?.role === 'md' && (factoriesQuery.data?.length ?? 0) > 1 && (
+            {authorizedFactories.length > 1 && (
               <View style={styles.roleChipRow}>
-                {factoriesQuery.data!.map((f) => {
+                {authorizedFactories.map((f) => {
                   const selected = f.id === factoryId;
                   return (
                     <TouchableOpacity
@@ -261,17 +300,33 @@ export default function UserManagementScreen() {
                         bold={selected}
                         style={{ color: selected ? tokens.textInverse : tokens.textPrimary }}
                       >
-                        {f.name}
+                        {f.name} ({f.code})
                       </AppText>
                     </TouchableOpacity>
                   );
                 })}
               </View>
             )}
+            <FilterBar
+              options={[
+                { key: 'all', label: t('production:filterAll') },
+                { key: 'unregistered', label: t('production:filterNotRegistered') },
+                { key: 'pending', label: t('common:pending') },
+                { key: 'active', label: t('common:active') },
+                { key: 'inactive', label: t('production:inactiveMaster') },
+              ]}
+              selected={rosterFilter}
+              onSelect={(k) => setRosterFilter(k as 'all' | 'unregistered' | 'pending' | 'active' | 'inactive')}
+            />
             {factoryId && (
               <AppCard padding={spacing[4]}>
-                <AppText variant="h4" bold style={{ marginBottom: spacing[2] }}>{t('production:provisionEmployee')}</AppText>
-                <AppInput label={t('production:employeeIdLabel')} value={empIdInput} onChangeText={setEmpIdInput} placeholder="EMP-0102" autoCapitalize="characters" />
+                <AppText variant="h4" bold style={{ marginBottom: spacing[1] }}>{t('production:provisionEmployee')}</AppText>
+                {activeFactory && (
+                  <AppText variant="caption" color="secondary" style={{ marginBottom: spacing[2] }}>
+                    {t('common:factory')}: {activeFactory.name} ({activeFactory.code})
+                  </AppText>
+                )}
+                <AppInput label={t('production:employeeIdLabel')} value={empIdInput} onChangeText={(v) => setEmpIdInput(v.toUpperCase())} placeholder="EMP-0102" autoCapitalize="characters" />
                 <AppInput label={t('production:emailLabel')} value={emailInput} onChangeText={setEmailInput} placeholder="worker@factory.com" autoCapitalize="none" keyboardType="email-address" />
                 <AppButton
                   title={t('production:provisionEmployee')}
@@ -285,14 +340,17 @@ export default function UserManagementScreen() {
             {filteredRoster.map((item) => {
               const fields: DetailField[] = [
                 { label: t('production:emailLabel'), value: item.email, fullWidth: true },
-                { label: t('common:factory'), value: item.factoryName },
+                { label: t('common:factory'), value: item.factoryCode ? `${item.factoryName} (${item.factoryCode})` : item.factoryName },
                 {
                   label: t('common:status'),
                   value: item.registeredName
                     ? `${item.registeredName} (${item.accountStatus ?? 'pending'})`
-                    : t('common:pending'),
+                    : t('production:filterNotRegistered'),
                 },
               ];
+              if (item.organizationCode) {
+                fields.push({ label: t('production:organizationCodeLabel'), value: item.organizationCode, mono: true });
+              }
               return (
                 <StructuredRecordCard
                   key={item.employeeId}
@@ -306,12 +364,26 @@ export default function UserManagementScreen() {
                   }}
                   fields={fields}
                 >
-                  <AppButton
-                    title={item.isActive ? t('production:suspendUser') : t('production:activateUser')}
-                    size="sm"
-                    variant="outline"
-                    onPress={() => toggleRoster.mutate({ employeeId: item.employeeId, isActive: !item.isActive })}
-                  />
+                  <View style={{ flexDirection: 'row', gap: spacing[2] }}>
+                    <View style={{ flex: 1 }}>
+                      <AppButton
+                        title={item.isActive ? t('production:suspendUser') : t('production:activateUser')}
+                        size="sm"
+                        variant="outline"
+                        onPress={() => toggleRoster.mutate({ employeeId: item.employeeId, isActive: !item.isActive })}
+                      />
+                    </View>
+                    {item.isActive && !item.profileId && (
+                      <View style={{ flex: 1 }}>
+                        <AppButton
+                          title={t('production:shareInvite')}
+                          size="sm"
+                          variant="secondary"
+                          onPress={() => void handleShareInvite(item)}
+                        />
+                      </View>
+                    )}
+                  </View>
                 </StructuredRecordCard>
               );
             })}
@@ -371,6 +443,13 @@ export default function UserManagementScreen() {
               if (u.line_name) {
                 fields.push({ label: t('common:line'), value: u.line_name });
               }
+              if (u.account_status === 'pending' && typeof u.email_confirmed === 'boolean') {
+                fields.push({
+                  label: t('common:status'),
+                  value: u.email_confirmed ? t('production:emailVerified') : t('production:emailUnverified'),
+                  tone: u.email_confirmed ? 'success' : 'warning',
+                });
+              }
               if (u.created_at) {
                 fields.push({ label: t('common:date'), value: formatDateTime(u.created_at) });
               }
@@ -385,6 +464,8 @@ export default function UserManagementScreen() {
                   title={u.name}
                   subtitle={u.requested_role && u.account_status === 'pending'
                     ? `Requested: ${t(`common:roles.${u.requested_role}`, { defaultValue: u.requested_role })}`
+                    : inferredRole && u.account_status === 'pending'
+                    ? `Requested: ${t(`common:roles.${inferredRole}`)}`
                     : undefined}
                   status={statusBadge}
                   fields={fields}
@@ -431,7 +512,7 @@ export default function UserManagementScreen() {
                             title={t('production:approveUser')}
                             size="sm"
                             disabled={approveAccount.isPending}
-                            onPress={() => approveAccount.mutate({ id: u.id, decision: 'active', role: chosenRole })}
+                            onPress={() => approveAccount.mutate({ id: u.id, decision: 'active', role: chosenRole, targetFactoryId: u.factory_id })}
                           />
                         </View>
                         <View style={{ flex: 1 }}>
@@ -445,7 +526,7 @@ export default function UserManagementScreen() {
                                 { text: t('common:cancel'), style: 'cancel' },
                                 {
                                   text: t('common:confirm'),
-                                  onPress: () => approveAccount.mutate({ id: u.id, decision: 'rejected' }),
+                                  onPress: () => approveAccount.mutate({ id: u.id, decision: 'rejected', targetFactoryId: u.factory_id }),
                                 },
                               ])
                             }

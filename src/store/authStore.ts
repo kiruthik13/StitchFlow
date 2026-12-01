@@ -14,11 +14,23 @@ export interface RegisterPayload {
   name: string;
   email: string;
   password: string;
-  organizationId: string;
-  factoryId: string;
+  organizationId?: string;
+  factoryId?: string;
+  organizationCode?: string;
+  factoryCode?: string;
+  enrollmentToken?: string;
   phone?: string;
   designation?: string;
   requestedRole?: 'supervisor' | 'operator' | 'qc-inspector' | 'store-dispatch' | 'packing-staff';
+}
+
+export interface RegisterResult {
+  id?: string;
+  employeeId?: string;
+  accountStatus: string;
+  verificationEmailSent?: boolean;
+  verificationWarning?: string | null;
+  message: string;
 }
 
 interface AuthMeResponse {
@@ -43,7 +55,8 @@ interface AuthState {
   isLoading: boolean;
 
   login: (email: string, password: string) => Promise<void>;
-  register: (payload: RegisterPayload) => Promise<{ accountStatus: string; message: string }>;
+  register: (payload: RegisterPayload) => Promise<RegisterResult>;
+  resendVerification: (email: string) => Promise<{ sent: boolean; message: string }>;
   forgotPassword: (email: string) => Promise<void>;
   demoLogin: (role: UserRole) => Promise<void>;
   logout: () => Promise<void>;
@@ -148,10 +161,18 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   register: async (payload: RegisterPayload) => {
-    return apiRequest<{ accountStatus: string; message: string }>('/auth/register', {
+    return apiRequest<RegisterResult>('/auth/register', {
       method: 'POST',
       skipAuth: true,
       body: JSON.stringify(payload),
+    });
+  },
+
+  resendVerification: async (email: string) => {
+    return apiRequest<{ sent: boolean; message: string }>('/auth/resend-verification', {
+      method: 'POST',
+      skipAuth: true,
+      body: JSON.stringify({ email: email.trim().toLowerCase() }),
     });
   },
 
