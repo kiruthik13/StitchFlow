@@ -92,6 +92,8 @@ export default function UserManagementScreen() {
   const [rosterFilter, setRosterFilter] = useState<'all' | 'unregistered' | 'pending' | 'active' | 'inactive'>('all');
   const [empIdInput, setEmpIdInput] = useState('');
   const [emailInput, setEmailInput] = useState('');
+  const [provisionError, setProvisionError] = useState<string | null>(null);
+  const [provisionedResult, setProvisionedResult] = useState<RosterItem | null>(null);
   const [roleSelections, setRoleSelections] = useState<Record<string, UserRole>>({});
 
   const assignableRoles = user?.role === 'md' ? ALL_ROLES : FLOOR_ROLES;
@@ -127,12 +129,22 @@ export default function UserManagementScreen() {
         factoryId,
       }),
     }),
-    onSuccess: () => {
+    onMutate: () => {
+      setProvisionError(null);
+      setProvisionedResult(null);
+    },
+    onSuccess: (created) => {
       setEmpIdInput('');
       setEmailInput('');
+      setProvisionError(null);
+      setProvisionedResult(created);
       void queryClient.invalidateQueries({ queryKey: ['users-roster', user?.id, factoryId] });
     },
-    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+    onError: (err: Error) => {
+      setProvisionedResult(null);
+      setProvisionError(err.message);
+      Alert.alert(t('errors:serverError'), err.message);
+    },
   });
 
   const toggleRoster = useMutation({
@@ -171,6 +183,14 @@ export default function UserManagementScreen() {
       await Share.share({ message: lines.join('\n') });
     } catch {
       Alert.alert(item.employeeId, lines.join('\n'));
+    }
+  };
+
+  const handleFreshInvite = async (employeeId: string) => {
+    const refreshed = await rosterQuery.refetch();
+    const updatedItem = refreshed.data?.find((item) => item.employeeId === employeeId);
+    if (updatedItem) {
+      await handleShareInvite(updatedItem);
     }
   };
 
@@ -328,11 +348,57 @@ export default function UserManagementScreen() {
                 )}
                 <AppInput label={t('production:employeeIdLabel')} value={empIdInput} onChangeText={(v) => setEmpIdInput(v.toUpperCase())} placeholder="EMP-0102" autoCapitalize="characters" />
                 <AppInput label={t('production:emailLabel')} value={emailInput} onChangeText={setEmailInput} placeholder="worker@factory.com" autoCapitalize="none" keyboardType="email-address" />
+                {provisionError && (
+                  <AppText variant="caption" color="danger" bold style={{ marginBottom: spacing[2] }}>
+                    {provisionError}
+                  </AppText>
+                )}
                 <AppButton
                   title={t('production:provisionEmployee')}
-                  disabled={provision.isPending || !empIdInput.trim() || !emailInput.trim()}
+                  loading={provision.isPending}
+                  disabled={provision.isPending || !empIdInput.trim() || !emailInput.trim() || !factoryId}
                   onPress={() => provision.mutate()}
                 />
+                {provisionedResult && (
+                  <View
+                    style={{
+                      marginTop: spacing[3],
+                      padding: spacing[3],
+                      borderRadius: radii.md,
+                      borderWidth: 1,
+                      borderColor: tokens.success,
+                      backgroundColor: tokens.surfaceSecondary,
+                      gap: spacing[1.5],
+                    }}
+                  >
+                    <AppText variant="caption" bold style={{ color: tokens.successText }}>
+                      {t('production:rosterProvisionSuccess')}
+                    </AppText>
+                    <AppText variant="codeSmall" mono>
+                      {provisionedResult.organizationCode ?? 'ORG'} · {provisionedResult.factoryName}{provisionedResult.factoryCode ? ` (${provisionedResult.factoryCode})` : ''}
+                    </AppText>
+                    <AppText variant="codeSmall" mono bold>
+                      {provisionedResult.employeeId} · {provisionedResult.email}
+                    </AppText>
+                    {provisionedResult.inviteUrl && (
+                      <>
+                        <AppText variant="caption" color="secondary" style={{ marginTop: spacing[1] }}>
+                          {t('production:generatedInviteLabel')}
+                        </AppText>
+                        <AppText variant="codeSmall" mono numberOfLines={2}>
+                          {provisionedResult.inviteUrl}
+                        </AppText>
+                      </>
+                    )}
+                    <AppButton
+                      title={t('production:shareInvite')}
+                      size="sm"
+                      variant="secondary"
+                      style={{ marginTop: spacing[1] }}
+                      onPress={() => void handleShareInvite(provisionedResult)}
+                    />
+                  </View>
+                )}
               </AppCard>
             )}
             {rosterQuery.isLoading && <AppText>{t('common:loading')}</AppText>}
@@ -376,10 +442,10 @@ export default function UserManagementScreen() {
                     {item.isActive && !item.profileId && (
                       <View style={{ flex: 1 }}>
                         <AppButton
-                          title={t('production:shareInvite')}
+                          title={t('production:freshInvite')}
                           size="sm"
                           variant="secondary"
-                          onPress={() => void handleShareInvite(item)}
+                          onPress={() => void handleFreshInvite(item.employeeId)}
                         />
                       </View>
                     )}

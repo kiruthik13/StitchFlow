@@ -71,9 +71,15 @@ function decodeBase64UrlUtf8(input: string): string | null {
   }
 }
 
-function parseInviteInput(rawInput: string): ParsedInvitePreview | null {
+type InviteParseResult =
+  | { status: 'empty' }
+  | { status: 'valid'; preview: ParsedInvitePreview }
+  | { status: 'expired' }
+  | { status: 'invalid' };
+
+function parseInviteInput(rawInput: string): InviteParseResult {
   const trimmed = rawInput.trim();
-  if (!trimmed) return null;
+  if (!trimmed) return { status: 'empty' };
   let token = trimmed;
   if (trimmed.includes('invite=')) {
     const match = trimmed.match(/[?&]invite=([^&\s]+)/);
@@ -82,24 +88,30 @@ function parseInviteInput(rawInput: string): ParsedInvitePreview | null {
     }
   }
   const parts = token.split('.');
-  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return { status: 'invalid' };
   const json = decodeBase64UrlUtf8(parts[0]);
-  if (!json) return null;
+  if (!json) return { status: 'invalid' };
   try {
     const parsed = JSON.parse(json);
     if (!parsed?.orgCode || !parsed?.factoryCode || !parsed?.employeeId || !parsed?.email) {
-      return null;
+      return { status: 'invalid' };
+    }
+    if (Number.isInteger(parsed.exp) && parsed.exp < Math.floor(Date.now() / 1000)) {
+      return { status: 'expired' };
     }
     return {
-      token,
-      orgCode: String(parsed.orgCode).trim().toUpperCase(),
-      factoryCode: String(parsed.factoryCode).trim().toUpperCase(),
-      factoryName: parsed.factoryName ? String(parsed.factoryName) : undefined,
-      employeeId: String(parsed.employeeId).trim().toUpperCase(),
-      email: String(parsed.email).trim().toLowerCase(),
+      status: 'valid',
+      preview: {
+        token,
+        orgCode: String(parsed.orgCode).trim().toUpperCase(),
+        factoryCode: String(parsed.factoryCode).trim().toUpperCase(),
+        factoryName: parsed.factoryName ? String(parsed.factoryName) : undefined,
+        employeeId: String(parsed.employeeId).trim().toUpperCase(),
+        email: String(parsed.email).trim().toLowerCase(),
+      },
     };
   } catch {
-    return null;
+    return { status: 'invalid' };
   }
 }
 
@@ -211,6 +223,7 @@ export default function RegisterScreen() {
 
   const [inviteInput, setInviteInput] = useState('');
   const [invitePreview, setInvitePreview] = useState<ParsedInvitePreview | null>(null);
+  const [inviteError, setInviteError] = useState<string | null>(null);
   const [organizationCode, setOrganizationCode] = useState(INITIAL_ORG_CODE);
   const [factoryCode, setFactoryCode] = useState(INITIAL_FACTORY_CODE);
   const [employeeId, setEmployeeId] = useState('');
@@ -228,15 +241,23 @@ export default function RegisterScreen() {
   const applyInvite = (raw: string) => {
     setInviteInput(raw);
     const parsed = parseInviteInput(raw);
-    if (parsed) {
-      setInvitePreview(parsed);
-      setOrganizationCode(parsed.orgCode);
-      setFactoryCode(parsed.factoryCode);
-      setEmployeeId(parsed.employeeId);
-      setEmail(parsed.email);
+    if (parsed.status === 'valid') {
+      setInvitePreview(parsed.preview);
+      setInviteError(null);
+      setOrganizationCode(parsed.preview.orgCode);
+      setFactoryCode(parsed.preview.factoryCode);
+      setEmployeeId(parsed.preview.employeeId);
+      setEmail(parsed.preview.email);
       setError(null);
-    } else if (!raw.trim()) {
+    } else if (parsed.status === 'expired') {
       setInvitePreview(null);
+      setInviteError(t('auth:inviteExpiredError'));
+    } else if (parsed.status === 'invalid') {
+      setInvitePreview(null);
+      setInviteError(t('auth:inviteInvalidError'));
+    } else {
+      setInvitePreview(null);
+      setInviteError(null);
     }
   };
 
@@ -255,6 +276,7 @@ export default function RegisterScreen() {
   const handleClearInvite = () => {
     setInviteInput('');
     setInvitePreview(null);
+    setInviteError(null);
   };
 
   const handleSelectRole = (cfg: RoleConfig) => {
@@ -284,6 +306,10 @@ export default function RegisterScreen() {
     const normalizedEmployeeId = employeeId.trim().toUpperCase();
     const normalizedEmail = email.trim().toLowerCase();
 
+    if (inviteInput.trim() && !invitePreview) {
+      setError(inviteError || t('auth:inviteInvalidError'));
+      return;
+    }
     if (!invitePreview && (!normalizedOrgCode || !normalizedFactoryCode)) {
       setError(t('auth:missingOrgFactoryError'));
       return;
@@ -592,6 +618,7 @@ export default function RegisterScreen() {
                   onChangeText={applyInvite}
                   placeholder={t('auth:inviteLinkPlaceholder')}
                   autoCapitalize="none"
+                  error={inviteError || undefined}
                 />
                 {invitePreview && (
                   <View style={[styles.noticeBox, { backgroundColor: tokens.infoLight, borderColor: tokens.border, marginTop: 0, marginBottom: spacing[3] }]}>
@@ -607,6 +634,11 @@ export default function RegisterScreen() {
                       </AppText>
                     </TouchableOpacity>
                   </View>
+                )}
+                {!invitePreview && (
+                  <AppText variant="caption" color="secondary" style={{ marginBottom: spacing[2] }}>
+                    {t('auth:manualFallbackLabel')}
+                  </AppText>
                 )}
                 <AppInput
                   label={t('auth:organizationCodeLabel')}
