@@ -235,5 +235,6 @@
   "emailVerified": "மின்னஞ்சல் உறுதி",
   "emailUnverified": "மின்னஞ்சல் நிலுவை",
   "filterAll": "அனைத்தும்",
-  "filterNotRegistered": "பதிவாகாதவை"
+  "filterNotRegistered": "பதிவாகாதவை",
+  "usersAndRoster": "பயனர்கள் & பட்டியல்"
 }

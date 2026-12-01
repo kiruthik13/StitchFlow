@@ -42,6 +42,7 @@ import {
   BarChart3,
   Building2,
   ChevronRight,
+  Users,
 } from 'lucide-react-native';
 
 export function MDDashboard() {
@@ -274,6 +275,11 @@ export function MDDashboard() {
             {/* Executive Shortcuts */}
             <DashboardSection title={t('production:factoryOperations')} />
             <View style={styles.grid}>
+              <DashboardQuickAction
+                icon={<Users size={18} color={tokens.brand} />}
+                label={t('production:usersAndRoster', { defaultValue: 'Users & Roster' })}
+                onPress={() => router.push('/(app)/management/users')}
+              />
               <DashboardQuickAction
                 icon={<Zap size={18} color={tokens.brand} />}
                 label={t('production:bottleneckAnalytics')}

@@ -37,6 +37,7 @@ INSERT INTO public.role_permissions (role_code, permission_code) VALUES
   ('md', 'CAN_MONITOR_DISPATCH'),
   ('md', 'CAN_VIEW_EXECUTIVE_REPORTS'),
   ('md', 'CAN_VIEW_FINANCIAL_SAM'),
+  ('md', 'CAN_MANAGE_USERS'),
 
   ('factory-manager', 'CAN_LOOKUP_BARCODE'),
   ('factory-manager', 'CAN_MANAGE_JOBS'),

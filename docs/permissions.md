@@ -12,7 +12,7 @@ StitchFlow enforces strict operational separation between management, production
 | **`canViewMD` / `CAN_VIEW_ALL_FACTORIES`** | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | **`canCreateJob` / `canEditJob` / `CAN_MANAGE_JOBS`** | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | **`canCloseJob` / `CAN_CLOSE_JOB`** | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| **`canManageUsers` / `CAN_MANAGE_USERS`** | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| **`canManageUsers` / `CAN_MANAGE_USERS`** | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | **`canManageMasters` / `CAN_MANAGE_MASTERS`** | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | **`canApproveRework`** | ❌ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
 | **`canDoQC` / `CAN_PERFORM_QC`** | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ |

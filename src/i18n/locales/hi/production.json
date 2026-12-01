@@ -235,5 +235,6 @@
   "emailVerified": "ईमेल सत्यापित",
   "emailUnverified": "ईमेल असत्यापित",
   "filterAll": "सभी",
-  "filterNotRegistered": "अपंजीकृत"
+  "filterNotRegistered": "अपंजीकृत",
+  "usersAndRoster": "उपयोगकर्ता और रोस्टर"
 }

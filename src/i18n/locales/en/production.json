@@ -235,5 +235,6 @@
   "emailVerified": "Email Verified",
   "emailUnverified": "Email Unverified",
   "filterAll": "All",
-  "filterNotRegistered": "Unregistered"
+  "filterNotRegistered": "Unregistered",
+  "usersAndRoster": "Users & Roster"
 }

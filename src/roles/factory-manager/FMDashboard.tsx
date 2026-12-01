@@ -81,7 +81,7 @@ export function FMDashboard() {
     { id: 'masters', icon: <FolderKanban size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:masters'), onPress: () => router.push('/(app)/masters') },
     { id: 'planning', icon: <Timer size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:samPlan'), onPress: () => router.push('/(app)/planning/sam-entry') },
     { id: 'workforce', icon: <Users size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:lineStrength'), onPress: () => router.push('/(app)/planning/workforce') },
-    { id: 'users', icon: <UserCheck size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:floorAccess'), onPress: () => router.push('/(app)/management/users') },
+    { id: 'users', icon: <UserCheck size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:usersAndRoster', { defaultValue: 'Users & Roster' }), onPress: () => router.push('/(app)/management/users') },
     { id: 'tags', icon: <Tag size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:tagReprints'), onPress: () => router.push('/(app)/management/tags') },
     { id: 'reports', icon: <BarChart3 size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('reports:reports'), onPress: () => router.push('/(app)/(tabs)/reports') },
     { id: 'exceptions', icon: <RotateCcw size={20} color={tokens.warningText} strokeWidth={2.2} />, label: t('production:exceptionCenter', { defaultValue: 'Exception Center' }), onPress: () => router.push('/(app)/exceptions') },

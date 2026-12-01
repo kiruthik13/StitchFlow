@@ -16,7 +16,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission> = {
     canApproveDispatch: false,
     canExecuteDispatch: false,
     canViewMD: true,
-    canManageUsers: false,
+    canManageUsers: true,
     canManageMasters: false,
     canViewReports: true,
     canApproveRework: false,

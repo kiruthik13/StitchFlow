@@ -34,8 +34,12 @@ import { ROLE_DISPLAY_NAMES } from '../../../src/core/permissions';
 
 export default function SettingsTabScreen() {
   const { tokens } = useThemeStore();
-  const { user, logout } = useAuthStore();
-  const { t } = useTranslation(['common', 'auth']);
+  const { user, serverPermissions, logout } = useAuthStore();
+  const { t } = useTranslation(['common', 'auth', 'production']);
+  const canManageUsers =
+    user?.role === 'md' ||
+    user?.role === 'factory-manager' ||
+    serverPermissions.includes('CAN_MANAGE_USERS');
   const router = useRouter();
   const insets = useSafeAreaInsets();
 
@@ -129,6 +133,17 @@ export default function SettingsTabScreen() {
               Operator profiles and line allocations are managed in StitchFlow Cloud Admin.
             </AppText>
           </View>
+
+          {canManageUsers && (
+            <AppButton
+              title={t('production:usersAndRoster', { defaultValue: 'Users & Roster' })}
+              variant="outline"
+              size="md"
+              fullWidth
+              onPress={() => router.push('/(app)/management/users')}
+              style={{ marginTop: spacing[3] }}
+            />
+          )}
         </AppCard>
 
         {/* Language Selection */}
