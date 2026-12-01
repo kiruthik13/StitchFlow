@@ -42,7 +42,21 @@ export default function RootLayout() {
   const initializeLang = useLanguageStore((s) => s.initialize);
 
   useEffect(() => {
-    void Promise.all([initializeTheme(), initializeAuth(), initializeLang()]);
+    let active = true;
+    const hideNativeSplash = () => {
+      if (!active) return;
+      SplashScreen.hideAsync().catch(() => {});
+    };
+    // Safety fallback so deep links bypassing app/index.tsx never remain stuck on the native splash logo
+    const fallbackTimer = setTimeout(hideNativeSplash, 2500);
+    void Promise.all([initializeTheme(), initializeAuth(), initializeLang()]).finally(() => {
+      clearTimeout(fallbackTimer);
+      hideNativeSplash();
+    });
+    return () => {
+      active = false;
+      clearTimeout(fallbackTimer);
+    };
   }, [initializeTheme, initializeAuth, initializeLang]);
 
   useEffect(() => {
