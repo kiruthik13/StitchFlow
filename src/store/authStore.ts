@@ -131,6 +131,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }>('/auth/login', {
       method: 'POST',
       skipAuth: true,
+      timeoutMs: 30000,
       body: JSON.stringify({ email: email.trim(), password }),
     });
 
@@ -164,6 +165,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     return apiRequest<RegisterResult>('/auth/register', {
       method: 'POST',
       skipAuth: true,
+      timeoutMs: 30000,
       body: JSON.stringify(payload),
     });
   },
@@ -172,6 +174,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     return apiRequest<{ sent: boolean; message: string }>('/auth/resend-verification', {
       method: 'POST',
       skipAuth: true,
+      timeoutMs: 30000,
       body: JSON.stringify({ email: email.trim().toLowerCase() }),
     });
   },

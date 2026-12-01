@@ -341,12 +341,18 @@ export class AuthService {
 
   private async sendSignupVerificationEmail(email: string): Promise<{ sent: boolean; warning: string | null }> {
     const redirectUrl = loadEnv().emailRedirectUrl;
+    let timer: NodeJS.Timeout | undefined;
     try {
-      const confirmation = await this.db.getSupabasePublic().auth.resend({
+      const resendPromise = this.db.getSupabasePublic().auth.resend({
         type: 'signup',
         email,
         ...(redirectUrl ? { options: { emailRedirectTo: redirectUrl } } : {}),
       });
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Verification email request timed out')), 10000);
+        timer.unref?.();
+      });
+      const confirmation = await Promise.race([resendPromise, timeoutPromise]);
       if (confirmation.error) {
         this.logger.warn(`Employee verification email delivery requires attention: ${confirmation.error.message}`);
         return {
@@ -356,11 +362,13 @@ export class AuthService {
       }
       return { sent: true, warning: null };
     } catch {
-      this.logger.warn('Employee verification email request failed');
+      this.logger.warn('Employee verification email request failed or timed out');
       return {
         sent: false,
-        warning: 'Verification email request failed. Please use Resend Verification Email.',
+        warning: 'Verification email request failed or timed out. Please use Resend Verification Email.',
       };
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 

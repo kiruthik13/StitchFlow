@@ -81,7 +81,10 @@ export async function apiRequest<T>(
           ...(headers as Record<string, string>),
         },
       });
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        throw new ApiError(0, 'ERR_REQUEST_TIMEOUT', 'StitchFlow server took too long to respond. Please try again.');
+      }
       throw new ApiError(0, 'ERR_NETWORK_UNAVAILABLE', 'Unable to reach StitchFlow server.');
     } finally {
       clearTimeout(timer);
