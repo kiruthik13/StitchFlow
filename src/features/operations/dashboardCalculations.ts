@@ -337,3 +337,32 @@ export function computeDemoLineLoads(jobs: readonly Job[]) {
     raw: lines,
   };
 }
+
+export function computeSamHourlyPace(totalSam: number, efficiencyPercent = 100): number | null {
+  if (!Number.isFinite(totalSam) || totalSam <= 0) return null;
+  const eff = Math.max(0, efficiencyPercent) / 100;
+  return Number(((60 / totalSam) * eff).toFixed(1));
+}
+
+export function computeWeightedLineEfficiency(
+  lines: ReadonlyArray<{ presentOperators: number; shiftMinutes?: number; efficiencyPercent: number }>,
+): number | null {
+  let weightedSum = 0;
+  let totalMinutes = 0;
+  for (const line of lines) {
+    const ops = Math.max(0, Number(line.presentOperators ?? 0));
+    const mins = Math.max(1, Number(line.shiftMinutes ?? 480));
+    const weight = ops * mins;
+    weightedSum += weight * Number(line.efficiencyPercent ?? 0);
+    totalMinutes += weight;
+  }
+  if (totalMinutes <= 0) return null;
+  return Math.round(weightedSum / totalMinutes);
+}
+
+export function formatCurrencyAmount(amount: number, currency?: string | null): string {
+  const code = (currency || 'INR').toUpperCase();
+  const symbols: Record<string, string> = { INR: '₹', USD: '$', EUR: '€', GBP: '£' };
+  const prefix = symbols[code] ?? `${code} `;
+  return `${prefix}${Number(amount).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+}

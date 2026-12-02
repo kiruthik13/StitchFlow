@@ -308,4 +308,48 @@ describe('Phases 9, 10 & 11 — 15 Enterprise Intelligence Enhancements', () => 
     const ack = await intel.acknowledgeException(userOf('supervisor'), facId, 'exc-1', 'Assigned mechanic');
     expect(ack.acknowledged).toBe(true);
   });
+
+  it('includes held units in getDefectHeatmap defective totals without inflating FPY', async () => {
+    const query = jest.fn().mockResolvedValueOnce({
+      rows: [
+        {
+          lineName: 'Line 1',
+          styleName: 'Polo',
+          inspectedUnits: '100',
+          passedUnits: '75',
+          reworkUnits: '10',
+          rejectedUnits: '5',
+          heldUnits: '10',
+        },
+        {
+          lineName: 'Line 2',
+          styleName: 'Chino',
+          inspectedUnits: '0',
+          passedUnits: '0',
+          reworkUnits: '0',
+          rejectedUnits: '0',
+          heldUnits: '0',
+        },
+      ],
+    });
+    const p10 = new Phase10IntelligenceService({ query } as unknown as DatabaseService);
+    const heatmap = await p10.getDefectHeatmap(userOf('supervisor'), facId);
+    expect(heatmap.cells).toHaveLength(2);
+    expect(heatmap.cells[0]).toMatchObject({
+      lineName: 'Line 1',
+      inspectedUnits: 100,
+      reworkUnits: 10,
+      rejectedUnits: 5,
+      heldUnits: 10,
+      firstPassYieldPercent: 75,
+      dhu: 25,
+      defectivePiecePercent: 25,
+    });
+    expect(heatmap.cells[1]).toMatchObject({
+      lineName: 'Line 2',
+      firstPassYieldPercent: null,
+      dhu: null,
+      defectivePiecePercent: null,
+    });
+  });
 });

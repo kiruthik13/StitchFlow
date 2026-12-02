@@ -626,13 +626,15 @@ export class Phase10IntelligenceService {
       passedUnits: string;
       reworkUnits: string;
       rejectedUnits: string;
+      heldUnits?: string;
     }>(
       `SELECT COALESCE(l.name, 'Unassigned') AS "lineName",
               COALESCE(gs.name, 'Unknown') AS "styleName",
               COALESCE(SUM(qb.inspected), 0)::text AS "inspectedUnits",
               COALESCE(SUM(qb.passed), 0)::text AS "passedUnits",
               COALESCE(SUM(qb.rework), 0)::text AS "reworkUnits",
-              COALESCE(SUM(qb.rejected), 0)::text AS "rejectedUnits"
+              COALESCE(SUM(qb.rejected), 0)::text AS "rejectedUnits",
+              COALESCE(SUM(qb.held), 0)::text AS "heldUnits"
        FROM public.bundle_quality_balances qb
        JOIN public.bundles b ON b.id = qb.bundle_id AND b.status = 'active'
        JOIN public.jobs j ON j.id = b.job_id
@@ -641,20 +643,26 @@ export class Phase10IntelligenceService {
        LEFT JOIN public.garment_styles gs ON gs.id = j.style_id
        WHERE ${factoryScope} AND f.id = $4
        GROUP BY l.name, gs.name
-       ORDER BY SUM(qb.rework + qb.rejected) DESC
+       ORDER BY SUM(qb.rework + qb.rejected + qb.held) DESC
        LIMIT 100`,
       [...jobScopeParams(user), factoryId],
     );
 
     const cells = rows.map((r) => {
       const inspected = Number(r.inspectedUnits);
-      const defective = Number(r.reworkUnits) + Number(r.rejectedUnits);
-      const firstPassAccepted = Math.max(0, inspected - defective);
+      const rework = Number(r.reworkUnits);
+      const rejected = Number(r.rejectedUnits);
+      const held = Number(r.heldUnits ?? 0);
+      const defective = rework + rejected + held;
+      const firstPassAccepted = r.passedUnits !== undefined
+        ? Math.min(inspected, Math.max(0, Number(r.passedUnits)))
+        : Math.max(0, inspected - defective);
       return {
         lineName: r.lineName,
         styleName: r.styleName,
-        reworkUnits: Number(r.reworkUnits),
-        rejectedUnits: Number(r.rejectedUnits),
+        reworkUnits: rework,
+        rejectedUnits: rejected,
+        heldUnits: held,
         ...computeDefectRates({
           inspectedUnits: inspected,
           firstPassAcceptedUnits: firstPassAccepted,

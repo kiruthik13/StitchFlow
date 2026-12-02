@@ -9,6 +9,7 @@ import { useAuthStore } from '../../../src/store/authStore';
 import { apiRequest } from '../../../src/services/api/apiClient';
 import { masterRepository } from '../../../src/services/repositories/masterRepository';
 import { AppHeader } from '../../../src/design-system/components/AppHeader';
+import { computeSamHourlyPace } from '../../../src/features/operations/dashboardCalculations';
 import { AppText } from '../../../src/design-system/components/AppText';
 import { AppButton } from '../../../src/design-system/components/AppButton';
 import { EmptyState } from '../../../src/design-system/components/EmptyState';
@@ -56,12 +57,16 @@ export default function SamEfficiencyScreen() {
   });
 
   const samPlans = samQuery.data ?? [];
-  const avgSam = samPlans.length
-    ? (samPlans.reduce((sum, s) => sum + Number(s.totalSam || 0), 0) / samPlans.length).toFixed(1)
-    : '0.0';
-  const avgTarget = samPlans.length
-    ? Math.round(samPlans.reduce((sum, s) => sum + Number(s.targetPcsPerHour || 0), 0) / samPlans.length)
-    : 0;
+  const validSamPlans = samPlans.filter((s) => Number(s.totalSam) > 0);
+  const avgSamNum = validSamPlans.length
+    ? validSamPlans.reduce((sum, s) => sum + Number(s.totalSam), 0) / validSamPlans.length
+    : null;
+  const avgSam = avgSamNum !== null ? avgSamNum.toFixed(1) : '—';
+  const avgTarget = avgSamNum !== null ? computeSamHourlyPace(avgSamNum, 100) : null;
+  const avgTarget85 = avgSamNum !== null ? computeSamHourlyPace(avgSamNum, 85) : null;
+  const totalDemoTargetSam = DEMO_SAM_BENCHMARKS.reduce((sum, item) => sum + item.targetSam, 0);
+  const totalDemoActualSam = DEMO_SAM_BENCHMARKS.reduce((sum, item) => sum + item.actualSam, 0);
+  const demoAvgEff = totalDemoActualSam > 0 ? Math.round((totalDemoTargetSam / totalDemoActualSam) * 100) : null;
 
   return (
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
@@ -89,21 +94,24 @@ export default function SamEfficiencyScreen() {
             <SummaryStrip
               metrics={[
                 { label: t('production:samPlan'), value: DEMO_SAM_BENCHMARKS.length, tone: 'brand' },
-                { label: 'Avg Efficiency', value: '93%', tone: 'success' },
+                { label: 'Avg Efficiency', value: demoAvgEff !== null ? `${demoAvgEff}%` : '—', tone: 'success' },
               ]}
             />
-            {DEMO_SAM_BENCHMARKS.map((item, idx) => (
+            {DEMO_SAM_BENCHMARKS.map((item, idx) => {
+              const eff = item.actualSam > 0 ? Math.round((item.targetSam / item.actualSam) * 100) : 0;
+              return (
               <StructuredRecordCard
                 key={idx}
                 title={item.style}
                 subtitle={item.factory}
-                status={{ label: `${item.eff}% EFF`, variant: item.eff >= 90 ? 'success' : 'warning', dot: true }}
+                status={{ label: `${eff}% EFF`, variant: eff >= 90 ? 'success' : 'warning', dot: true }}
                 fields={[
                   { label: 'Target SAM', value: `${item.targetSam} min`, mono: true },
                   { label: 'Actual SAM', value: `${item.actualSam} min`, mono: true },
                 ]}
               />
-            ))}
+              );
+            })}
           </>
         ) : (
           <>
@@ -118,9 +126,9 @@ export default function SamEfficiencyScreen() {
             <SummaryStrip
               metrics={[
                 { label: t('production:samPlan'), value: samPlans.length, tone: 'brand' },
-                { label: 'Avg SAM', value: `${avgSam} min`, tone: 'default' },
-                { label: 'Avg 100% Pace', value: `${avgTarget} pcs/hr`, tone: 'brand' },
-                { label: '85% Floor Target', value: `${Math.round(avgTarget * 0.85)} pcs/hr`, tone: 'success' },
+                { label: 'Avg SAM', value: avgSam === '—' ? '—' : `${avgSam} min`, tone: 'default' },
+                { label: 'Avg 100% Pace', value: avgTarget !== null ? `${avgTarget} pcs/hr` : '—', tone: 'brand' },
+                { label: '85% Floor Target', value: avgTarget85 !== null ? `${avgTarget85} pcs/hr` : '—', tone: 'success' },
               ]}
             />
 
@@ -131,7 +139,9 @@ export default function SamEfficiencyScreen() {
 
             {samPlans.length > 0 && <SectionHeader title={t('production:samPlan')} count={samPlans.length} />}
             {samPlans.map((item) => {
-              const target85 = Math.round(Number(item.targetPcsPerHour || 0) * 0.85);
+              const samVal = Number(item.totalSam || 0);
+              const target100 = computeSamHourlyPace(samVal, 100);
+              const target85 = computeSamHourlyPace(samVal, 85);
               return (
                 <StructuredRecordCard
                   key={item.id}
@@ -140,8 +150,8 @@ export default function SamEfficiencyScreen() {
                   status={{ label: `${item.totalSam} SAM`, variant: 'brand', dot: true }}
                   fields={[
                     { label: 'Total SAM', value: `${item.totalSam} min`, mono: true },
-                    { label: '100% Target', value: `${item.targetPcsPerHour} pcs/hr`, mono: true, tone: 'brand' },
-                    { label: '85% Floor Target', value: `${target85} pcs/hr`, mono: true, tone: 'success' },
+                    { label: '100% Target', value: target100 !== null ? `${target100} pcs/hr` : '—', mono: true, tone: 'brand' },
+                    { label: '85% Floor Target', value: target85 !== null ? `${target85} pcs/hr` : '—', mono: true, tone: 'success' },
                     { label: 'Cycle Time', value: `${item.totalSam} min/pc`, mono: true },
                   ]}
                 />

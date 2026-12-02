@@ -28,12 +28,16 @@ const jobProjection = `
       FROM public.bundles qb LEFT JOIN public.bundle_quality_balances q ON q.bundle_id = qb.id WHERE qb.job_id = j.id AND qb.status = 'active'
         AND EXISTS (SELECT 1 FROM public.job_route_steps s WHERE s.job_id = j.id)
         AND NOT EXISTS (SELECT 1 FROM public.job_route_steps s WHERE s.job_id = j.id AND NOT EXISTS (
-          SELECT 1 FROM public.bundle_route_progress e WHERE e.bundle_id = qb.id AND e.step_id = s.id AND e.completed_at IS NOT NULL))), 0)::integer AS "pendingQcQty", 0 AS efficiency, 0 AS "samValue"
+          SELECT 1 FROM public.bundle_route_progress e WHERE e.bundle_id = qb.id AND e.step_id = s.id AND e.completed_at IS NOT NULL))), 0)::integer AS "pendingQcQty",
+    COALESCE(wp.efficiency_percent, 0)::float8 AS efficiency,
+    COALESCE(sp.total_sam, 0)::float8 AS "samValue"
   FROM public.jobs j
   JOIN public.factories f ON f.id = j.factory_id
   JOIN public.buyers b ON b.id = j.buyer_id AND b.factory_id = j.factory_id
   JOIN public.garment_styles s ON s.id = j.style_id AND s.factory_id = j.factory_id
-  JOIN public.production_lines l ON l.id = j.line_id AND l.factory_id = j.factory_id`;
+  JOIN public.production_lines l ON l.id = j.line_id AND l.factory_id = j.factory_id
+  LEFT JOIN public.workforce_plans wp ON wp.factory_id = j.factory_id AND wp.line_id = j.line_id
+  LEFT JOIN public.sam_plans sp ON sp.factory_id = j.factory_id AND sp.style_id = j.style_id`;
 
 export const factoryScope = `
   f.organization_id = $1 AND f.is_active

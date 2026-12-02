@@ -70,8 +70,9 @@ export class InlineQcService {
               COALESCE(p.name, 'Inspector') AS "inspectorName", a.created_at AS "createdAt"
        FROM public.inline_qc_audits a
        JOIN public.factories f ON f.id = a.factory_id
+       LEFT JOIN public.bundles b ON b.id = a.bundle_id
        LEFT JOIN public.profiles p ON p.id = a.inspector_id
-       WHERE ${factoryScope} AND f.id = $4 AND b.status = 'active'
+       WHERE ${factoryScope} AND f.id = $4 AND (b.id IS NULL OR b.status = 'active')
        ORDER BY a.created_at DESC LIMIT 100`,
       [...jobScopeParams(user), query.factoryId],
     );

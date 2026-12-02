@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { useThemeStore } from '../../store/themeStore';
 import { useAuthStore } from '../../store/authStore';
 import { apiRequest } from '../../services/api/apiClient';
+import { computeSamHourlyPace } from './dashboardCalculations';
 import { AppText } from '../../design-system/components/AppText';
 import { AppCard } from '../../design-system/components/AppCard';
 import { EmptyState } from '../../design-system/components/EmptyState';
@@ -62,9 +63,11 @@ export function SamMonitorView() {
   if (!isDemoMode) {
     const samPlans = samQuery.data ?? [];
     const bottlenecks = bottlenecksQuery.data ?? [];
-    const avgTargetPace = samPlans.length
-      ? Math.round(samPlans.reduce((sum, s) => sum + Number(s.targetPcsPerHour || 0), 0) / samPlans.length)
-      : 0;
+    const validSamPlans = samPlans.filter((s) => Number(s.totalSam) > 0);
+    const avgSamNum = validSamPlans.length
+      ? validSamPlans.reduce((sum, s) => sum + Number(s.totalSam), 0) / validSamPlans.length
+      : null;
+    const avgTargetPace = avgSamNum !== null ? computeSamHourlyPace(avgSamNum, 100) : null;
 
     return (
       <ScrollView contentContainerStyle={[styles.scroll, { gap: spacing[3] }]}>
@@ -72,7 +75,7 @@ export function SamMonitorView() {
           metrics={[
             { label: t('production:samPlan'), value: samPlans.length, tone: 'brand' },
             { label: 'Bottlenecks', value: bottlenecks.length, tone: bottlenecks.length > 0 ? 'danger' : 'success' },
-            { label: 'Avg 100% Target', value: `${avgTargetPace} pcs/hr`, tone: 'default' },
+            { label: 'Avg 100% Target', value: avgTargetPace !== null ? `${avgTargetPace} pcs/hr` : '—', tone: 'default' },
           ]}
         />
 
@@ -102,7 +105,9 @@ export function SamMonitorView() {
           <EmptyState title={t('common:noData')} message="No SAM plans configured for this factory yet." />
         )}
         {samPlans.map((item) => {
-          const target85 = Math.round(Number(item.targetPcsPerHour || 0) * 0.85);
+          const samVal = Number(item.totalSam || 0);
+          const target100 = computeSamHourlyPace(samVal, 100);
+          const target85 = computeSamHourlyPace(samVal, 85);
           return (
             <StructuredRecordCard
               key={item.id}
@@ -111,8 +116,8 @@ export function SamMonitorView() {
               status={{ label: `${item.totalSam} SAM`, variant: 'brand', dot: true }}
               fields={[
                 { label: 'Total SAM', value: `${item.totalSam} min`, mono: true },
-                { label: '100% Target', value: `${item.targetPcsPerHour} pcs/hr`, mono: true, tone: 'brand' },
-                { label: '85% Floor Target', value: `${target85} pcs/hr`, mono: true, tone: 'success' },
+                { label: '100% Target', value: target100 !== null ? `${target100} pcs/hr` : '—', mono: true, tone: 'brand' },
+                { label: '85% Floor Target', value: target85 !== null ? `${target85} pcs/hr` : '—', mono: true, tone: 'success' },
                 { label: 'Cycle Time', value: `${item.totalSam} min/pc`, mono: true },
               ]}
             />

@@ -28,12 +28,15 @@ export default function CartonOptimizationScreen() {
   const { tokens } = useThemeStore();
   const { t } = useTranslation(['common', 'packing']);
   const [capacity, setCapacity] = useState('25');
+  const trimmedCap = capacity.trim();
+  const parsedCapacity = /^\d+$/.test(trimmedCap) ? Number(trimmedCap) : NaN;
+  const isValidCapacity = Number.isInteger(parsedCapacity) && parsedCapacity >= 1 && parsedCapacity <= 10000;
 
   const mutation = useMutation({
     mutationFn: () =>
       apiRequest<OptResult>('/packing/optimize-cartons', {
         method: 'POST',
-        body: JSON.stringify({ bundleId, maxPerCarton: Number(capacity) || 25 }),
+        body: JSON.stringify({ bundleId, maxPerCarton: parsedCapacity }),
       }),
   });
 
@@ -46,7 +49,7 @@ export default function CartonOptimizationScreen() {
           <AppButton
             title={t('packing:computePlan', { defaultValue: 'Compute Packing Plan' })}
             style={{ marginTop: spacing[3] }}
-            disabled={!bundleId || mutation.isPending}
+            disabled={!bundleId || !isValidCapacity || mutation.isPending}
             onPress={() => mutation.mutate()}
           />
           {mutation.data && (

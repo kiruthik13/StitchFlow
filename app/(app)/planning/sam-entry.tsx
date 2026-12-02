@@ -7,6 +7,7 @@ import { useThemeStore } from '../../../src/store/themeStore';
 import { useAuthStore } from '../../../src/store/authStore';
 import { apiRequest } from '../../../src/services/api/apiClient';
 import { AppHeader } from '../../../src/design-system/components/AppHeader';
+import { computeSamHourlyPace } from '../../../src/features/operations/dashboardCalculations';
 import { AppText } from '../../../src/design-system/components/AppText';
 import { AppCard } from '../../../src/design-system/components/AppCard';
 import { AppInput } from '../../../src/design-system/components/AppInput';
@@ -67,7 +68,7 @@ export default function SamEntryScreen() {
     (parseFloat(hemSam || '0') || 0) +
     (parseFloat(assemblySam || '0') || 0);
   const totalSam = totalSamNum.toFixed(1);
-  const targetPcsPerHour = totalSamNum > 0 ? Math.round(60 / totalSamNum) : 0;
+  const targetPcsPerHour = computeSamHourlyPace(totalSamNum, 100) ?? 0;
 
   const saveSam = useMutation({
     mutationFn: () => apiRequest('/planning/sam', {

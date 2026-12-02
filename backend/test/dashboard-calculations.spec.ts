@@ -7,8 +7,11 @@ import {
   computeOperatorBundleStats,
   computePackingReleaseStats,
   computeSafeRate,
+  computeSamHourlyPace,
   computeStoreReadiness,
+  computeWeightedLineEfficiency,
   filterJobsForScope,
+  formatCurrencyAmount,
   getTargetDateWindow,
 } from '../../src/features/operations/dashboardCalculations';
 
@@ -369,5 +372,36 @@ describe('Dashboard chart calculation verification', () => {
       '2026-11-23',
     );
     expect(bands['4-12h']).toBe(6);
+  });
+
+  it('computes exact unrounded-intermediate SAM hourly pace, operator-weighted efficiency, and currency formatting', () => {
+    expect(computeSamHourlyPace(0, 100)).toBeNull();
+    expect(computeSamHourlyPace(-5, 85)).toBeNull();
+    expect(computeSamHourlyPace(NaN, 100)).toBeNull();
+    expect(computeSamHourlyPace(150, 100)).toBe(0.4);
+    expect(computeSamHourlyPace(150, 85)).toBe(0.3);
+    expect(computeSamHourlyPace(14.5, 85)).toBe(3.5);
+
+    expect(computeWeightedLineEfficiency([])).toBeNull();
+    expect(
+      computeWeightedLineEfficiency([{ presentOperators: 0, shiftMinutes: 480, efficiencyPercent: 80 }]),
+    ).toBeNull();
+    expect(
+      computeWeightedLineEfficiency([
+        { presentOperators: 20, shiftMinutes: 480, efficiencyPercent: 90 },
+        { presentOperators: 5, shiftMinutes: 480, efficiencyPercent: 60 },
+      ]),
+    ).toBe(84);
+    expect(
+      computeWeightedLineEfficiency([
+        { presentOperators: 10, shiftMinutes: 480, efficiencyPercent: 90 },
+        { presentOperators: 10, shiftMinutes: 240, efficiencyPercent: 60 },
+      ]),
+    ).toBe(80);
+
+    expect(formatCurrencyAmount(600, 'INR')).toBe('₹600');
+    expect(formatCurrencyAmount(125.5, 'usd')).toBe('$125.5');
+    expect(formatCurrencyAmount(42, 'EUR')).toBe('€42');
+    expect(formatCurrencyAmount(100, 'JPY')).toBe('JPY 100');
   });
 });

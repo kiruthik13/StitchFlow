@@ -8,6 +8,7 @@ import { useThemeStore } from '../../../src/store/themeStore';
 import { useAuthStore } from '../../../src/store/authStore';
 import { apiRequest } from '../../../src/services/api/apiClient';
 import { AppHeader } from '../../../src/design-system/components/AppHeader';
+import { computeWeightedLineEfficiency } from '../../../src/features/operations/dashboardCalculations';
 import { AppText } from '../../../src/design-system/components/AppText';
 import { AppCard } from '../../../src/design-system/components/AppCard';
 import { AppButton } from '../../../src/design-system/components/AppButton';
@@ -84,7 +85,7 @@ export default function WorkforceScreen() {
   const totalPlanned = lines.reduce((s, l) => s + l.plannedOperators, 0);
   const totalPresent = lines.reduce((s, l) => s + l.presentOperators, 0);
   const totalAbsentees = Math.max(0, totalPlanned - totalPresent);
-  const avgEff = lines.length ? Math.round(lines.reduce((s, l) => s + l.efficiencyPercent, 0) / lines.length) : 0;
+  const avgEff = computeWeightedLineEfficiency(lines);
 
   return (
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
@@ -107,7 +108,7 @@ export default function WorkforceScreen() {
             </View>
             <View style={{ flex: 1, alignItems: 'center' }}>
               <AppText variant="caption" color="secondary">Eff.</AppText>
-              <AppText variant="h3" bold style={{ color: tokens.brand }}>{avgEff}%</AppText>
+              <AppText variant="h3" bold style={{ color: tokens.brand }}>{avgEff !== null ? `${avgEff}%` : '—'}</AppText>
             </View>
           </View>
         </AppCard>

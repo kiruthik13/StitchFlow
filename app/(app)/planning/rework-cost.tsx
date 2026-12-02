@@ -12,6 +12,7 @@ import { AppCard } from '../../../src/design-system/components/AppCard';
 import { AppText } from '../../../src/design-system/components/AppText';
 import { StatusBadge } from '../../../src/design-system/components/StatusBadge';
 import { EmptyState } from '../../../src/design-system/components/EmptyState';
+import { formatCurrencyAmount } from '../../../src/features/operations/dashboardCalculations';
 import { spacing } from '../../../src/design-system/tokens/spacing';
 
 interface ReworkCostItem {
@@ -21,6 +22,7 @@ interface ReworkCostItem {
   reworkPieces: number;
   labourHours: number | null;
   totalCost: number | null;
+  currency?: string | null;
   dataQuality: string;
 }
 
@@ -52,7 +54,7 @@ export default function ReworkCostScreen() {
               <StatusBadge label={item.dataQuality.toUpperCase()} variant="warning" size="sm" />
             </View>
             <AppText variant="bodySmall" color="secondary">
-              {`${item.reworkPieces} pcs · ${item.totalCost !== null ? `₹${item.totalCost}` : 'Rate unavailable'}`}
+              {`${item.reworkPieces} pcs · ${item.totalCost !== null ? formatCurrencyAmount(item.totalCost, item.currency) : 'Rate unavailable'}`}
             </AppText>
           </AppCard>
         )}

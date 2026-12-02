@@ -130,8 +130,10 @@ export default function InspectionDetailScreen() {
   }
   if (!bundle) return <EmptyState title={t('errors:bundleNotFound')} />;
 
+  const alreadyInspected = isDemoMode ? 0 : (qualityStatus?.inspected ?? 0);
+  const remainingToInspect = bundle ? Math.max(0, bundle.quantity - alreadyInspected) : 0;
   const totalInspected = passedQty + reworkQty + rejectedQty;
-  const isValid = totalInspected <= bundle.quantity && totalInspected > 0;
+  const isValid = remainingToInspect > 0 && totalInspected <= remainingToInspect && totalInspected > 0;
 
   const addDefect = (d: typeof DEFECT_CODES[0]) => {
     const existing = defects.find((x) => x.code === d.code);
@@ -215,8 +217,8 @@ export default function InspectionDetailScreen() {
               title="🔍 Start Inspection"
               size="lg"
               fullWidth
-              disabled={routeNotReady}
-              onPress={() => { setPassedQty(bundle.quantity); setPhase('inspecting'); }}
+              disabled={routeNotReady || remainingToInspect <= 0}
+              onPress={() => { setPassedQty(remainingToInspect); setReworkQty(0); setRejectedQty(0); setPhase('inspecting'); }}
               style={{ marginBottom: spacing[3] }}
             />
           )
@@ -228,21 +230,21 @@ export default function InspectionDetailScreen() {
             <SectionLabel label="Inspection Results" />
             <AppCard padding={spacing[4]} style={{ marginBottom: spacing[3] }}>
               <AppText variant="label" bold style={{ marginBottom: spacing[3] }}>
-                Total bundle qty: {bundle.quantity} pcs
+                Remaining to inspect: {remainingToInspect} / {bundle.quantity} pcs
               </AppText>
 
-              <RowStepper label="✓ Passed" value={passedQty} max={bundle.quantity} onChange={setPassedQty} color={tokens.success} />
-              <RowStepper label="⟳ Rework" value={reworkQty} max={bundle.quantity} onChange={setReworkQty} color={tokens.warning} />
-              <RowStepper label="✗ Rejected" value={rejectedQty} max={bundle.quantity} onChange={setRejectedQty} color={tokens.danger} />
+              <RowStepper label="✓ Passed" value={passedQty} max={remainingToInspect} onChange={setPassedQty} color={tokens.success} />
+              <RowStepper label="⟳ Rework" value={reworkQty} max={remainingToInspect} onChange={setReworkQty} color={tokens.warning} />
+              <RowStepper label="✗ Rejected" value={rejectedQty} max={remainingToInspect} onChange={setRejectedQty} color={tokens.danger} />
 
-              {totalInspected > bundle.quantity && (
+              {totalInspected > remainingToInspect && (
                 <AppText variant="caption" color="danger" style={{ marginTop: spacing[2] }}>
-                  ⚠ Total ({totalInspected}) exceeds bundle qty ({bundle.quantity})
+                  ⚠ Total ({totalInspected}) exceeds remaining qty ({remainingToInspect})
                 </AppText>
               )}
               <View style={[styles.totalRow, { backgroundColor: tokens.surfaceSecondary }]}>
                 <AppText variant="label">Total inspected:</AppText>
-                <AppText variant="label" mono bold style={{ color: isValid ? tokens.success : tokens.danger }}>{totalInspected} / {bundle.quantity}</AppText>
+                <AppText variant="label" mono bold style={{ color: isValid ? tokens.success : tokens.danger }}>{totalInspected} / {remainingToInspect}</AppText>
               </View>
             </AppCard>
 
