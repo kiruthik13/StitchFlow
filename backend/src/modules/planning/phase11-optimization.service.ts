@@ -34,7 +34,7 @@ import {
 import { randomUUID } from 'crypto';
 import { CurrentUser, RequirePermissions } from '../../common/decorators/auth.decorators';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
-import { convertToBaseUnit } from '../../common/utilities/production-math';
+import { convertToBaseUnit, toMicroBaseUnits } from '../../common/utilities/production-math';
 import { DatabaseService } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { factoryScope, jobScopeParams } from '../jobs/jobs.service';
@@ -1244,7 +1244,9 @@ export class Phase11OptimizationService {
       }
 
       let convertedBaseQty: number;
+      let newMicroBase: bigint;
       try {
+        newMicroBase = toMicroBaseUnits(input.allocatedQuantity, input.measurementUnit, mov.baseUnit);
         convertedBaseQty = convertToBaseUnit(input.allocatedQuantity, input.measurementUnit, mov.baseUnit);
       } catch (err) {
         throw new BadRequestException(err instanceof Error ? err.message : 'Incompatible measurement unit');
@@ -1266,11 +1268,12 @@ export class Phase11OptimizationService {
          WHERE bfl.material_movement_id = $1 AND b.status = 'active'`,
         [input.materialMovementId],
       );
-      const alreadyAllocatedBase = existingAllocs.reduce(
-        (sum, a) => sum + convertToBaseUnit(Number(a.allocatedQuantity), a.measurementUnit, mov.baseUnit),
-        0,
+      const alreadyAllocatedMicro = existingAllocs.reduce(
+        (sum, a) => sum + toMicroBaseUnits(Number(a.allocatedQuantity), a.measurementUnit, mov.baseUnit),
+        0n,
       );
-      if (alreadyAllocatedBase + convertedBaseQty > Number(mov.quantity) + 1e-6) {
+      const issuedMicro = toMicroBaseUnits(Number(mov.quantity), mov.baseUnit, mov.baseUnit);
+      if (alreadyAllocatedMicro + newMicroBase > issuedMicro) {
         throw new ConflictException('Fabric lot allocation exceeds available issued material balance');
       }
 

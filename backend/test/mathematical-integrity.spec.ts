@@ -5,6 +5,8 @@ import {
   computeWeightedEfficiency,
   convertToBaseUnit,
   roundDecimal,
+  sumCurrencyAmounts,
+  toMicroBaseUnits,
 } from '../src/common/utilities/production-math';
 import { buildExcelXml, buildPdfBuffer } from '../src/common/utilities/document-export';
 import { buildZip, parseXlsxBuffer } from '../src/common/utilities/xlsx-builder';
@@ -19,10 +21,16 @@ import { InlineQcService } from '../src/modules/workflow/inline-qc';
 import { WorkflowService } from '../src/modules/workflow/workflow.service';
 import { AuditService } from '../src/modules/audit/audit.service';
 import { DatabaseService } from '../src/database/database.service';
-import { calculateDHU, calculateEfficiency, validateQCReconciliation } from '../../src/utils/qcCalculations';
+import {
+  calculateDHU,
+  calculateEfficiency,
+  validateQCReconciliation,
+  validateReinspectionBalance,
+} from '../../src/utils/qcCalculations';
 import { formatDateOnly } from '../../src/utils/formatters';
 import {
   computeOperatorBundleStats,
+  computeSafeRate,
   computeWeightedLineEfficiency,
   formatCurrencyAmount,
 } from '../../src/features/operations/dashboardCalculations';
@@ -86,17 +94,75 @@ describe('StitchFlow Mathematical Integrity & Business Logic Audit', () => {
     expect(computeSamTargetPcsPerHour(0)).toBeNull();
     expect(computeSafePercent(1, 0)).toBeNull();
     expect(roundDecimal(10.005, 2)).toBe(10.01);
+    expect(sumCurrencyAmounts([0.1, 0.2, 19.99], 2)).toBe(20.29);
+    expect(toMicroBaseUnits(10, 'yard', 'millimeter')).toBe(9144000000n);
+
+    // Invalid / negative / non-finite values must never silently coerce to zero
+    expect(() => roundDecimal(Number.NaN, 2)).toThrow(RangeError);
+    expect(() => roundDecimal(Number.POSITIVE_INFINITY, 2)).toThrow(RangeError);
+    expect(() => computeSafePercent(-1, 100)).toThrow(RangeError);
+    expect(() => computeSamTargetPcsPerHour(-5, 100)).toThrow(RangeError);
+    expect(() => computeWeightedEfficiency([{ presentOperators: -1, shiftMinutes: 480, efficiencyPercent: 80 }])).toThrow(RangeError);
+    expect(() => sumCurrencyAmounts([10, -0.01])).toThrow(RangeError);
+    expect(computeSafeRate(Number.NaN, 100)).toEqual({ pct: null, barPct: 0, display: '—' });
+    expect(computeSafeRate(-5, 100)).toEqual({ pct: null, barPct: 0, display: '—' });
   });
 
-  it('enforces integer non-negative QC conservation, uncapped efficiency, and currency formatting rules', () => {
+  it('enforces integer non-negative QC conservation, reinspection hold/cycle balances, uncapped efficiency, and currency formatting', () => {
     expect(validateQCReconciliation(100, 110, -10, 0).isValid).toBe(false);
     expect(validateQCReconciliation(100, 80.5, 19.5, 0).isValid).toBe(false);
     expect(validateQCReconciliation(100, 80, 10, 5, 5, 85).isValid).toBe(false);
     expect(validateQCReconciliation(100, 80, 10, 5, 5, 80).isValid).toBe(true);
 
+    // Reinspection cycles: partial rework + hold -> passed, further rework, held, rejected + controlled release
+    expect(
+      validateReinspectionBalance({
+        fromRework: 6,
+        fromHold: 4,
+        passed: 5,
+        rejected: 1,
+        rework: 3,
+        held: 1,
+        readyRework: 10,
+        readyHold: 5,
+        previouslyPassed: 80,
+        alreadyReleased: 75,
+        releaseQty: 10, // (80-75) + 5 = 10 max allowed
+      }).isValid,
+    ).toBe(true);
+    expect(
+      validateReinspectionBalance({
+        fromRework: 6,
+        fromHold: 4,
+        passed: 5,
+        rejected: 1,
+        rework: 3,
+        held: 1,
+        readyRework: 10,
+        readyHold: 5,
+        previouslyPassed: 80,
+        alreadyReleased: 75,
+        releaseQty: 11, // exceeds 10
+      }).isValid,
+    ).toBe(false);
+    expect(
+      validateReinspectionBalance({
+        fromRework: 6,
+        fromHold: 0,
+        passed: 4,
+        rejected: 1,
+        rework: 0,
+        held: 0, // sum 5 != 6
+        readyRework: 10,
+        readyHold: 5,
+      }).isValid,
+    ).toBe(false);
+
     expect(calculateEfficiency(120, 100)).toBe(120);
-    expect(calculateEfficiency(-5, 100)).toBe(0);
-    expect(calculateDHU(Number.NaN, 100)).toBe(0);
+    expect(calculateEfficiency(10, 0)).toBeNull();
+    expect(() => calculateEfficiency(-5, 100)).toThrow(RangeError);
+    expect(() => calculateDHU(Number.NaN, 100)).toThrow(RangeError);
+    expect(calculateDHU(25, 0)).toBeNull();
     expect(calculateDHU(25, 100)).toBe(25);
 
     // Must not fabricate INR symbol when currency is null/unknown

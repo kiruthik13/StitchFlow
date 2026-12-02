@@ -10,78 +10,161 @@ const UNIT_DIMENSION: Record<MeasurementUnit, BaseMeasurementUnit> = {
   kilogram: 'gram',
 };
 
-const UNIT_TO_BASE_FACTOR: Record<MeasurementUnit, number> = {
-  piece: 1,
-  millimeter: 1,
-  meter: 1000,
-  yard: 914.4,
-  gram: 1,
-  kilogram: 1000,
+// Exact rational factor to base unit (numerator / denominator) to prevent binary float drift
+const UNIT_TO_BASE_RATIONAL: Record<MeasurementUnit, { num: bigint; den: bigint }> = {
+  piece: { num: 1n, den: 1n },
+  millimeter: { num: 1n, den: 1n },
+  meter: { num: 1000n, den: 1n },
+  yard: { num: 9144n, den: 10n },
+  gram: { num: 1n, den: 1n },
+  kilogram: { num: 1000n, den: 1n },
 };
 
-/**
- * Rounds a finite numeric value deterministically to the given number of decimals.
- */
-export function roundDecimal(value: number, decimals = 2): number {
-  if (!Number.isFinite(value)) return 0;
-  const factor = Math.pow(10, decimals);
-  return Math.round((value + Number.EPSILON) * factor) / factor;
+function parseDecimalToScaledInt(value: number, scaleDecimals: number): bigint {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new RangeError(`Numeric value must be finite (received ${String(value)})`);
+  }
+  const fixed = value.toFixed(scaleDecimals);
+  const negative = fixed.startsWith('-');
+  const clean = negative ? fixed.slice(1) : fixed;
+  const [intPart, fracPart = ''] = clean.split('.');
+  const digits = `${intPart}${fracPart.padEnd(scaleDecimals, '0')}`;
+  const big = BigInt(digits);
+  return negative ? -big : big;
 }
 
 /**
- * Converts a non-negative quantity between compatible garment inventory units.
- * Throws when units belong to incompatible physical dimensions (e.g. length vs mass vs pieces).
+ * Decimal-safe half-away-from-zero rounding without silently zeroing invalid values.
  */
-export function convertToBaseUnit(
+export function roundDecimal(value: number, decimals = 2): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new RangeError(`Cannot round non-finite value: ${String(value)}`);
+  }
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 10) {
+    throw new RangeError(`Decimals must be an integer between 0 and 10 (received ${decimals})`);
+  }
+  if (Object.is(value, -0)) return 0;
+  const sign = value < 0 ? -1 : 1;
+  const abs = Math.abs(value);
+  const shifted = Number(`${abs}e${decimals}`);
+  if (Number.isFinite(shifted)) {
+    return (sign * Math.round(shifted)) / Math.pow(10, decimals);
+  }
+  const factor = Math.pow(10, decimals);
+  return (sign * Math.round(abs * factor)) / factor;
+}
+
+/**
+ * Decimal-safe currency addition preserving exact 2-decimal (or configurable) scaled integers.
+ */
+export function sumCurrencyAmounts(amounts: ReadonlyArray<number>, decimals = 2): number {
+  let scaledTotal = 0n;
+  for (const amt of amounts) {
+    if (typeof amt !== 'number' || !Number.isFinite(amt) || amt < 0) {
+      throw new RangeError(`Invalid monetary amount: ${String(amt)}`);
+    }
+    scaledTotal += parseDecimalToScaledInt(amt, decimals);
+  }
+  return Number(scaledTotal) / Math.pow(10, decimals);
+}
+
+/**
+ * Converts a quantity into exact integer micro-base units (1 base unit = 1,000,000 micro units)
+ * for overflow-free inventory comparisons without floating-point slack.
+ */
+export function toMicroBaseUnits(
   quantity: number,
   fromUnit: string,
   targetBaseUnit: string,
-): number {
-  if (!Number.isFinite(quantity) || quantity < 0) {
-    throw new Error(`Invalid measurement quantity: ${quantity}`);
+): bigint {
+  if (typeof quantity !== 'number' || !Number.isFinite(quantity) || quantity < 0) {
+    throw new RangeError(`Invalid measurement quantity: ${String(quantity)}`);
   }
   const fromKey = fromUnit.trim().toLowerCase() as MeasurementUnit;
   const targetKey = targetBaseUnit.trim().toLowerCase() as BaseMeasurementUnit;
   const fromDim = UNIT_DIMENSION[fromKey];
   const targetDim = UNIT_DIMENSION[targetKey as MeasurementUnit];
   if (!fromDim || !targetDim || targetDim !== targetKey) {
-    throw new Error(`Unsupported measurement unit (${fromUnit} -> ${targetBaseUnit})`);
+    throw new RangeError(`Unsupported measurement unit (${fromUnit} -> ${targetBaseUnit})`);
   }
   if (fromDim !== targetDim) {
-    throw new Error(`Incompatible measurement units: cannot convert ${fromUnit} (${fromDim}) to ${targetBaseUnit}`);
+    throw new RangeError(`Incompatible measurement units: cannot convert ${fromUnit} (${fromDim}) to ${targetBaseUnit}`);
   }
-  return roundDecimal(quantity * UNIT_TO_BASE_FACTOR[fromKey], 3);
+  // Input supports up to 3 decimal places; multiply by 1,000,000 / 1,000 after exact integer scaling
+  const qtyMilli = parseDecimalToScaledInt(quantity, 3); // quantity * 10^3
+  const { num, den } = UNIT_TO_BASE_RATIONAL[fromKey];
+  // microUnits = quantity * (num / den) * 10^6 = (qtyMilli * num * 1000n) / den
+  return (qtyMilli * num * 1000n) / den;
 }
 
 /**
- * Computes percentage safely, returning null when the denominator is zero or non-finite.
+ * Converts a non-negative quantity between compatible garment inventory units to 3 decimal places.
+ */
+export function convertToBaseUnit(
+  quantity: number,
+  fromUnit: string,
+  targetBaseUnit: string,
+): number {
+  const micro = toMicroBaseUnits(quantity, fromUnit, targetBaseUnit);
+  // 1 base unit = 1,000,000 micro units; round half-up to 3 decimals (1,000 micro units)
+  const milli = (micro + 500n) / 1000n;
+  return Number(milli) / 1000;
+}
+
+/**
+ * Computes percentage safely, returning null when the denominator is zero.
+ * Rejects non-finite or negative inputs instead of silently coercing to zero.
  */
 export function computeSafePercent(
   numerator: number,
   denominator: number,
   decimals = 2,
 ): number | null {
-  if (!Number.isFinite(numerator) || !Number.isFinite(denominator) || denominator <= 0) {
+  if (
+    typeof numerator !== 'number' ||
+    typeof denominator !== 'number' ||
+    !Number.isFinite(numerator) ||
+    !Number.isFinite(denominator)
+  ) {
+    throw new RangeError('Percentage inputs must be finite numbers');
+  }
+  if (numerator < 0 || denominator < 0) {
+    throw new RangeError('Percentage inputs cannot be negative');
+  }
+  if (denominator === 0) {
     return null;
   }
-  return roundDecimal((Math.max(0, numerator) / denominator) * 100, decimals);
+  return roundDecimal((numerator / denominator) * 100, decimals);
 }
 
 /**
- * Computes theoretical or efficiency-adjusted garment hourly pace (pcs/hr) from total SAM minutes.
+ * Computes garment hourly pace (pcs/hr) from positive total SAM minutes.
+ * Returns null only when totalSam === 0; throws on negative or non-finite values.
  */
 export function computeSamTargetPcsPerHour(
   totalSam: number,
   efficiencyPercent = 100,
 ): number | null {
-  if (!Number.isFinite(totalSam) || totalSam <= 0 || !Number.isFinite(efficiencyPercent)) {
+  if (
+    typeof totalSam !== 'number' ||
+    typeof efficiencyPercent !== 'number' ||
+    !Number.isFinite(totalSam) ||
+    !Number.isFinite(efficiencyPercent)
+  ) {
+    throw new RangeError('SAM and efficiency inputs must be finite numbers');
+  }
+  if (totalSam < 0 || efficiencyPercent < 0) {
+    throw new RangeError('SAM and efficiency inputs cannot be negative');
+  }
+  if (totalSam === 0) {
     return null;
   }
-  return roundDecimal((60 / totalSam) * (Math.max(0, efficiencyPercent) / 100), 1);
+  return roundDecimal((60 / totalSam) * (efficiencyPercent / 100), 1);
 }
 
 /**
  * Computes operator-hour weighted line efficiency (%) without clamping genuine >100% performance.
+ * Returns null when total available labour minutes across valid lines is zero.
  */
 export function computeWeightedEfficiency(
   entries: ReadonlyArray<{
@@ -94,16 +177,22 @@ export function computeWeightedEfficiency(
   let weightedSum = 0;
   let totalMinutes = 0;
   for (const entry of entries) {
-    const ops = Number(entry.presentOperators);
-    const mins = Number(entry.shiftMinutes);
-    const eff = Number(entry.efficiencyPercent);
-    if (!Number.isFinite(ops) || !Number.isFinite(mins) || !Number.isFinite(eff) || ops <= 0 || mins <= 0) {
+    const ops = entry.presentOperators;
+    const mins = entry.shiftMinutes;
+    const eff = entry.efficiencyPercent;
+    if (!Number.isFinite(ops) || !Number.isFinite(mins) || !Number.isFinite(eff)) {
+      throw new RangeError('Workforce efficiency inputs must be finite numbers');
+    }
+    if (ops < 0 || mins < 0 || eff < 0) {
+      throw new RangeError('Workforce operators, shift minutes, and efficiency cannot be negative');
+    }
+    if (ops === 0 || mins === 0) {
       continue;
     }
     const weight = ops * mins;
-    weightedSum += weight * Math.max(0, eff);
+    weightedSum += weight * eff;
     totalMinutes += weight;
   }
-  if (totalMinutes <= 0) return null;
+  if (totalMinutes === 0) return null;
   return roundDecimal(weightedSum / totalMinutes, decimals);
 }

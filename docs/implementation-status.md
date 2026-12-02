@@ -57,7 +57,8 @@
 
 ## 4. Remaining Blockers
 
-1. **Physical Android Device & Hardware Testing**: Camera/torch scan, USB/Bluetooth HID scanner, ZPL/TSPL thermal printer, and offline airplane-mode replay have not been verified on physical hardware.
+- **Mathematical Audit & Registry**: See [MATHEMATICAL_INTEGRITY_AUDIT.md](file:///c:/Users/Kathik/Downloads/StitchFlow-main/docs/MATHEMATICAL_INTEGRITY_AUDIT.md) and proposed migration [202612020025_MIGRATION_PROPOSAL.md](file:///c:/Users/Kathik/Downloads/StitchFlow-main/docs/migrations/202612020025_MIGRATION_PROPOSAL.md).
+- **Physical Android Device & Hardware Testing**: Camera/torch scan, USB/Bluetooth HID scanner, ZPL/TSPL thermal printer, and offline airplane-mode replay have not been verified on physical hardware.
 2. **Expo SQLite Offline Queue**: `expo-sqlite` is not installed; `AsyncStorage` is the active fallback.
 3. **ESLint Tooling**: Root `npm run lint` has no ESLint config file; backend has no lint script.
 4. **Minor Functional Gaps**: Storage location deactivation toggle, post-save job route editing, partial transfer loss recovery, and automated cleanup of orphaned QC photos on SQL rollback. See [pending-implementation.md](file:///c:/Users/Kathik/Downloads/StitchFlow-main/docs/pending-implementation.md).

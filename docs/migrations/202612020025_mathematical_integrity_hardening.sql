@@ -1,0 +1,314 @@
+-- StitchFlow Forward-Only Migration Proposal: 202612020025_mathematical_integrity_hardening.sql
+-- STATUS: PROPOSED FOR PRODUCTION APPROVAL (DO NOT MOVE TO supabase/migrations WITHOUT EXPLICIT APPROVAL)
+-- Covers:
+--   1. Unit-safe fabric lot allocation & FOR UPDATE locking in guard_fabric_lot_allocation()
+--   2. Advisory-locked non-overlapping factory cost rates
+--   3. Raw transfer discrepancy conservation (recovered + loss = sent, loss_reason required) & cut-stock rejection cap
+--   4. Finalized inventory transaction immutability (raw_material_transfers, raw_stock_counts, raw_transfer_discrepancies, cut_stock_discrepancy_returns)
+--   5. Finalized carton_dispatch & shipment_manifests immutability
+--   6. Inline QC request_id & idempotency unique index (+ optional multi-defect occurrences column)
+
+BEGIN;
+
+-- 1. Unit-safe conversion & row-locked fabric lot allocation guard
+CREATE OR REPLACE FUNCTION stitchflow_internal.convert_to_base_unit_qty(
+  p_qty numeric,
+  p_from_unit text,
+  p_target_base_unit text
+)
+RETURNS numeric(18,3)
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path = ''
+AS $$
+DECLARE
+  v_from text := lower(btrim(COALESCE(p_from_unit, '')));
+  v_target text := lower(btrim(COALESCE(p_target_base_unit, '')));
+  v_from_dim text;
+  v_target_dim text;
+  v_factor numeric(18,4);
+BEGIN
+  IF p_qty IS NULL OR p_qty < 0 THEN
+    RAISE EXCEPTION 'Measurement quantity (%) cannot be null or negative', p_qty;
+  END IF;
+
+  v_from_dim := CASE v_from
+    WHEN 'piece' THEN 'piece'
+    WHEN 'millimeter' THEN 'millimeter'
+    WHEN 'meter' THEN 'millimeter'
+    WHEN 'yard' THEN 'millimeter'
+    WHEN 'gram' THEN 'gram'
+    WHEN 'kilogram' THEN 'gram'
+    ELSE NULL
+  END;
+
+  v_target_dim := CASE v_target
+    WHEN 'piece' THEN 'piece'
+    WHEN 'millimeter' THEN 'millimeter'
+    WHEN 'gram' THEN 'gram'
+    ELSE NULL
+  END;
+
+  IF v_from_dim IS NULL OR v_target_dim IS NULL OR v_from_dim <> v_target_dim THEN
+    RAISE EXCEPTION 'Incompatible measurement units: cannot convert % to %', p_from_unit, p_target_base_unit;
+  END IF;
+
+  v_factor := CASE v_from
+    WHEN 'piece' THEN 1
+    WHEN 'millimeter' THEN 1
+    WHEN 'meter' THEN 1000
+    WHEN 'yard' THEN 914.4
+    WHEN 'gram' THEN 1
+    WHEN 'kilogram' THEN 1000
+  END;
+
+  RETURN round((p_qty * v_factor), 3)::numeric(18,3);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION stitchflow_internal.guard_fabric_lot_allocation()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+DECLARE
+  v_movement_qty numeric(18,3);
+  v_movement_type text;
+  v_movement_org uuid;
+  v_base_unit text;
+  v_bundle_factory uuid;
+  v_bundle_status text;
+  v_factory_org uuid;
+  v_new_base numeric(18,3);
+  v_already_allocated numeric(18,3);
+BEGIN
+  -- Lock the source movement row to serialize concurrent allocations
+  SELECT m.quantity::numeric(18,3), m.movement, rm.organization_id, rm.base_unit
+  INTO v_movement_qty, v_movement_type, v_movement_org, v_base_unit
+  FROM public.raw_material_movements m
+  JOIN public.raw_materials rm ON rm.id = m.material_id
+  WHERE m.id = NEW.material_movement_id
+  FOR UPDATE OF m;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Referenced raw material movement does not exist';
+  END IF;
+
+  IF v_movement_type <> 'issue' THEN
+    RAISE EXCEPTION 'Fabric lot traceability must reference an issue movement (got %)', v_movement_type;
+  END IF;
+
+  SELECT j.factory_id, f.organization_id, COALESCE(b.status, 'active')
+  INTO v_bundle_factory, v_factory_org, v_bundle_status
+  FROM public.bundles b
+  JOIN public.jobs j ON j.id = b.job_id
+  JOIN public.factories f ON f.id = j.factory_id
+  WHERE b.id = NEW.bundle_id
+  FOR UPDATE OF b;
+
+  IF NOT FOUND OR v_bundle_factory <> NEW.factory_id OR v_factory_org <> v_movement_org THEN
+    RAISE EXCEPTION 'Bundle, factory, and material movement organization scope mismatch';
+  END IF;
+
+  IF v_bundle_status <> 'active' THEN
+    RAISE EXCEPTION 'Cannot allocate fabric lot to inactive bundle (status %)', v_bundle_status;
+  END IF;
+
+  v_new_base := stitchflow_internal.convert_to_base_unit_qty(
+    NEW.allocated_quantity,
+    NEW.measurement_unit,
+    v_base_unit
+  );
+
+  SELECT COALESCE(SUM(
+    stitchflow_internal.convert_to_base_unit_qty(bfl.allocated_quantity, bfl.measurement_unit, v_base_unit)
+  ), 0)::numeric(18,3)
+  INTO v_already_allocated
+  FROM public.bundle_fabric_lots bfl
+  JOIN public.bundles b ON b.id = bfl.bundle_id
+  WHERE bfl.material_movement_id = NEW.material_movement_id
+    AND COALESCE(b.status, 'active') = 'active';
+
+  IF v_already_allocated + v_new_base > v_movement_qty THEN
+    RAISE EXCEPTION 'Fabric allocation (% + % %) exceeds issued material quantity (% %)',
+      v_already_allocated, v_new_base, v_base_unit, v_movement_qty, v_base_unit;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+-- 2. Advisory-locked non-overlapping factory cost rates guard (works without superuser extension grants)
+CREATE OR REPLACE FUNCTION stitchflow_internal.guard_factory_cost_rate_overlap()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+DECLARE
+  v_conflict boolean;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext('factory_cost_rates:' || NEW.factory_id::text));
+
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.factory_cost_rates r
+    WHERE r.factory_id = NEW.factory_id
+      AND r.id <> NEW.id
+      AND daterange(r.effective_from, COALESCE(r.effective_to, '9999-12-31'::date), '[]')
+       && daterange(NEW.effective_from, COALESCE(NEW.effective_to, '9999-12-31'::date), '[]')
+  ) INTO v_conflict;
+
+  IF v_conflict THEN
+    RAISE EXCEPTION 'Overlapping effective cost rate period for factory %', NEW.factory_id;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+-- 3. Transfer discrepancy quantity conservation & cut-stock rejection cap
+ALTER TABLE public.raw_transfer_discrepancies
+  DROP CONSTRAINT IF EXISTS raw_transfer_discrepancies_return_complete_chk;
+ALTER TABLE public.raw_transfer_discrepancies
+  ADD CONSTRAINT raw_transfer_discrepancies_return_complete_chk
+  CHECK (
+    returned_at IS NULL
+    OR (
+      recovered_quantity IS NOT NULL
+      AND loss_quantity IS NOT NULL
+      AND (loss_quantity = 0 OR (loss_reason IS NOT NULL AND length(btrim(loss_reason)) > 0))
+    )
+  );
+
+ALTER TABLE public.cut_stock_handovers
+  DROP CONSTRAINT IF EXISTS cut_stock_handovers_rejected_qty_chk;
+ALTER TABLE public.cut_stock_handovers
+  ADD CONSTRAINT cut_stock_handovers_rejected_qty_chk
+  CHECK (status <> 'rejected' OR received_quantity <= quantity);
+
+CREATE OR REPLACE FUNCTION stitchflow_internal.guard_raw_transfer_discrepancy()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+DECLARE
+  v_sent bigint;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'Transfer discrepancy records cannot be deleted';
+  END IF;
+  IF TG_OP = 'UPDATE' AND OLD.returned_at IS NOT NULL THEN
+    RAISE EXCEPTION 'Finalized transfer discrepancy return cannot be modified';
+  END IF;
+
+  IF NEW.returned_at IS NOT NULL THEN
+    SELECT t.quantity INTO v_sent
+    FROM public.raw_material_transfers t
+    WHERE t.id = NEW.transfer_id;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Referenced raw material transfer does not exist';
+    END IF;
+    IF NEW.recovered_quantity IS NULL OR NEW.loss_quantity IS NULL
+      OR NEW.recovered_quantity + NEW.loss_quantity <> v_sent THEN
+      RAISE EXCEPTION 'Recovered (%) + loss (%) must equal sent transfer quantity (%)',
+        NEW.recovered_quantity, NEW.loss_quantity, v_sent;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS raw_transfer_discrepancy_guard ON public.raw_transfer_discrepancies;
+CREATE TRIGGER raw_transfer_discrepancy_guard
+  BEFORE INSERT OR UPDATE OR DELETE ON public.raw_transfer_discrepancies
+  FOR EACH ROW EXECUTE FUNCTION stitchflow_internal.guard_raw_transfer_discrepancy();
+
+-- 4. Finalized inventory transaction immutability triggers
+CREATE OR REPLACE FUNCTION stitchflow_internal.guard_finalized_inventory_state()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'Inventory record in % cannot be deleted', TG_TABLE_NAME;
+  END IF;
+
+  IF TG_TABLE_NAME = 'raw_material_transfers' AND OLD.received_at IS NOT NULL THEN
+    RAISE EXCEPTION 'Received raw material transfer cannot be modified';
+  ELSIF TG_TABLE_NAME = 'raw_stock_counts' AND OLD.approved_at IS NOT NULL THEN
+    RAISE EXCEPTION 'Approved raw stock count cannot be modified';
+  ELSIF TG_TABLE_NAME = 'cut_stock_discrepancy_returns' AND OLD.approved_at IS NOT NULL THEN
+    RAISE EXCEPTION 'Approved cut-stock discrepancy return cannot be modified';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS raw_material_transfers_immutable ON public.raw_material_transfers;
+CREATE TRIGGER raw_material_transfers_immutable
+  BEFORE UPDATE OR DELETE ON public.raw_material_transfers
+  FOR EACH ROW EXECUTE FUNCTION stitchflow_internal.guard_finalized_inventory_state();
+
+DROP TRIGGER IF EXISTS raw_stock_counts_immutable ON public.raw_stock_counts;
+CREATE TRIGGER raw_stock_counts_immutable
+  BEFORE UPDATE OR DELETE ON public.raw_stock_counts
+  FOR EACH ROW EXECUTE FUNCTION stitchflow_internal.guard_finalized_inventory_state();
+
+DROP TRIGGER IF EXISTS cut_stock_discrepancy_returns_immutable ON public.cut_stock_discrepancy_returns;
+CREATE TRIGGER cut_stock_discrepancy_returns_immutable
+  BEFORE UPDATE OR DELETE ON public.cut_stock_discrepancy_returns
+  FOR EACH ROW EXECUTE FUNCTION stitchflow_internal.guard_finalized_inventory_state();
+
+-- 5. Finalized carton dispatch & shipment manifest immutability triggers
+CREATE OR REPLACE FUNCTION stitchflow_internal.guard_finalized_dispatch_state()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'Dispatch record in % cannot be deleted', TG_TABLE_NAME;
+  END IF;
+
+  IF OLD.dispatched_at IS NOT NULL THEN
+    RAISE EXCEPTION 'Dispatched record in % is immutable', TG_TABLE_NAME;
+  END IF;
+
+  IF TG_TABLE_NAME = 'shipment_manifests' AND OLD.approved_at IS NOT NULL THEN
+    IF NEW.approved_at IS DISTINCT FROM OLD.approved_at OR NEW.approved_by IS DISTINCT FROM OLD.approved_by THEN
+      RAISE EXCEPTION 'Shipment approval fields cannot be altered after approval';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS carton_dispatch_immutable ON public.carton_dispatch;
+CREATE TRIGGER carton_dispatch_immutable
+  BEFORE UPDATE OR DELETE ON public.carton_dispatch
+  FOR EACH ROW EXECUTE FUNCTION stitchflow_internal.guard_finalized_dispatch_state();
+
+DROP TRIGGER IF EXISTS shipment_manifests_immutable ON public.shipment_manifests;
+CREATE TRIGGER shipment_manifests_immutable
+  BEFORE UPDATE OR DELETE ON public.shipment_manifests
+  FOR EACH ROW EXECUTE FUNCTION stitchflow_internal.guard_finalized_dispatch_state();
+
+-- 6. Inline QC request_id, idempotency unique index, and optional defect occurrences count
+ALTER TABLE public.inline_qc_audits
+  ADD COLUMN IF NOT EXISTS request_id uuid,
+  ADD COLUMN IF NOT EXISTS defect_occurrences integer;
+
+ALTER TABLE public.inline_qc_audits
+  DROP CONSTRAINT IF EXISTS inline_qc_audits_defect_occurrences_chk;
+ALTER TABLE public.inline_qc_audits
+  ADD CONSTRAINT inline_qc_audits_defect_occurrences_chk
+  CHECK (defect_occurrences IS NULL OR defect_occurrences >= defect_qty);
+
+CREATE UNIQUE INDEX IF NOT EXISTS inline_qc_audits_actor_request_uidx
+  ON public.inline_qc_audits (inspector_id, request_id)
+  WHERE request_id IS NOT NULL;
+
+COMMIT;

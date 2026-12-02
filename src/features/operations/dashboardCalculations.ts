@@ -10,12 +10,17 @@ export interface SafeRate {
 }
 
 export function computeSafeRate(numerator: number, denominator: number): SafeRate {
-  const num = Number.isFinite(numerator) ? Math.max(0, numerator) : 0;
-  const den = Number.isFinite(denominator) ? denominator : 0;
-  if (den <= 0) {
+  if (
+    typeof numerator !== 'number' ||
+    typeof denominator !== 'number' ||
+    !Number.isFinite(numerator) ||
+    !Number.isFinite(denominator) ||
+    numerator < 0 ||
+    denominator <= 0
+  ) {
     return { pct: null, barPct: 0, display: '—' };
   }
-  const pct = Math.round((num / den) * 100);
+  const pct = Math.round((numerator / denominator) * 100);
   return {
     pct,
     barPct: Math.max(0, Math.min(100, pct)),
@@ -363,20 +368,25 @@ export function computeWeightedLineEfficiency(
   let weightedSum = 0;
   let totalMinutes = 0;
   for (const line of lines) {
-    const ops = Number(line.presentOperators ?? 0);
-    const mins = line.shiftMinutes === undefined ? 480 : Number(line.shiftMinutes);
-    const eff = Number(line.efficiencyPercent);
     if (
-      !Number.isFinite(ops) ||
-      !Number.isFinite(mins) ||
-      !Number.isFinite(eff) ||
-      ops <= 0 ||
-      mins <= 0
+      line.presentOperators === null ||
+      line.presentOperators === undefined ||
+      line.efficiencyPercent === null ||
+      line.efficiencyPercent === undefined
     ) {
       continue;
     }
+    const ops = Number(line.presentOperators);
+    const mins = line.shiftMinutes === undefined || line.shiftMinutes === null ? 480 : Number(line.shiftMinutes);
+    const eff = Number(line.efficiencyPercent);
+    if (!Number.isFinite(ops) || !Number.isFinite(mins) || !Number.isFinite(eff) || ops < 0 || mins < 0 || eff < 0) {
+      return null;
+    }
+    if (ops === 0 || mins === 0) {
+      continue;
+    }
     const weight = ops * mins;
-    weightedSum += weight * Math.max(0, eff);
+    weightedSum += weight * eff;
     totalMinutes += weight;
   }
   if (totalMinutes <= 0) return null;

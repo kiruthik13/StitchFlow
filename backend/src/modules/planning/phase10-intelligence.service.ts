@@ -20,6 +20,7 @@ import { Type } from 'class-transformer';
 import { IsDateString, IsIn, IsNumber, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min } from 'class-validator';
 import { CurrentUser, RequirePermissions } from '../../common/decorators/auth.decorators';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
+import { roundDecimal, sumCurrencyAmounts } from '../../common/utilities/production-math';
 import { DatabaseService } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { factoryScope, jobReadScope, jobScopeParams } from '../jobs/jobs.service';
@@ -78,7 +79,10 @@ export interface ReworkCostInput {
 }
 
 export function calculateReworkCost(input: ReworkCostInput) {
-  if (input.reworkPieces <= 0) {
+  if (!Number.isFinite(input.reworkPieces) || input.reworkPieces < 0) {
+    throw new BadRequestException('Rework pieces must be a non-negative finite number');
+  }
+  if (input.reworkPieces === 0) {
     return {
       reworkPieces: 0,
       labourHours: 0,
@@ -88,7 +92,14 @@ export function calculateReworkCost(input: ReworkCostInput) {
       labourOnly: false,
     };
   }
-  if (input.reworkMinutesPerPiece === null || input.reworkMinutesPerPiece <= 0 || input.hourlyLabourRate === null || input.hourlyLabourRate <= 0) {
+  if (
+    input.reworkMinutesPerPiece === null ||
+    !Number.isFinite(input.reworkMinutesPerPiece) ||
+    input.reworkMinutesPerPiece <= 0 ||
+    input.hourlyLabourRate === null ||
+    !Number.isFinite(input.hourlyLabourRate) ||
+    input.hourlyLabourRate <= 0
+  ) {
     return {
       reworkPieces: input.reworkPieces,
       labourHours: null,
@@ -98,16 +109,25 @@ export function calculateReworkCost(input: ReworkCostInput) {
       labourOnly: false,
     };
   }
-  const labourHours = Number(((input.reworkPieces * input.reworkMinutesPerPiece) / 60).toFixed(2));
-  const labourCost = Number(((input.reworkPieces * input.reworkMinutesPerPiece * input.hourlyLabourRate) / 60).toFixed(2));
+  const labourHours = roundDecimal((input.reworkPieces * input.reworkMinutesPerPiece) / 60, 2);
+  const labourCost = roundDecimal((input.reworkPieces * input.reworkMinutesPerPiece * input.hourlyLabourRate) / 60, 2);
   const extras = [input.materialCost, input.machineCost, input.inspectionCost, input.overheadCost];
-  const hasAnyExtra = extras.some((v) => typeof v === 'number' && v > 0);
-  const totalExtras = extras.reduce<number>((sum, v) => sum + (typeof v === 'number' && v > 0 ? v : 0), 0);
+  const validExtras: number[] = [];
+  for (const v of extras) {
+    if (v !== undefined && v !== null) {
+      if (!Number.isFinite(v) || v < 0) {
+        throw new BadRequestException('Extra rework cost components must be non-negative finite numbers');
+      }
+      if (v > 0) validExtras.push(v);
+    }
+  }
+  const hasAnyExtra = validExtras.length > 0;
+  const totalCost = sumCurrencyAmounts([labourCost, ...validExtras], 2);
   return {
     reworkPieces: input.reworkPieces,
     labourHours,
     labourCost,
-    totalCost: Number((labourCost + totalExtras).toFixed(2)),
+    totalCost,
     dataQuality: hasAnyExtra ? ('standard' as const) : ('incomplete' as const),
     labourOnly: !hasAnyExtra,
   };
