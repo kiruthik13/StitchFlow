@@ -1,4 +1,5 @@
 import type { Bundle, Job } from '../../core/types';
+import { getLocalDateIso } from '../../utils/formatters';
 
 export type DashboardDateRange = 'all' | 'today' | '7d' | '30d';
 
@@ -42,6 +43,7 @@ export interface OperatorStats {
   bundleCount: number;
   totalQty: number;
   completedQty: number;
+  personalCompletedQty: number;
   reworkQty: number;
   remainingQty: number;
   completionRate: SafeRate;
@@ -59,6 +61,7 @@ export interface OperatorStats {
 export function computeOperatorBundleStats(bundles: readonly Bundle[]): OperatorStats {
   let totalQty = 0;
   let completedQty = 0;
+  let personalCompletedQty = 0;
   let reworkQty = 0;
   let remainingQty = 0;
 
@@ -78,10 +81,15 @@ export function computeOperatorBundleStats(bundles: readonly Bundle[]): Operator
     // Rework pieces are held for rectification, so clean completed cannot overlap with pending rework.
     const completed = Math.min(rawCompleted, Math.max(0, qty - rework));
     const remaining = Math.max(0, qty - completed - rework);
+    const personal =
+      b.personalCompletedQty !== null && b.personalCompletedQty !== undefined
+        ? Math.min(qty, Math.max(0, Number(b.personalCompletedQty)))
+        : completed;
     const rate = computeSafeRate(completed, qty);
 
     totalQty += qty;
     completedQty += completed;
+    personalCompletedQty += personal;
     reworkQty += rework;
     remainingQty += remaining;
 
@@ -114,6 +122,7 @@ export function computeOperatorBundleStats(bundles: readonly Bundle[]): Operator
     bundleCount: bundles.length,
     totalQty,
     completedQty,
+    personalCompletedQty,
     reworkQty,
     remainingQty,
     completionRate: computeSafeRate(completedQty, totalQty),
@@ -169,7 +178,7 @@ export interface OrderBookCategories {
 
 export function getTargetDateWindow(
   range: DashboardDateRange,
-  referenceDate: string = new Date().toISOString().slice(0, 10),
+  referenceDate: string = getLocalDateIso(),
 ): { targetFrom?: string; targetTo?: string } {
   if (range === 'all') return {};
   const baseMs = Date.parse(`${referenceDate}T00:00:00Z`);
@@ -183,7 +192,7 @@ export function filterJobsForScope(
   jobs: readonly Job[],
   factoryId: string,
   dateRange: DashboardDateRange,
-  referenceDate: string = new Date().toISOString().slice(0, 10),
+  referenceDate: string = getLocalDateIso(),
 ): Job[] {
   const { targetFrom, targetTo } = getTargetDateWindow(dateRange, referenceDate);
   return jobs.filter((job) => {
@@ -199,7 +208,7 @@ export function computeMdOrderBookCategories(input: {
   jobs?: readonly Job[];
   referenceDate?: string;
 }): OrderBookCategories {
-  const ref = input.referenceDate ?? new Date().toISOString().slice(0, 10);
+  const ref = input.referenceDate ?? getLocalDateIso();
   if (input.jobs && input.jobs.length > 0) {
     const nonCancelled = input.jobs.filter((j) => j.status !== 'cancelled');
     let activeOnTrack = 0;
@@ -345,15 +354,29 @@ export function computeSamHourlyPace(totalSam: number, efficiencyPercent = 100):
 }
 
 export function computeWeightedLineEfficiency(
-  lines: ReadonlyArray<{ presentOperators: number; shiftMinutes?: number; efficiencyPercent: number }>,
+  lines: ReadonlyArray<{
+    presentOperators?: number | null;
+    shiftMinutes?: number | null;
+    efficiencyPercent?: number | null;
+  }>,
 ): number | null {
   let weightedSum = 0;
   let totalMinutes = 0;
   for (const line of lines) {
-    const ops = Math.max(0, Number(line.presentOperators ?? 0));
-    const mins = Math.max(1, Number(line.shiftMinutes ?? 480));
+    const ops = Number(line.presentOperators ?? 0);
+    const mins = line.shiftMinutes === undefined ? 480 : Number(line.shiftMinutes);
+    const eff = Number(line.efficiencyPercent);
+    if (
+      !Number.isFinite(ops) ||
+      !Number.isFinite(mins) ||
+      !Number.isFinite(eff) ||
+      ops <= 0 ||
+      mins <= 0
+    ) {
+      continue;
+    }
     const weight = ops * mins;
-    weightedSum += weight * Number(line.efficiencyPercent ?? 0);
+    weightedSum += weight * Math.max(0, eff);
     totalMinutes += weight;
   }
   if (totalMinutes <= 0) return null;
@@ -361,8 +384,16 @@ export function computeWeightedLineEfficiency(
 }
 
 export function formatCurrencyAmount(amount: number, currency?: string | null): string {
-  const code = (currency || 'INR').toUpperCase();
+  if (!Number.isFinite(amount)) return '—';
+  const normalizedCode = currency?.trim().toUpperCase();
+  const formattedNumber = Number(amount).toLocaleString(
+    normalizedCode === 'INR' ? 'en-IN' : undefined,
+    { maximumFractionDigits: 2 },
+  );
+  if (!normalizedCode) {
+    return formattedNumber;
+  }
   const symbols: Record<string, string> = { INR: '₹', USD: '$', EUR: '€', GBP: '£' };
-  const prefix = symbols[code] ?? `${code} `;
-  return `${prefix}${Number(amount).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+  const prefix = symbols[normalizedCode] ?? `${normalizedCode} `;
+  return `${prefix}${formattedNumber}`;
 }

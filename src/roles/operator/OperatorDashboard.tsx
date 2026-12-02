@@ -224,7 +224,14 @@ export function OperatorDashboard() {
         }
       >
         {!isDemoMode && <OfflineSyncBanner />}
-        <ShiftIndicator label={`${t('common:morning')} ${t('common:shift')}`} lineName={user?.lineName ?? 'Line 1'} />
+        <ShiftIndicator
+          label={
+            user?.shiftType
+              ? `${t(`common:${user.shiftType}`, { defaultValue: user.shiftType })} ${t('common:shift')}`
+              : t('common:shift')
+          }
+          lineName={user?.lineName ?? (isDemoMode ? 'Line 1' : t('common:line'))}
+        />
 
         {!isDemoMode && live.bundles.isLoading ? (
           <DashboardSkeleton />
@@ -259,7 +266,11 @@ export function OperatorDashboard() {
                 }
                 badgeVariant={analytics.urgentTasksCount > 0 ? 'warning' : 'success'}
                 progress={analytics.stats.completionRate.barPct}
-                subtitle={`${activeBundles.length} ${t('production:totalBundles')} · ${personalJobCount} ${t('production:activeJobs')}`}
+                subtitle={
+                  !isDemoMode && analytics.stats.personalCompletedQty !== analytics.stats.completedQty
+                    ? `${activeBundles.length} ${t('production:totalBundles')} · ${personalJobCount} ${t('production:activeJobs')} · ${t('production:myOutput', { defaultValue: 'My output' })}: ${analytics.stats.personalCompletedQty.toLocaleString()}`
+                    : `${activeBundles.length} ${t('production:totalBundles')} · ${personalJobCount} ${t('production:activeJobs')}`
+                }
                 onPress={() => router.push('/(app)/tasks/inbox')}
               />
             </View>

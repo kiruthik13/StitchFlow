@@ -1,8 +1,8 @@
 # Implementation Status
 
-**Last Verified:** 2026-11-27  
+**Last Verified:** 2026-12-02  
 **Build:** 1.0.0 (Expo SDK 58 + NestJS 10)  
-**Latest Verified Code Commit:** `7b78455` (preceded by `e583aab` dashboard/multi-factory & `a8d1991` language revert)
+**Latest Baseline Before Audit:** `2734899` (current verification covers all 27 Jest suites / 159 tests + `npm run ts-check`)
 
 ---
 
@@ -20,13 +20,13 @@
 | Area | Status | Evidence & Notes |
 |---|---|---|
 | **Frontend Mobile App** | **IMPLEMENTED AND VERIFIED** | Expo SDK 58, Expo Router v3, TypeScript (`npm run ts-check` → 0 errors). Portrait industrial UI with Light/Dark Industrial Royal Blue tokens. |
-| **Backend REST API** | **IMPLEMENTED AND VERIFIED** | NestJS 10 (`/api/v1/`), `nest build` → 0 errors, `18/18` Jest suites (`84/84` tests pass). |
+| **Backend REST API** | **IMPLEMENTED AND VERIFIED** | NestJS 10 (`/api/v1/`), `nest build` → 0 errors, `27/27` Jest suites (`159/159` tests pass). Live `/health` & read-only PostgreSQL conservation audit verified. |
 | **Notification & Push System** | **IMPLEMENTED BUT NOT VERIFIED (Device Push)** | Transactional outbox (`0023`), dynamic `RecipientResolverService`, `/notifications/*` API, Notification Center UI, Realtime inbox, and `expo-notifications` Android channels/FCM token registration. Physical Android push delivery pending EAS build + device test. |
 | **Database Migrations** | **IMPLEMENTED BUT NOT VERIFIED (Full Suite)** | 22 SQL migrations (`202611260001`–`202611260022`) exist in `supabase/migrations/`. Remote Supabase has live operational records, though physical-device E2E across all 22 migrations remains pending. |
 | **Seven Role Dashboards** | **IMPLEMENTED AND VERIFIED** | `MDDashboard`, `FMDashboard`, `SupervisorDashboard`, `OperatorDashboard`, `QCDashboard`, `StoreDashboard`, `PackingDashboard` redesigned using `src/design-system/components/dashboard/` and `useLiveDashboardData.ts`. |
 | **Multi-Factory Hierarchy** | **IMPLEMENTED AND VERIFIED** | Canonical `app/(app)/md/factory/[id].tsx` (6-tab drilldown), `app/(app)/md/line/[id].tsx`, `GET /factories`, `GET /factories/:id/hierarchy`, `GET /factories/:id/lines/:lineId`. |
 | **Security & RBAC** | **IMPLEMENTED AND VERIFIED** | `JwtAuthGuard`, `PermissionsGuard`, `FactoryScopeGuard` (blocks cross-factory FM access with HTTP 403), immutable `audit_logs`, private QC photo bucket. |
-| **Offline Queue** | **PARTIALLY IMPLEMENTED** | `AsyncStorage` queue (`offlineQueueService.ts`) + `POST /sync/production` replay are implemented. Original `expo-sqlite` queue is **NOT IMPLEMENTED / BLOCKED**. |
+| **Offline Queue** | **IMPLEMENTED AND VERIFIED (Unit/Code)** | `expo-sqlite` primary queue + `AsyncStorage` fallback + concurrent replay mutex (`offlineQueueService.ts`) + topological `POST /sync/production` replay. Physical airplane-mode device test pending manual APK build. |
 | **Hardware Integrations** | **IMPLEMENTED BUT NOT VERIFIED** | Camera (`expo-camera`), HID keyboard-wedge (`hidScannerAdapter.ts`), and ZPL/TSPL thermal print (`thermalPrinterService.ts`) code exists; **physical device testing not executed**. |
 | **Localization (i18n)** | **IMPLEMENTED AND VERIFIED** | `react-i18next` with `en.json`, `ta.json`, `hi.json`. |
 | **Deployment Config** | **IMPLEMENTED AND VERIFIED** | `eas.json` (`preview` APK, `production` AAB pointing to Railway URL with `EXPO_PUBLIC_DEMO_MODE=false`); Railway auto-deploys from `main`. |

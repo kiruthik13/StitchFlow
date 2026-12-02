@@ -58,8 +58,8 @@ export function StockMovementView({ mode }: { mode: 'input-in' | 'input-out' | '
   const [selectedItemId, setSelectedItemId] = useState<string>('');
   const [selectedLocId, setSelectedLocId] = useState<string>('');
   const [selectedLineId, setSelectedLineId] = useState<string>('');
-  const [qty, setQty] = useState(50);
-  const [referenceDoc, setReferenceDoc] = useState('DOC-2026-8812');
+  const [qty, setQty] = useState(isDemoMode ? 50 : 1);
+  const [referenceDoc, setReferenceDoc] = useState(isDemoMode ? 'DOC-2026-8812' : '');
   const [notes, setNotes] = useState('');
 
   const liveMaterials = catalogQuery.data?.materials ?? [];

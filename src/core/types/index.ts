@@ -154,6 +154,7 @@ export interface Bundle {
   operatorId?: string;
   operatorName?: string;
   completedQty: number;
+  personalCompletedQty?: number | null;
   reworkQty: number;
   rejectedQty: number;
 }

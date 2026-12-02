@@ -220,7 +220,10 @@ export function TailorMappingView() {
       {filteredMappings.length > 0 && <SectionHeader title={t('production:tailorMapping')} count={filteredMappings.length} />}
 
       {filteredMappings.map((item) => {
-        const effPct = Math.round((item.actualPace / Math.max(1, item.targetPace)) * 100);
+        const effPct =
+          Number.isFinite(item.actualPace) && Number.isFinite(item.targetPace) && item.targetPace > 0
+            ? Math.round((item.actualPace / item.targetPace) * 100)
+            : null;
         return (
           <StructuredRecordCard
             key={item.id}
@@ -242,9 +245,9 @@ export function TailorMappingView() {
               },
               {
                 label: 'Station Efficiency',
-                value: `${effPct}%`,
+                value: effPct !== null ? `${effPct}%` : '—',
                 mono: true,
-                tone: effPct >= 95 ? 'success' : effPct >= 80 ? 'warning' : 'danger',
+                tone: effPct === null ? 'default' : effPct >= 95 ? 'success' : effPct >= 80 ? 'warning' : 'danger',
               },
               { label: t('common:line'), value: item.lineName },
             ]}

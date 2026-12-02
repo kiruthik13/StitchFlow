@@ -2,9 +2,10 @@ import { Platform, Share } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { UserRole } from '../core/types';
-import { BUNDLES, CARTONS, JOBS, TODAY_SHIFT } from '../fixtures/mockData';
+import { QC_INSPECTIONS, TODAY_SHIFT } from '../fixtures/mockData';
 import { apiRequest, getApiBaseUrl, getStoredSession } from '../services/api/apiClient';
 import { useAuthStore } from '../store/authStore';
+import { useDemoStore } from '../store/demoStore';
 
 export interface RoleExportPayload {
   role: string;
@@ -57,44 +58,47 @@ function buildDemoExcelXml(
 }
 
 function buildDemoRoleExport(role: UserRole, userName: string, employeeId: string): RoleExportPayload {
+  const { bundles, cartons, jobs } = useDemoStore.getState();
   const generatedAt = new Date().toISOString();
-  let title = 'StitchFlow — Role Data Export';
+  let title = 'StitchFlow - Role Data Export';
   let sheetName = 'Role Report';
   let headers: string[] = [];
   let rows: Array<Array<string | number>> = [];
 
   if (role === 'operator') {
-    title = 'StitchFlow — Operator Production Output';
+    title = 'StitchFlow - Operator Production Output';
     sheetName = 'Operator Output';
     headers = ['Bundle Code', 'Job Code', 'Style', 'Size', 'Color', 'Completed Qty', 'Target Qty', 'Status'];
-    rows = BUNDLES.map((b) => [b.bundleCode, b.jobCode, b.styleName, b.size, b.color, b.completedQty, b.quantity, b.status]);
+    rows = bundles.map((b) => [b.bundleCode, b.jobCode, b.styleName, b.size, b.color, b.completedQty, b.quantity, b.status]);
   } else if (role === 'supervisor') {
-    title = 'StitchFlow — Supervisor Line Bundles & WIP';
+    title = 'StitchFlow - Supervisor Line Bundles & WIP';
     sheetName = 'Line Bundles WIP';
     headers = ['Bundle Code', 'Job Code', 'Line', 'Size', 'Color', 'Qty', 'Completed', 'Rework', 'Status'];
-    rows = BUNDLES.map((b) => [b.bundleCode, b.jobCode, b.lineName, b.size, b.color, b.quantity, b.completedQty, b.reworkQty, b.status]);
+    rows = bundles.map((b) => [b.bundleCode, b.jobCode, b.lineName, b.size, b.color, b.quantity, b.completedQty, b.reworkQty, b.status]);
   } else if (role === 'qc-inspector') {
-    title = 'StitchFlow — QC Inspection & Release Ledger';
+    title = 'StitchFlow - QC Inspection & Release Ledger';
     sheetName = 'QC Ledger';
-    headers = ['Bundle Code', 'Job Code', 'Qty', 'Completed', 'Rework', 'Rejected', 'Status'];
-    rows = BUNDLES.map((b) => [b.bundleCode, b.jobCode, b.quantity, b.completedQty, b.reworkQty, b.rejectedQty, b.status]);
+    headers = ['Bundle Code', 'Job Code', 'Inspected', 'Passed', 'Rework', 'Rejected', 'Released', 'Status'];
+    rows = QC_INSPECTIONS.map((q) => [
+      q.bundleCode, q.jobCode, q.inspectedQty, q.passedQty, q.reworkQty, q.rejectedQty, q.releasedQty, q.status,
+    ]);
   } else if (role === 'store-dispatch') {
-    title = 'StitchFlow — Store & Dispatch Cartons';
+    title = 'StitchFlow - Store & Dispatch Cartons';
     sheetName = 'Dispatch Cartons';
     headers = ['Carton Code', 'Job Code', 'Style', 'Size', 'Color', 'Quantity', 'Status'];
-    rows = CARTONS.map((c) => [c.cartonCode, c.jobCode, c.styleName, c.size, c.color, c.quantity, c.status]);
+    rows = cartons.map((c) => [c.cartonCode, c.jobCode, c.styleName, c.size, c.color, c.quantity, c.status]);
   } else if (role === 'packing-staff') {
-    title = 'StitchFlow — Packing Cartons & Handover';
+    title = 'StitchFlow - Packing Cartons & Handover';
     sheetName = 'Packing Cartons';
     headers = ['Carton Code', 'Job Code', 'Style', 'Size', 'Color', 'Quantity', 'Packed By', 'Status'];
-    rows = CARTONS.map((c) => [c.cartonCode, c.jobCode, c.styleName, c.size, c.color, c.quantity, c.packedBy, c.status]);
+    rows = cartons.map((c) => [c.cartonCode, c.jobCode, c.styleName, c.size, c.color, c.quantity, c.packedBy, c.status]);
   } else {
     title = role === 'md'
-      ? 'StitchFlow — Managing Director Executive Report'
-      : 'StitchFlow — Factory Manager Operations Report';
+      ? 'StitchFlow - Managing Director Executive Report'
+      : 'StitchFlow - Factory Manager Operations Report';
     sheetName = role === 'md' ? 'MD Executive' : 'Factory Jobs';
     headers = ['Job Code', 'Style', 'Buyer', 'Order Qty', 'Cut', 'Stitched', 'Packed', 'Rework', 'Rejected', 'Status'];
-    rows = JOBS.map((j) => [
+    rows = jobs.map((j) => [
       j.jobCode, j.styleName, j.buyerName, j.orderQuantity, j.cuttingQty, j.sewingOutQty,
       j.packingQty, j.reworkQty, j.rejectedQty, j.status,
     ]);
@@ -143,6 +147,10 @@ function triggerWebDownload(filename: string, content: BlobPart, mimeType: strin
 
 function escapePdfText(text: string): string {
   return text
+    .replace(/[—–]/g, '-')
+    .replace(/₹/g, 'INR ')
+    .replace(/€/g, 'EUR ')
+    .replace(/£/g, 'GBP ')
     .replace(/[^\x20-\x7E]/g, ' ')
     .replace(/\\/g, '\\\\')
     .replace(/\(/g, '\\(')
@@ -150,25 +158,49 @@ function escapePdfText(text: string): string {
 }
 
 function buildDemoPdfContent(title: string, lines: string[]): string {
-  const safeLines = [title, '', ...lines].slice(0, 48);
-  const contentOps: string[] = ['BT', '/F1 11 Tf', '40 760 Td', '14 TL'];
-  for (let i = 0; i < safeLines.length; i += 1) {
-    const text = escapePdfText(safeLines[i]);
-    if (i === 0) {
-      contentOps.push(`/F1 14 Tf (${text}) Tj /F1 10 Tf T*`);
-    } else {
-      contentOps.push(`(${text}) Tj T*`);
-    }
+  const linesPerPage = 46;
+  const pages: string[][] = [];
+  for (let i = 0; i < Math.max(1, lines.length); i += linesPerPage) {
+    const chunk = lines.slice(i, i + linesPerPage);
+    const heading = pages.length === 0 ? title : `${title} (cont. ${pages.length + 1})`;
+    pages.push([heading, '', ...chunk]);
   }
-  contentOps.push('ET');
-  const stream = contentOps.join('\n');
+
+  const fontObjId = 3;
+  const pageObjIds: number[] = [];
+  const dynamicObjs: string[] = [];
+  let nextId = 4;
+
+  for (const pageLines of pages) {
+    const pageId = nextId++;
+    const contentId = nextId++;
+    pageObjIds.push(pageId);
+
+    const contentOps: string[] = ['BT', '/F1 11 Tf', '40 760 Td', '14 TL'];
+    for (let i = 0; i < pageLines.length; i += 1) {
+      const text = escapePdfText(pageLines[i]);
+      if (i === 0) {
+        contentOps.push(`/F1 13 Tf (${text}) Tj /F1 10 Tf T*`);
+      } else {
+        contentOps.push(`(${text}) Tj T*`);
+      }
+    }
+    contentOps.push('ET');
+    const stream = contentOps.join('\n');
+
+    dynamicObjs.push(
+      `${pageId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${fontObjId} 0 R >> >> /Contents ${contentId} 0 R >>\nendobj\n`,
+    );
+    dynamicObjs.push(
+      `${contentId} 0 obj\n<< /Length ${stream.length} >>\nstream\n${stream}\nendstream\nendobj\n`,
+    );
+  }
 
   const objects: string[] = [
     '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
-    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
-    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
-    '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
-    `5 0 obj\n<< /Length ${stream.length} >>\nstream\n${stream}\nendstream\nendobj\n`,
+    `2 0 obj\n<< /Type /Pages /Kids [${pageObjIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pageObjIds.length} >>\nendobj\n`,
+    '3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+    ...dynamicObjs,
   ];
 
   let body = '%PDF-1.4\n';

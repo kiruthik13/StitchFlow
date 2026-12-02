@@ -49,6 +49,37 @@ export function sanitizeCsvCell(raw: string): string {
   return trimmed;
 }
 
+function splitCsvLine(line: string): string[] {
+  const fields: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      fields.push(current);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  fields.push(current);
+  return fields;
+}
+
+function isValidCalendarDateIso(dateStr: string): boolean {
+  if (!DATE_RE.test(dateStr)) return false;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
 export function parseImportCsv(csvText: string): ParsedImportRow[] {
   const lines = csvText
     .split(/\r?\n/)
@@ -61,7 +92,7 @@ export function parseImportCsv(csvText: string): ParsedImportRow[] {
     throw new BadRequestException('Import exceeds maximum limit of 200 rows per batch');
   }
 
-  const headers = lines[0].split(',').map((h) => h.trim().toLowerCase());
+  const headers = splitCsvLine(lines[0]).map((h) => h.trim().toLowerCase());
   const required = ['jobcode', 'buyercode', 'stylecode', 'linecode', 'orderquantity', 'targetdate', 'sizes', 'colors'];
   for (const col of required) {
     if (!headers.includes(col)) {
@@ -71,7 +102,7 @@ export function parseImportCsv(csvText: string): ParsedImportRow[] {
   const idx = Object.fromEntries(required.map((c) => [c, headers.indexOf(c)]));
 
   return lines.slice(1).map((line, i) => {
-    const cols = line.split(',').map((c) => sanitizeCsvCell(c));
+    const cols = splitCsvLine(line).map((c) => sanitizeCsvCell(c));
     return {
       rowNumber: i + 2,
       jobCode: (cols[idx.jobcode] ?? '').toUpperCase(),
@@ -80,8 +111,8 @@ export function parseImportCsv(csvText: string): ParsedImportRow[] {
       lineCode: (cols[idx.linecode] ?? '').toUpperCase(),
       orderQuantity: Number(cols[idx.orderquantity] ?? 0),
       targetDate: cols[idx.targetdate] ?? '',
-      sizes: (cols[idx.sizes] ?? '').split('|').map((s) => s.trim()).filter(Boolean),
-      colors: (cols[idx.colors] ?? '').split('|').map((c) => c.trim()).filter(Boolean),
+      sizes: Array.from(new Set((cols[idx.sizes] ?? '').split('|').map((s) => s.trim()).filter(Boolean))),
+      colors: Array.from(new Set((cols[idx.colors] ?? '').split('|').map((c) => c.trim()).filter(Boolean))),
     };
   });
 }
@@ -121,8 +152,8 @@ function mapTabularRows(headersRaw: string[], dataRows: string[][]): ParsedImpor
       lineCode: (cols[idx.linecode] ?? '').toUpperCase(),
       orderQuantity: Number(cols[idx.orderquantity] ?? 0),
       targetDate: cols[idx.targetdate] ?? '',
-      sizes: (cols[idx.sizes] ?? '').split('|').map((s) => s.trim()).filter(Boolean),
-      colors: (cols[idx.colors] ?? '').split('|').map((c) => c.trim()).filter(Boolean),
+      sizes: Array.from(new Set((cols[idx.sizes] ?? '').split('|').map((s) => s.trim()).filter(Boolean))),
+      colors: Array.from(new Set((cols[idx.colors] ?? '').split('|').map((c) => c.trim()).filter(Boolean))),
     };
   });
 }
@@ -189,19 +220,23 @@ export class JobImportService {
     const existingSet = new Set(existingJobs.rows.map((r) => r.code));
     const seenInFile = new Set<string>();
 
+    const todayIso = new Date().toISOString().slice(0, 10);
     const results: ValidatedImportRow[] = parsed.map((row) => {
       const errors: string[] = [];
-      if (!row.jobCode || row.jobCode.length < 3) errors.push('Invalid jobCode');
+      if (!row.jobCode || row.jobCode.length < 3 || row.jobCode.length > 48) errors.push('Invalid jobCode (3..48 chars required)');
       if (seenInFile.has(row.jobCode)) errors.push('Duplicate jobCode in import file');
       if (existingSet.has(row.jobCode)) errors.push('jobCode already exists in database');
       seenInFile.add(row.jobCode);
       if (!buyerSet.has(row.buyerCode)) errors.push(`Unknown buyerCode: ${row.buyerCode}`);
       if (!styleSet.has(row.styleCode)) errors.push(`Unknown styleCode: ${row.styleCode}`);
       if (!lineSet.has(row.lineCode)) errors.push(`Unknown lineCode: ${row.lineCode} in factory`);
-      if (!Number.isInteger(row.orderQuantity) || row.orderQuantity <= 0) errors.push('orderQuantity must be a positive integer');
-      if (!DATE_RE.test(row.targetDate)) errors.push('targetDate must be YYYY-MM-DD');
-      if (row.sizes.length === 0) errors.push('At least one size is required');
-      if (row.colors.length === 0) errors.push('At least one color is required');
+      if (!Number.isInteger(row.orderQuantity) || row.orderQuantity <= 0 || row.orderQuantity > 100000000) {
+        errors.push('orderQuantity must be an integer between 1 and 100000000');
+      }
+      if (!isValidCalendarDateIso(row.targetDate)) errors.push('targetDate must be a valid calendar date (YYYY-MM-DD)');
+      else if (row.targetDate < todayIso) errors.push('targetDate cannot precede start date (today)');
+      if (row.sizes.length === 0 || row.sizes.length > 40) errors.push('Provide between 1 and 40 unique sizes');
+      if (row.colors.length === 0 || row.colors.length > 40) errors.push('Provide between 1 and 40 unique colors');
       return { rowNumber: row.rowNumber, valid: errors.length === 0, errors, data: row };
     });
 
@@ -240,9 +275,9 @@ export class JobImportService {
           `INSERT INTO public.jobs (factory_id, buyer_id, style_id, line_id, job_code, order_quantity, status, start_date, target_date, colors, sizes)
            SELECT $1, b.id, s.id, l.id, $2, $3, 'draft', CURRENT_DATE, $4::date, $5::text[], $6::text[]
            FROM public.production_lines l, public.buyers b, public.garment_styles s
-           WHERE l.factory_id = $1 AND UPPER(l.code) = $7
-             AND b.factory_id = $1 AND UPPER(b.code) = $8
-             AND s.factory_id = $1 AND UPPER(s.code) = $9
+           WHERE l.factory_id = $1 AND UPPER(l.code) = $7 AND l.is_active = true
+             AND b.factory_id = $1 AND UPPER(b.code) = $8 AND b.is_active = true
+             AND s.factory_id = $1 AND UPPER(s.code) = $9 AND s.is_active = true
            ON CONFLICT (factory_id, job_code) DO NOTHING
            RETURNING id`,
           [

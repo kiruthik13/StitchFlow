@@ -87,7 +87,7 @@ export const QualitySummaryCard = React.memo(function QualitySummaryCard({
   const total = Math.max(1, inspected);
   const passPct = hasInspected ? Math.round((passed / total) * 100) : 0;
   const rewPct = hasInspected ? Math.round((rework / total) * 100) : 0;
-  const rejPct = hasInspected ? Math.max(0, 100 - passPct - rewPct) : 0;
+  const rejPct = hasInspected ? Math.round((rejected / total) * 100) : 0;
 
   return (
     <AppCard padding={spacing[4]}>
@@ -153,13 +153,14 @@ export function ProductionTrendChart({
 }) {
   const { tokens } = useThemeStore();
   if (bars.length === 0) return null;
-  const maxVal = Math.max(1, ...bars.map((b) => b.value));
+  const safeBars = bars.map((b) => ({ ...b, value: Number.isFinite(b.value) ? Math.max(0, b.value) : 0 }));
+  const maxVal = Math.max(1, ...safeBars.map((b) => b.value));
 
   return (
     <AppCard padding={spacing[4]}>
       <View style={styles.chartRow}>
-        {bars.map((b) => {
-          const heightPct = Math.max(8, Math.round((b.value / maxVal) * 100));
+        {safeBars.map((b) => {
+          const heightPct = b.value === 0 ? 0 : Math.max(8, Math.round((b.value / maxVal) * 100));
           const col = b.tone === 'success' ? tokens.success : b.tone === 'warning' ? tokens.warning : tokens.brand;
           return (
             <View key={b.label} style={styles.barCol}>

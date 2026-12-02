@@ -14,20 +14,29 @@ const GS_CHAR = '\x1d';
 const FIXED_AI_LENGTHS: Record<string, number> = {
   '00': 18,
   '01': 14,
+  '02': 14,
   '11': 6,
+  '12': 6,
+  '13': 6,
+  '15': 6,
+  '16': 6,
   '17': 6,
+  '20': 2,
 };
 
 export function parseGs1Payload(raw: string): Gs1ParsedData | undefined {
   let cleaned = raw.trim();
+  let hadSymbologyPrefix = false;
   for (const prefix of [']C1', ']d2', ']Q3']) {
     if (cleaned.startsWith(prefix)) {
       cleaned = cleaned.slice(prefix.length);
+      hadSymbologyPrefix = true;
       break;
     }
   }
   if (cleaned.startsWith(GS_CHAR)) {
     cleaned = cleaned.slice(1);
+    hadSymbologyPrefix = true;
   }
 
   const ais: Record<string, string> = {};
@@ -39,9 +48,7 @@ export function parseGs1Payload(raw: string): Gs1ParsedData | undefined {
       ais[match[1]] = match[2].replace(/\x1d/g, '').trim();
     }
   } else if (
-    raw.startsWith(']C1') ||
-    raw.startsWith(']d2') ||
-    raw.startsWith(']Q3') ||
+    hadSymbologyPrefix ||
     cleaned.includes(GS_CHAR) ||
     /^(00\d{18}|01\d{14})/.test(cleaned)
   ) {
@@ -101,6 +108,7 @@ export function extractLookupCandidates(rawBarcode: string): {
   }
   if (gs1?.serialNumber) candidates.add(gs1.serialNumber);
   if (gs1?.sscc) candidates.add(gs1.sscc);
+  if (gs1?.gtin) candidates.add(gs1.gtin);
   if (gs1?.batchLot) candidates.add(gs1.batchLot);
 
   return {

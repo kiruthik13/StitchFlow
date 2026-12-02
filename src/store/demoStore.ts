@@ -143,7 +143,7 @@ export const useDemoStore = create<DemoState>((set, get) => ({
   submitProductionQty: (bundleId, qty, stage) => {
     const bundle = get().bundles.find((b) => b.id === bundleId);
     if (!bundle) return false;
-    if (qty > bundle.quantity) return false;
+    if (!Number.isInteger(qty) || qty <= 0 || qty > bundle.quantity) return false;
 
     const newStatus = stageToStatus(stage);
     set((state) => ({

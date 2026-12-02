@@ -31,6 +31,7 @@ const SQLITE_DB_NAME = 'stitchflow_offline_queue.db';
 
 let sqliteDbPromise: Promise<SQLite.SQLiteDatabase | null> | null = null;
 let migrationDone = false;
+let activeReplayPromise: Promise<ReplaySummary> | null = null;
 
 async function getSqliteDb(): Promise<SQLite.SQLiteDatabase | null> {
   if (!sqliteDbPromise) {
@@ -53,26 +54,27 @@ async function getSqliteDb(): Promise<SQLite.SQLiteDatabase | null> {
         `);
         return db;
       } catch {
+        sqliteDbPromise = null;
         return null;
       }
     })();
   }
   const db = await sqliteDbPromise;
   if (db && !migrationDone) {
-    migrationDone = true;
-    await migrateLegacyAsyncStorageToSqlite(db);
+    const ok = await migrateLegacyAsyncStorageToSqlite(db);
+    if (ok) migrationDone = true;
   }
   return db;
 }
 
-async function migrateLegacyAsyncStorageToSqlite(db: SQLite.SQLiteDatabase): Promise<void> {
+async function migrateLegacyAsyncStorageToSqlite(db: SQLite.SQLiteDatabase): Promise<boolean> {
   try {
     const raw = await AsyncStorage.getItem(QUEUE_STORAGE_KEY);
-    if (!raw) return;
+    if (!raw) return true;
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed) || parsed.length === 0) {
       await AsyncStorage.removeItem(QUEUE_STORAGE_KEY);
-      return;
+      return true;
     }
     await db.withExclusiveTransactionAsync(async (txn) => {
       for (const item of parsed as QueuedProductionEvent[]) {
@@ -85,8 +87,10 @@ async function migrateLegacyAsyncStorageToSqlite(db: SQLite.SQLiteDatabase): Pro
       }
     });
     await AsyncStorage.removeItem(QUEUE_STORAGE_KEY);
+    return true;
   } catch {
-    // Preserve AsyncStorage items if migration encounters a transient error
+    // Preserve AsyncStorage items and allow retry if migration encounters a transient error
+    return false;
   }
 }
 
@@ -163,61 +167,81 @@ export async function getQueuedProductionEvents(actorId?: string): Promise<Queue
 }
 
 export async function replayProductionQueue(actorId: string): Promise<ReplaySummary> {
+  if (activeReplayPromise) {
+    return activeReplayPromise;
+  }
+  activeReplayPromise = executeReplayProductionQueue(actorId).finally(() => {
+    activeReplayPromise = null;
+  });
+  return activeReplayPromise;
+}
+
+async function executeReplayProductionQueue(actorId: string): Promise<ReplaySummary> {
   const mine = await getQueuedProductionEvents(actorId);
   if (!mine.length) {
     return { confirmed: 0, conflicts: 0, rejected: 0, remaining: 0 };
   }
 
-  const batch = mine.slice(0, 25);
-  const outcomes = await apiRequest<ReplayOutcome[]>('/sync/production', {
-    method: 'POST',
-    body: JSON.stringify({
-      actorId,
-      events: batch.map(({ kind, requestId, bundleId, stepId, quantity, occurredAt }) => ({
-        kind,
-        requestId,
-        bundleId,
-        ...(stepId ? { stepId } : {}),
-        quantity,
-        occurredAt,
-      })),
-    }),
-  });
+  let confirmed = 0;
+  let conflicts = 0;
+  let rejected = 0;
+  const cursorQueue = [...mine];
 
-  const retryIds = new Set(outcomes.filter((o) => o.status === 'retry').map((o) => o.requestId));
-  const terminalIds = batch.map((ev) => ev.requestId).filter((id) => !retryIds.has(id));
+  // Process sequentially in batches of 25 without dropping events missing from server outcome responses
+  for (let offset = 0; offset < cursorQueue.length; offset += 25) {
+    const batch = cursorQueue.slice(offset, offset + 25);
+    const outcomes = await apiRequest<ReplayOutcome[]>('/sync/production', {
+      method: 'POST',
+      body: JSON.stringify({
+        actorId,
+        events: batch.map(({ kind, requestId, bundleId, stepId, quantity, occurredAt }) => ({
+          kind,
+          requestId,
+          bundleId,
+          ...(stepId ? { stepId } : {}),
+          quantity,
+          occurredAt,
+        })),
+      }),
+    });
 
-  const db = await getSqliteDb();
-  if (db) {
-    if (terminalIds.length > 0) {
-      await db.withExclusiveTransactionAsync(async (txn) => {
-        for (const reqId of terminalIds) {
-          await txn.runAsync('DELETE FROM offline_production_queue WHERE request_id = ? AND actor_id = ?', [reqId, actorId]);
-        }
-      });
-    }
-    const row = await db.getFirstAsync<{ cnt: number }>(
-      'SELECT COUNT(*) AS cnt FROM offline_production_queue WHERE actor_id = ?',
-      [actorId],
+    const resolvedTerminalIds = new Set(
+      outcomes
+        .filter((o) => o.status === 'confirmed' || o.status === 'conflict' || o.status === 'rejected')
+        .map((o) => o.requestId.toLowerCase()),
     );
-    return {
-      confirmed: outcomes.filter((o) => o.status === 'confirmed').length,
-      conflicts: outcomes.filter((o) => o.status === 'conflict').length,
-      rejected: outcomes.filter((o) => o.status === 'rejected').length,
-      remaining: Number(row?.cnt ?? 0),
-    };
+    const terminalIds = batch
+      .map((ev) => ev.requestId)
+      .filter((id) => resolvedTerminalIds.has(id.toLowerCase()));
+
+    confirmed += outcomes.filter((o) => o.status === 'confirmed').length;
+    conflicts += outcomes.filter((o) => o.status === 'conflict').length;
+    rejected += outcomes.filter((o) => o.status === 'rejected').length;
+
+    const db = await getSqliteDb();
+    if (db) {
+      if (terminalIds.length > 0) {
+        await db.withExclusiveTransactionAsync(async (txn) => {
+          for (const reqId of terminalIds) {
+            await txn.runAsync('DELETE FROM offline_production_queue WHERE LOWER(request_id) = LOWER(?) AND actor_id = ?', [reqId, actorId]);
+          }
+        });
+      }
+    } else if (terminalIds.length > 0) {
+      const terminalSet = new Set(terminalIds.map((id) => id.toLowerCase()));
+      const latestAll = await readQueueFallback();
+      const nextAll = latestAll.filter(
+        (item) => item.actorId !== actorId || !terminalSet.has(item.requestId.toLowerCase()),
+      );
+      await writeQueueFallback(nextAll);
+    }
   }
 
-  const all = await readQueueFallback();
-  const others = all.filter((item) => item.actorId !== actorId);
-  const retryEvents = batch.filter((ev) => retryIds.has(ev.requestId));
-  const nextMine = [...retryEvents, ...mine.slice(25)];
-  await writeQueueFallback([...others, ...nextMine]);
-
+  const remainingItems = await getQueuedProductionEvents(actorId);
   return {
-    confirmed: outcomes.filter((o) => o.status === 'confirmed').length,
-    conflicts: outcomes.filter((o) => o.status === 'conflict').length,
-    rejected: outcomes.filter((o) => o.status === 'rejected').length,
-    remaining: nextMine.length,
+    confirmed,
+    conflicts,
+    rejected,
+    remaining: remainingItems.length,
   };
 }

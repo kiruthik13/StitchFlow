@@ -184,7 +184,7 @@ export function QCDashboard() {
                 rework: t('quality:rework'),
                 rejected: t('quality:rejected'),
                 released: t('quality:releasedToPackingQty', { qty: m.released }),
-                passRate: t('quality:inspected'),
+                passRate: t('quality:passRate'),
               }}
             />
 

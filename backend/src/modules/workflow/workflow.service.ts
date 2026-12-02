@@ -31,7 +31,7 @@ export class WorkflowService {
       JOIN public.factories f ON f.id = j.factory_id
       JOIN public.job_route_steps s ON s.job_id = j.id
       JOIN public.bundle_route_progress p ON p.bundle_id = b.id AND p.step_id = s.id
-      WHERE ${factoryScope} AND b.id = $4 AND (
+      WHERE ${factoryScope} AND b.id = $4 AND b.status = 'active' AND (
         $5::boolean OR EXISTS (
           SELECT 1 FROM public.job_step_assignments w
           JOIN public.user_assignments a ON a.id = w.assignment_id
@@ -47,7 +47,14 @@ export class WorkflowService {
       : user.role === 'packing-staff' ? 'packing' : user.role === 'operator' ? 'rework' : null;
     if (!duty) throw new ForbiddenException('No matching job duty');
     return this.db.withTransaction(async client => {
-      const bundle = await this.lockBundle(client, user, id);
+      const { rows: [bundle] } = await client.query<BundleScope>(
+        `SELECT b.id, b.quantity, b.job_id, j.factory_id, b.status
+         FROM public.bundles b JOIN public.jobs j ON j.id = b.job_id
+         JOIN public.factories f ON f.id = j.factory_id
+         WHERE ${factoryScope} AND b.id = $4`,
+        [...jobScopeParams(user), id],
+      );
+      if (!bundle) throw new NotFoundException('Bundle not found');
       await this.requireDuty(client, user, bundle, duty);
       const { rows: [progress] } = await client.query<{ ready: boolean; packed: string; pendingStages: string[] }>(`
         SELECT EXISTS (SELECT 1 FROM public.job_route_steps s WHERE s.job_id = $1)
@@ -119,14 +126,38 @@ export class WorkflowService {
   }
 
   inspect(user: AuthenticatedUser, input: QualityDisposition) {
-    const { passed, rejected, rework, held } = input;
-    return this.quality(user, input, 'inspection', { passed, rejected, rework, held },
+    const { passed, rejected, rework, held, defectOccurrences } = input;
+    const minDefective = rejected + rework + held;
+    if (defectOccurrences !== undefined && defectOccurrences < minDefective) {
+      throw new ConflictException('Defect occurrences cannot be fewer than defective/rejected/rework/held pieces');
+    }
+    const payload: Record<string, number> = {
+      passed,
+      rejected,
+      rework,
+      held,
+      ...(defectOccurrences !== undefined ? { defectOccurrences } : {}),
+    };
+    return this.quality(user, input, 'inspection', payload,
       (balance, quantity) => applyInspection(balance, quantity, input));
   }
 
   reinspect(user: AuthenticatedUser, input: QualityReinspection) {
-    const { passed, rejected, rework, held, fromRework, fromHold } = input;
-    return this.quality(user, input, 'reinspection', { passed, rejected, rework, held, fromRework, fromHold },
+    const { passed, rejected, rework, held, fromRework, fromHold, defectOccurrences } = input;
+    const minDefective = rejected + rework + held;
+    if (defectOccurrences !== undefined && defectOccurrences < minDefective) {
+      throw new ConflictException('Defect occurrences cannot be fewer than remaining non-passed pieces');
+    }
+    const payload: Record<string, number> = {
+      passed,
+      rejected,
+      rework,
+      held,
+      fromRework,
+      fromHold,
+      ...(defectOccurrences !== undefined ? { defectOccurrences } : {}),
+    };
+    return this.quality(user, input, 'reinspection', payload,
       balance => applyReinspection(balance, input));
   }
 

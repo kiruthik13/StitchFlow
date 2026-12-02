@@ -37,7 +37,7 @@ class ProductionReplayInput {
   @IsArray()
   @ArrayNotEmpty()
   @ArrayMaxSize(25)
-  @ArrayUnique((value: ProductionReplayEvent) => value?.requestId)
+  @ArrayUnique((value: ProductionReplayEvent) => value?.requestId?.toLowerCase())
   @Type(() => ProductionReplayEvent)
   @ValidateNested({ each: true })
   events!: ProductionReplayEvent[];
@@ -53,9 +53,13 @@ export class ProductionReplayService {
 
   async submit(user: AuthenticatedUser, input: ProductionReplayInput): Promise<Outcome[]> {
     if (input.actorId !== user.id) throw new ForbiddenException('Queued events must be submitted by the employee who recorded them');
+    const orderedEvents = [...input.events].sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === 'cutting' ? -1 : 1;
+      return Date.parse(a.occurredAt) - Date.parse(b.occurredAt);
+    });
     const outcomes: Outcome[] = [];
-    // Process in client order. Each business operation repeats authorization and quantity checks and owns its transaction.
-    for (const item of input.events) {
+    // Process cutting before downstream stage events (and chronologically by occurredAt) so out-of-order offline queues converge.
+    for (const item of orderedEvents) {
       try {
         const event = { bundleId: item.bundleId, requestId: item.requestId, quantity: item.quantity, clientOccurredAt: item.occurredAt };
         const result = item.kind === 'cutting'

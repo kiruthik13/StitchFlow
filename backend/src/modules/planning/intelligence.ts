@@ -13,6 +13,7 @@ import { Type } from 'class-transformer';
 import { IsInt, IsNumber, IsObject, IsOptional, IsUUID, Max, Min, Matches } from 'class-validator';
 import { CurrentUser, RequirePermissions } from '../../common/decorators/auth.decorators';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
+import { computeSamTargetPcsPerHour } from '../../common/utilities/production-math';
 import { DatabaseService } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { FactoryQuery } from '../jobs/jobs.dto';
@@ -117,7 +118,8 @@ export class PlanningIntelligenceService {
 
   async upsertSamPlan(user: AuthenticatedUser, body: UpsertSamPlanInput) {
     await this.assertFactory(user, body.factoryId);
-    const targetPcsPerHour = body.totalSam > 0 ? Math.round(60 / body.totalSam) : 0;
+    const computedPace = computeSamTargetPcsPerHour(body.totalSam, 100);
+    const targetPcsPerHour = computedPace !== null ? Math.round(computedPace) : 0;
     return this.db.withTransaction(async client => {
       const style = await client.query(
         'SELECT 1 FROM public.garment_styles WHERE id = $1 AND factory_id = $2 AND is_active',
@@ -156,11 +158,13 @@ export class PlanningIntelligenceService {
   async listWorkforcePlans(user: AuthenticatedUser, query: FactoryQuery) {
     const { rows } = await this.db.query(
       `SELECT pl.id AS "lineId", pl.name AS "lineName", pl.code AS "lineCode",
-              COALESCE(wp.planned_operators, 20)::integer AS "plannedOperators",
-              COALESCE(wp.present_operators, 20)::integer AS "presentOperators",
-              COALESCE(wp.helpers_count, 2)::integer AS "helpersCount",
-              COALESCE(wp.shift_minutes, 480)::integer AS "shiftMinutes",
-              COALESCE(wp.efficiency_percent, 80)::float8 AS "efficiencyPercent",
+              (wp.id IS NOT NULL) AS "hasPlan",
+              CASE WHEN wp.id IS NOT NULL THEN 'actual' ELSE 'unavailable' END AS "dataQuality",
+              wp.planned_operators::integer AS "plannedOperators",
+              wp.present_operators::integer AS "presentOperators",
+              wp.helpers_count::integer AS "helpersCount",
+              wp.shift_minutes::integer AS "shiftMinutes",
+              wp.efficiency_percent::float8 AS "efficiencyPercent",
               wp.updated_at AS "updatedAt"
        FROM public.production_lines pl
        JOIN public.factories f ON f.id = pl.factory_id
@@ -269,16 +273,16 @@ export class PlanningIntelligenceService {
       queuedQty: number;
     }>(
       `SELECT j.job_code AS "jobCode", pl.name AS "lineName", s.stage_code AS "stageCode",
-              SUM(GREATEST(0, p.available - p.completed))::integer AS "queuedQty"
+              SUM(p.available)::integer AS "queuedQty"
        FROM public.bundle_route_progress p
        JOIN public.job_route_steps s ON s.id = p.step_id
        JOIN public.bundles b ON b.id = p.bundle_id AND b.status = 'active'
        JOIN public.jobs j ON j.id = b.job_id
        JOIN public.factories f ON f.id = j.factory_id
        JOIN public.production_lines pl ON pl.id = s.line_id
-       WHERE ${factoryScope} AND f.id = $4 AND j.status = 'active' AND p.available > p.completed
+       WHERE ${factoryScope} AND f.id = $4 AND j.status = 'active' AND p.available > 0
        GROUP BY j.job_code, pl.name, s.stage_code, s.ordinal
-       HAVING SUM(GREATEST(0, p.available - p.completed)) >= 20
+       HAVING SUM(p.available) >= 20
        ORDER BY "queuedQty" DESC, s.ordinal ASC LIMIT 20`,
       [...jobScopeParams(user), query.factoryId],
     );
@@ -349,18 +353,22 @@ export class PlanningIntelligenceService {
       targetDate: string;
       releasedQty: number;
       reworkQty: number;
-      presentOperators: number;
-      shiftMinutes: number;
-      efficiencyPercent: number;
-      totalSam: number;
+      hasWorkforcePlan: boolean;
+      hasSamPlan: boolean;
+      presentOperators: number | null;
+      shiftMinutes: number | null;
+      efficiencyPercent: number | null;
+      totalSam: number | null;
     }>(
       `SELECT j.id, j.job_code AS "jobCode", j.order_quantity AS "orderQuantity", j.target_date::text AS "targetDate",
               COALESCE((SELECT SUM(q.released) FROM public.bundle_quality_balances q JOIN public.bundles b ON b.id = q.bundle_id WHERE b.job_id = j.id AND b.status = 'active'), 0)::integer AS "releasedQty",
-              COALESCE((SELECT SUM(q.rework) FROM public.bundle_quality_balances q JOIN public.bundles b ON b.id = q.bundle_id WHERE b.job_id = j.id AND b.status = 'active'), 0)::integer AS "reworkQty",
-              COALESCE(wp.present_operators, 20)::integer AS "presentOperators",
-              COALESCE(wp.shift_minutes, 480)::integer AS "shiftMinutes",
-              COALESCE(wp.efficiency_percent, 80)::float8 AS "efficiencyPercent",
-              COALESCE(sp.total_sam, 15)::float8 AS "totalSam"
+              COALESCE((SELECT SUM(GREATEST(0, q.rework - q.reworked)) FROM public.bundle_quality_balances q JOIN public.bundles b ON b.id = q.bundle_id WHERE b.job_id = j.id AND b.status = 'active'), 0)::integer AS "reworkQty",
+              (wp.id IS NOT NULL) AS "hasWorkforcePlan",
+              (sp.id IS NOT NULL) AS "hasSamPlan",
+              wp.present_operators::integer AS "presentOperators",
+              wp.shift_minutes::integer AS "shiftMinutes",
+              wp.efficiency_percent::float8 AS "efficiencyPercent",
+              sp.total_sam::float8 AS "totalSam"
        FROM public.jobs j
        JOIN public.factories f ON f.id = j.factory_id
        LEFT JOIN public.workforce_plans wp ON wp.factory_id = j.factory_id AND wp.line_id = j.line_id
@@ -372,14 +380,45 @@ export class PlanningIntelligenceService {
 
     return jobs.map(j => {
       const remainingQty = Math.max(0, j.orderQuantity - j.releasedQty);
-      const dailyCapacity = Math.max(
-        1,
-        Math.floor((j.presentOperators * j.shiftMinutes * (j.efficiencyPercent / 100)) / Math.max(0.1, j.totalSam)),
-      );
+      const effectiveLoad = remainingQty + Math.max(0, j.reworkQty);
+      const hasInputs =
+        j.presentOperators !== null && j.presentOperators > 0 &&
+        j.shiftMinutes !== null && j.shiftMinutes > 0 &&
+        j.efficiencyPercent !== null && j.efficiencyPercent > 0 &&
+        j.totalSam !== null && j.totalSam > 0;
+      if (!hasInputs) {
+        return {
+          jobId: j.id,
+          jobCode: j.jobCode,
+          dailyCapacity: null,
+          effectiveLoad,
+          workingDaysNeeded: effectiveLoad === 0 ? 0 : null,
+          predictedDate: effectiveLoad === 0 ? today : null,
+          targetDate: j.targetDate,
+          daysDelta: null,
+          riskLevel: effectiveLoad === 0 ? ('on-track' as const) : ('unavailable' as const),
+          dataQuality: effectiveLoad === 0 ? ('actual' as const) : ('unavailable' as const),
+        };
+      }
+      const rawDailyCap = Math.floor((j.presentOperators! * j.shiftMinutes! * (j.efficiencyPercent! / 100)) / j.totalSam!);
+      if (rawDailyCap <= 0) {
+        return {
+          jobId: j.id,
+          jobCode: j.jobCode,
+          dailyCapacity: 0,
+          effectiveLoad,
+          workingDaysNeeded: effectiveLoad === 0 ? 0 : null,
+          predictedDate: effectiveLoad === 0 ? today : null,
+          targetDate: j.targetDate,
+          daysDelta: null,
+          riskLevel: effectiveLoad === 0 ? ('on-track' as const) : ('unavailable' as const),
+          dataQuality: 'actual' as const,
+        };
+      }
       const prediction = predictDeliveryDate({
         remainingQty,
         reworkQty: j.reworkQty,
-        dailyCapacity,
+        dailyCapacity: rawDailyCap,
         startDate: today,
         targetDate: j.targetDate,
         holidays: holidayDates,
@@ -387,8 +426,9 @@ export class PlanningIntelligenceService {
       return {
         jobId: j.id,
         jobCode: j.jobCode,
-        dailyCapacity,
+        dailyCapacity: rawDailyCap,
         ...prediction,
+        dataQuality: 'actual' as const,
       };
     });
   }

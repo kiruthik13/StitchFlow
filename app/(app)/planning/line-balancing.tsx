@@ -19,9 +19,9 @@ interface LineBalanceResponse {
     lineId: string;
     lineName: string;
     effectiveOperators: number;
-    effectiveCapacity: number;
-    loadPercent: number;
-    status: 'overloaded' | 'balanced' | 'spare_capacity';
+    effectiveCapacity: number | null;
+    loadPercent: number | null;
+    status: 'overloaded' | 'balanced' | 'spare_capacity' | 'unavailable';
   }>;
   recommendations: Array<{
     fromLineName: string;
@@ -56,13 +56,21 @@ export default function LineBalancingScreen() {
                 <View style={styles.row}>
                   <AppText variant="label" bold>{line.lineName}</AppText>
                   <StatusBadge
-                    label={`${line.loadPercent}%`}
-                    variant={line.status === 'overloaded' ? 'danger' : line.status === 'spare_capacity' ? 'info' : 'success'}
+                    label={line.loadPercent !== null ? `${line.loadPercent}%` : 'UNCONFIGURED'}
+                    variant={
+                      line.status === 'unavailable'
+                        ? 'neutral'
+                        : line.status === 'overloaded'
+                        ? 'danger'
+                        : line.status === 'spare_capacity'
+                        ? 'info'
+                        : 'success'
+                    }
                     size="sm"
                   />
                 </View>
                 <AppText variant="bodySmall" color="secondary">
-                  {`Operators: ${line.effectiveOperators} · Effective Cap: ${line.effectiveCapacity} pcs`}
+                  {`Operators: ${line.effectiveOperators} · Effective Cap: ${line.effectiveCapacity !== null ? `${line.effectiveCapacity} pcs` : '—'}`}
                 </AppText>
               </AppCard>
             ))}

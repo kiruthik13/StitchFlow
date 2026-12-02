@@ -50,6 +50,12 @@ export class QualityDisposition extends BundleRequest {
   @Min(0)
   @Max(100000000)
   held!: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(1000000000)
+  defectOccurrences?: number;
 }
 
 export class QualityReinspection extends QualityDisposition {

@@ -69,20 +69,52 @@ export class CutStockService {
   async setLocationActive(user: AuthenticatedUser, id: string, factoryId: string, isActive: boolean) {
     return this.db.withTransaction(async (client) => {
       if (!isActive) {
-        const { rows: [deps] } = await client.query<{ pending: string; balance: string }>(
+        const { rows: [deps] } = await client.query<{
+          pending: string;
+          balance: string;
+          rawPending?: string;
+          rawBalance?: string;
+        }>(
           `SELECT
-             COUNT(*) FILTER (WHERE h.status = 'pending')::text AS pending,
-             COALESCE(SUM(CASE
-               WHEN h.direction = 'output-in' AND h.status = 'received' THEN h.quantity
-               WHEN h.direction = 'output-out' AND d.approved_at IS NULL THEN -h.quantity
-               ELSE 0 END), 0)::text AS balance
-           FROM public.cut_stock_handovers h
-           LEFT JOIN public.cut_stock_discrepancy_returns d ON d.handover_id = h.id
-           WHERE h.location_id = $1`,
+             (
+               SELECT COUNT(*)
+               FROM public.cut_stock_handovers h
+               LEFT JOIN public.cut_stock_discrepancy_returns d ON d.handover_id = h.id
+               WHERE h.location_id = $1 AND (h.status = 'pending' OR (h.status = 'rejected' AND d.approved_at IS NULL))
+             )::text AS pending,
+             (
+               SELECT COALESCE(SUM(CASE
+                 WHEN h.direction = 'output-in' AND h.status = 'received' THEN h.quantity
+                 WHEN h.direction = 'output-out' AND d.approved_at IS NULL THEN -h.quantity
+                 ELSE 0 END), 0)
+               FROM public.cut_stock_handovers h
+               LEFT JOIN public.cut_stock_discrepancy_returns d ON d.handover_id = h.id
+               WHERE h.location_id = $1
+             )::text AS balance,
+             (
+               (SELECT COUNT(*) FROM public.raw_material_transfers t
+                LEFT JOIN public.raw_transfer_discrepancies td ON td.transfer_id = t.id
+                WHERE (t.source_location_id = $1 OR t.destination_location_id = $1)
+                  AND t.received_at IS NULL AND td.returned_at IS NULL) +
+               (SELECT COUNT(*) FROM public.raw_stock_counts rc
+                WHERE rc.location_id = $1 AND rc.approved_at IS NULL)
+             )::text AS "rawPending",
+             COALESCE((
+               SELECT SUM(CASE
+                 WHEN m.movement IN ('receipt', 'transfer-in', 'adjust-in', 'transfer-return') THEN m.quantity
+                 ELSE -m.quantity END)
+               FROM public.raw_material_movements m
+               WHERE m.location_id = $1
+             ), 0)::text AS "rawBalance"`,
           [id],
         );
-        if (Number(deps?.pending ?? 0) > 0 || Number(deps?.balance ?? 0) > 0) {
-          throw new ConflictException('Cannot deactivate location with active stock balance or pending handovers');
+        if (
+          Number(deps?.pending ?? 0) > 0 ||
+          Number(deps?.balance ?? 0) > 0 ||
+          Number(deps?.rawPending ?? 0) > 0 ||
+          Number(deps?.rawBalance ?? 0) > 0
+        ) {
+          throw new ConflictException('Cannot deactivate location with active stock balance, raw inventory, or pending handovers');
         }
       }
       const { rows: [location] } = await client.query(

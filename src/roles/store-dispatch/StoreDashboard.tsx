@@ -222,7 +222,7 @@ export function StoreDashboard() {
     const pendingCounts = countList.filter((cnt) => !cnt.approvedAt);
     const activeRacksCount = isDemoMode ? 4 : locationList.filter((loc) => loc.isActive).length;
 
-    const readyTotal = stageCounts.ready + manifestsReady.reduce((sum, m) => sum + (m.cartons || 0), 0);
+    const readyTotal = stageCounts.ready;
     const readiness = computeStoreReadiness(cartonList);
 
     return {
@@ -937,8 +937,8 @@ export function StoreDashboard() {
                 bars={[
                   { label: 'Recv', value: derived.stageCounts.pending, tone: 'warning' },
                   { label: 'Store', value: derived.stageCounts.inStore, tone: 'brand' },
-                  { label: 'Ready', value: derived.manifestsReady.length, tone: 'brand' },
-                  { label: 'Ship', value: derived.stageCounts.dispatched + derived.manifestsDispatched.length, tone: 'success' },
+                  { label: 'Ready', value: derived.stageCounts.ready, tone: 'brand' },
+                  { label: 'Ship', value: derived.stageCounts.dispatched, tone: 'success' },
                 ]}
               />
             )}

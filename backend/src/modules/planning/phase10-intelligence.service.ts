@@ -176,7 +176,7 @@ export class Phase10IntelligenceService {
   constructor(
     private readonly db: DatabaseService,
     @Optional() @Inject(AuditService) private readonly audit?: AuditService,
-  ) {}
+  ) { }
 
   async upsertSkillQualification(user: AuthenticatedUser, input: SkillQualificationInput) {
     if (!['md', 'factory-manager', 'supervisor'].includes(user.role)) {
@@ -470,36 +470,38 @@ export class Phase10IntelligenceService {
     const { rows } = await this.db.query<{
       lineId: string;
       lineName: string;
-      presentOperators: number;
+      hasWorkforcePlan?: boolean;
+      presentOperators: number | null;
       qualifiedOperators?: string;
-      shiftMinutes: number;
-      efficiencyPercent: number;
-      samPerGarment: number;
+      shiftMinutes: number | null;
+      efficiencyPercent: number | null;
+      samPerGarment: number | null;
       pendingPieces: string;
       reworkPieces: string;
       stoppedMachines: string;
     }>(
       `SELECT l.id AS "lineId", l.name AS "lineName",
-              COALESCE(wp.present_operators, 10)::int AS "presentOperators",
+              (wp.id IS NOT NULL) AS "hasWorkforcePlan",
+              wp.present_operators::int AS "presentOperators",
               COALESCE((SELECT COUNT(DISTINCT esq.profile_id)
                         FROM public.employee_skill_qualifications esq
                         JOIN public.user_assignments ua2 ON ua2.profile_id = esq.profile_id AND ua2.factory_id = esq.factory_id
                         WHERE esq.factory_id = f.id AND ua2.line_id = l.id AND ua2.is_active = true
                           AND esq.qualification_status = 'active'
                           AND esq.skill_level IN ('qualified', 'senior', 'master')), 0)::text AS "qualifiedOperators",
-              COALESCE(wp.shift_minutes, 480)::int AS "shiftMinutes",
-              COALESCE(wp.efficiency_percent, 75)::float8 AS "efficiencyPercent",
-              COALESCE((SELECT AVG(sp.total_sam)::float8 FROM public.sam_plans sp WHERE sp.factory_id = f.id), 12.0) AS "samPerGarment",
+              wp.shift_minutes::int AS "shiftMinutes",
+              wp.efficiency_percent::float8 AS "efficiencyPercent",
+              (SELECT AVG(sp.total_sam)::float8 FROM public.sam_plans sp WHERE sp.factory_id = f.id) AS "samPerGarment",
               COALESCE((SELECT SUM(brp.available) FROM public.bundle_route_progress brp
                         JOIN public.bundles b ON b.id = brp.bundle_id
                         JOIN public.job_route_steps jrs ON jrs.id = brp.step_id
                         WHERE jrs.line_id = l.id AND brp.completed_at IS NULL AND b.status = 'active'), 0)::text AS "pendingPieces",
-              COALESCE((SELECT SUM(qb.rework - qb.reworked) FROM public.bundle_quality_balances qb
+              COALESCE((SELECT SUM(GREATEST(0, qb.rework - qb.reworked)) FROM public.bundle_quality_balances qb
                         JOIN public.bundles b ON b.id = qb.bundle_id
                         JOIN public.jobs j ON j.id = b.job_id WHERE j.line_id = l.id AND b.status = 'active'), 0)::text AS "reworkPieces",
               (
-                (SELECT COUNT(*) FROM public.production_issues pi
-                 JOIN public.tailor_mappings tm ON tm.factory_id = pi.factory_id AND tm.machine_code = pi.machine_code
+                (SELECT COUNT(DISTINCT pi.id) FROM public.production_issues pi
+                 JOIN public.tailor_mappings tm ON tm.factory_id = pi.factory_id AND tm.machine_code = pi.machine_code AND tm.is_active = true
                  WHERE tm.line_id = l.id AND pi.status != 'resolved') +
                 (SELECT COUNT(*) FROM public.machine_service_schedules ms
                  WHERE ms.factory_id = f.id AND ms.line_id = l.id AND ms.maintenance_status IN ('in_maintenance', 'out_of_service'))
@@ -514,21 +516,47 @@ export class Phase10IntelligenceService {
 
     const lines = rows.map((r) => {
       const qualified = r.qualifiedOperators !== undefined ? Number(r.qualifiedOperators) : null;
-      const present = Number(r.presentOperators);
+      const present = r.presentOperators !== null && r.presentOperators !== undefined ? Number(r.presentOperators) : null;
+      const shiftMinutes = r.shiftMinutes !== null && r.shiftMinutes !== undefined ? Number(r.shiftMinutes) : null;
+      const efficiency = overrides?.efficiencyOverride ?? (r.efficiencyPercent !== null && r.efficiencyPercent !== undefined ? Number(r.efficiencyPercent) : null);
+      const sam = overrides?.samOverride ?? (r.samPerGarment !== null && r.samPerGarment !== undefined ? Number(r.samPerGarment) : null);
+      const stoppedMachines = Number(r.stoppedMachines ?? 0);
+      const pendingPieces = Number(r.pendingPieces ?? 0);
+      const reworkPieces = Number(r.reworkPieces ?? 0);
+
+      if (present === null || shiftMinutes === null || efficiency === null || sam === null || sam <= 0) {
+        return {
+          lineId: r.lineId,
+          lineName: r.lineName,
+          effectiveOperators: present !== null ? Math.max(0, present - stoppedMachines) : 0,
+          stoppedMachines,
+          productiveMinutes: 0,
+          theoreticalCapacity: null,
+          effectiveCapacity: null,
+          requiredStdMinutes: sam && sam > 0 ? Number(((pendingPieces + reworkPieces) * sam).toFixed(1)) : null,
+          loadPercent: null,
+          status: 'unavailable' as const,
+          dataQuality: 'unavailable' as const,
+          presentOperators: present,
+          verifiedQualifiedOperators: qualified,
+        };
+      }
+
       const effectiveHeadcount = qualified !== null && qualified > 0 ? Math.min(present, qualified) : present;
       const balanced = computeLineBalance({
         lineId: r.lineId,
         lineName: r.lineName,
         presentOperators: effectiveHeadcount,
-        shiftMinutes: Number(r.shiftMinutes),
-        efficiencyPercent: overrides?.efficiencyOverride ?? Number(r.efficiencyPercent),
-        samPerGarment: overrides?.samOverride ?? Number(r.samPerGarment),
-        pendingPieces: Number(r.pendingPieces),
-        reworkPieces: Number(r.reworkPieces),
-        stoppedMachines: Number(r.stoppedMachines),
+        shiftMinutes,
+        efficiencyPercent: efficiency,
+        samPerGarment: sam,
+        pendingPieces,
+        reworkPieces,
+        stoppedMachines,
       });
       return {
         ...balanced,
+        dataQuality: overrides ? ('estimated' as const) : ('actual' as const),
         presentOperators: present,
         verifiedQualifiedOperators: qualified,
       };
@@ -570,7 +598,11 @@ export class Phase10IntelligenceService {
       rateCurrency?: string | null;
     }>(
       `SELECT j.id AS "jobId", j.job_code AS "jobCode", s.name AS "styleName",
-              COALESCE(SUM(qb.rework), 0)::text AS "reworkPieces",
+              COALESCE(
+                NULLIF(SUM(ev_rw.total_rework), 0),
+                SUM(qb.rework),
+                0
+              )::text AS "reworkPieces",
               MAX(fcr.hourly_labour_rate)::text AS "effectiveHourlyRate",
               MAX(fcr.rework_minutes_default)::text AS "effectiveReworkMinutes",
               MAX(fcr.currency) AS "rateCurrency"
@@ -579,13 +611,23 @@ export class Phase10IntelligenceService {
        LEFT JOIN public.garment_styles s ON s.id = j.style_id
        LEFT JOIN public.bundles b ON b.job_id = j.id AND b.status = 'active'
        LEFT JOIN public.bundle_quality_balances qb ON qb.bundle_id = b.id
-       LEFT JOIN public.factory_cost_rates fcr
-         ON fcr.factory_id = f.id
-        AND j.start_date BETWEEN fcr.effective_from AND COALESCE(fcr.effective_to, '9999-12-31'::date)
+       LEFT JOIN LATERAL (
+         SELECT COALESCE(SUM((e.payload->>'rework')::int), 0) AS total_rework
+         FROM public.bundle_quality_events e
+         WHERE e.bundle_id = b.id AND e.action IN ('inspection', 'reinspection')
+       ) ev_rw ON true
+       LEFT JOIN LATERAL (
+         SELECT r.hourly_labour_rate, r.rework_minutes_default, r.currency
+         FROM public.factory_cost_rates r
+         WHERE r.factory_id = f.id
+           AND j.start_date BETWEEN r.effective_from AND COALESCE(r.effective_to, '9999-12-31'::date)
+         ORDER BY r.effective_from DESC
+         LIMIT 1
+       ) fcr ON true
        WHERE ${factoryScope} AND f.id = $4
        GROUP BY j.id, j.job_code, s.name
-       HAVING COALESCE(SUM(qb.rework), 0) > 0
-       ORDER BY COALESCE(SUM(qb.rework), 0) DESC
+       HAVING COALESCE(NULLIF(SUM(ev_rw.total_rework), 0), SUM(qb.rework), 0) > 0
+       ORDER BY COALESCE(NULLIF(SUM(ev_rw.total_rework), 0), SUM(qb.rework), 0) DESC
        LIMIT 100`,
       [...jobScopeParams(user), factoryId],
     );
@@ -627,6 +669,9 @@ export class Phase10IntelligenceService {
       reworkUnits: string;
       rejectedUnits: string;
       heldUnits?: string;
+      firstPassAcceptedUnits?: string | null;
+      uniqueDefectiveUnits?: string | null;
+      defectOccurrences?: string | null;
     }>(
       `SELECT COALESCE(l.name, 'Unassigned') AS "lineName",
               COALESCE(gs.name, 'Unknown') AS "styleName",
@@ -634,13 +679,39 @@ export class Phase10IntelligenceService {
               COALESCE(SUM(qb.passed), 0)::text AS "passedUnits",
               COALESCE(SUM(qb.rework), 0)::text AS "reworkUnits",
               COALESCE(SUM(qb.rejected), 0)::text AS "rejectedUnits",
-              COALESCE(SUM(qb.held), 0)::text AS "heldUnits"
+              COALESCE(SUM(qb.held), 0)::text AS "heldUnits",
+              CASE WHEN BOOL_OR(ev.has_inspection_events) THEN COALESCE(SUM(ev.first_pass_passed), 0)::text ELSE NULL END AS "firstPassAcceptedUnits",
+              CASE WHEN BOOL_OR(ev.has_inspection_events) THEN COALESCE(SUM(ev.first_pass_defective), 0)::text ELSE NULL END AS "uniqueDefectiveUnits",
+              (COALESCE(SUM(ev.total_defect_occurrences), 0) + COALESCE(SUM(meas.failed_measurements), 0))::text AS "defectOccurrences"
        FROM public.bundle_quality_balances qb
        JOIN public.bundles b ON b.id = qb.bundle_id AND b.status = 'active'
        JOIN public.jobs j ON j.id = b.job_id
        JOIN public.factories f ON f.id = j.factory_id
        LEFT JOIN public.production_lines l ON l.id = j.line_id
        LEFT JOIN public.garment_styles gs ON gs.id = j.style_id
+       LEFT JOIN LATERAL (
+         SELECT
+           COUNT(*) FILTER (WHERE e.action = 'inspection') > 0 AS has_inspection_events,
+           COALESCE(SUM((e.payload->>'passed')::int) FILTER (WHERE e.action = 'inspection'), 0) AS first_pass_passed,
+           COALESCE(SUM((e.payload->>'rework')::int + (e.payload->>'rejected')::int + COALESCE((e.payload->>'held')::int, 0)) FILTER (WHERE e.action = 'inspection'), 0) AS first_pass_defective,
+           COALESCE(SUM(
+             CASE
+               WHEN e.action IN ('inspection', 'reinspection') THEN
+                 COALESCE(
+                   (e.payload->>'defectOccurrences')::int,
+                   (e.payload->>'rework')::int + (e.payload->>'rejected')::int + COALESCE((e.payload->>'held')::int, 0)
+                 )
+               ELSE 0
+             END
+           ), 0) AS total_defect_occurrences
+         FROM public.bundle_quality_events e
+         WHERE e.bundle_id = b.id
+       ) ev ON true
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS failed_measurements
+         FROM public.bundle_measurements bm
+         WHERE bm.bundle_id = b.id AND bm.within_tolerance = false
+       ) meas ON true
        WHERE ${factoryScope} AND f.id = $4
        GROUP BY l.name, gs.name
        ORDER BY SUM(qb.rework + qb.rejected + qb.held) DESC
@@ -653,21 +724,33 @@ export class Phase10IntelligenceService {
       const rework = Number(r.reworkUnits);
       const rejected = Number(r.rejectedUnits);
       const held = Number(r.heldUnits ?? 0);
-      const defective = rework + rejected + held;
-      const firstPassAccepted = r.passedUnits !== undefined
-        ? Math.min(inspected, Math.max(0, Number(r.passedUnits)))
-        : Math.max(0, inspected - defective);
+      const fallbackDefective = rework + rejected + held;
+      const uniqueDefective =
+        r.uniqueDefectiveUnits !== undefined && r.uniqueDefectiveUnits !== null
+          ? Number(r.uniqueDefectiveUnits)
+          : fallbackDefective;
+      const firstPassAccepted =
+        r.firstPassAcceptedUnits !== undefined && r.firstPassAcceptedUnits !== null
+          ? Math.min(inspected, Math.max(0, Number(r.firstPassAcceptedUnits)))
+          : r.passedUnits !== undefined
+            ? Math.min(inspected, Math.max(0, Number(r.passedUnits)))
+            : Math.max(0, inspected - uniqueDefective);
+      const defectOccurrences =
+        r.defectOccurrences !== undefined && r.defectOccurrences !== null && Number(r.defectOccurrences) > 0
+          ? Math.max(uniqueDefective, Number(r.defectOccurrences))
+          : uniqueDefective;
       return {
         lineName: r.lineName,
         styleName: r.styleName,
         reworkUnits: rework,
         rejectedUnits: rejected,
         heldUnits: held,
+        defectOccurrences,
         ...computeDefectRates({
           inspectedUnits: inspected,
           firstPassAcceptedUnits: firstPassAccepted,
-          uniqueDefectivePieces: defective,
-          defectOccurrences: defective,
+          uniqueDefectivePieces: uniqueDefective,
+          defectOccurrences,
         }),
       };
     });
@@ -717,7 +800,7 @@ export class Phase10IntelligenceService {
 @ApiBearerAuth()
 @Controller()
 export class Phase10IntelligenceController {
-  constructor(private readonly p10: Phase10IntelligenceService) {}
+  constructor(private readonly p10: Phase10IntelligenceService) { }
 
   @Get('planning/skills')
   @RequirePermissions('CAN_VIEW_EXECUTIVE_REPORTS')

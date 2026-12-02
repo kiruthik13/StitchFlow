@@ -61,7 +61,6 @@ export class InlineQcService {
   }
 
   async listAudits(user: AuthenticatedUser, query: FactoryQuery) {
-    await this.cleanupDuplicates(query.factoryId);
     const { rows } = await this.db.query(
       `SELECT a.id, a.factory_id AS "factoryId", a.line_id AS "lineId", a.bundle_id AS "bundleId",
               a.station_name AS "stationName", a.operator_name AS "operatorName",
@@ -94,6 +93,23 @@ export class InlineQcService {
       );
       if (!factoryCheck.rowCount) throw new ForbiddenException('Factory is outside your authorized scope');
 
+      if (body.lineId) {
+        const lineOk = await client.query(
+          `SELECT 1 FROM public.production_lines WHERE id = $1 AND factory_id = $2 AND is_active = true`,
+          [body.lineId, body.factoryId],
+        );
+        if (!lineOk.rowCount) throw new BadRequestException('Production line does not belong to this factory');
+      }
+
+      if (body.bundleId) {
+        const bundleOk = await client.query(
+          `SELECT 1 FROM public.bundles b JOIN public.jobs j ON j.id = b.job_id
+           WHERE b.id = $1 AND j.factory_id = $2 AND b.status = 'active'`,
+          [body.bundleId, body.factoryId],
+        );
+        if (!bundleOk.rowCount) throw new BadRequestException('Active bundle does not belong to this factory');
+      }
+
       const status = body.defectQty > 0 ? 'alert' : 'pass';
       const { rows: [row] } = await client.query(
         `WITH recent_dup AS (
@@ -103,7 +119,9 @@ export class InlineQcService {
                   a.defect_notes AS "defectNotes", a.status, a.created_at AS "createdAt"
            FROM public.inline_qc_audits a
            WHERE a.factory_id = $1
+             AND a.inspector_id = $10
              AND COALESCE(a.line_id::text, '') = COALESCE($2::text, '')
+             AND COALESCE(a.bundle_id::text, '') = COALESCE($3::text, '')
              AND LOWER(TRIM(a.station_name)) = LOWER($4)
              AND LOWER(TRIM(a.operator_name)) = LOWER($5)
              AND a.sample_qty = $6
@@ -168,6 +186,7 @@ export class InlineQcService {
               COALESCE(q.passed, 0)::integer AS passed,
               COALESCE(q.rework, 0)::integer AS rework,
               COALESCE(q.rejected, 0)::integer AS rejected,
+              COALESCE(q.held, 0)::integer AS held,
               COALESCE(q.reworked, 0)::integer AS reworked,
               COALESCE(q.released, 0)::integer AS released,
               COALESCE((SELECT SUM(c.quantity) FROM public.bundle_cartons c WHERE c.bundle_id = b.id), 0)::integer AS packed,

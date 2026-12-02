@@ -34,7 +34,7 @@ import { ROLE_DISPLAY_NAMES } from '../../../src/core/permissions';
 
 export default function SettingsTabScreen() {
   const { tokens } = useThemeStore();
-  const { user, serverPermissions, logout } = useAuthStore();
+  const { user, serverPermissions, logout, isDemoMode } = useAuthStore();
   const { t } = useTranslation(['common', 'auth', 'production']);
   const canManageUsers =
     user?.role === 'md' ||
@@ -69,7 +69,11 @@ export default function SettingsTabScreen() {
           <AppText variant="h3" bold style={{ color: tokens.textPrimary }}>
             {t('settings')}
           </AppText>
-          <StatusBadge label={t('common:offlineDemo')} variant="warning" size="sm" />
+          {isDemoMode ? (
+            <StatusBadge label={t('common:offlineDemo')} variant="warning" size="sm" />
+          ) : (
+            <StatusBadge label={t('common:connected', { defaultValue: 'LIVE SYNC' })} variant="success" size="sm" />
+          )}
         </View>
       </View>
 
@@ -113,7 +117,7 @@ export default function SettingsTabScreen() {
           <InfoRow
             icon={<Building2 size={15} color={tokens.textSecondary} />}
             label={t('common:factory')}
-            value={user?.factoryName ?? 'Tirupur Unit 1'}
+            value={user?.factoryName ?? (isDemoMode ? 'Tirupur Unit 1' : '—')}
           />
           {user?.lineName && (
             <InfoRow
@@ -125,7 +129,7 @@ export default function SettingsTabScreen() {
           <InfoRow
             icon={<Clock size={15} color={tokens.textSecondary} />}
             label={t('common:shift')}
-            value={user?.shiftType ?? 'Day Shift (08:00 - 17:00)'}
+            value={user?.shiftType ?? (isDemoMode ? 'Day Shift (08:00 - 17:00)' : '—')}
           />
 
           <View style={[styles.metaNotice, { backgroundColor: tokens.surfaceSecondary }]}>
@@ -211,20 +215,22 @@ export default function SettingsTabScreen() {
 
           <InfoRow label={t('common:version')} value="2.0.0-release (2026.11)" />
           <InfoRow label="Environment" value="Expo 52 · React Native 0.76" />
-          <InfoRow label="Protocol" value="StitchFlow Sync v2 · Local Mock" />
-          <InfoRow label="Organization" value="Tirupur Garments Cluster" />
+          <InfoRow label="Protocol" value={isDemoMode ? 'StitchFlow Sync v2 · Local Mock' : 'StitchFlow Live Sync v2'} />
+          <InfoRow label="Organization" value={isDemoMode ? 'Tirupur Garments Cluster' : (user?.factoryName ?? '—')} />
 
-          <View style={[styles.demoBadge, { backgroundColor: tokens.warningLight, borderColor: tokens.warning }]}>
-            <AlertTriangle size={16} color={tokens.warning} style={{ marginTop: 1 }} />
-            <View style={{ flex: 1, marginLeft: spacing[2] }}>
-              <AppText variant="caption" bold style={{ color: tokens.warning }}>
-                STANDALONE DEMO MODE ACTIVE
-              </AppText>
-              <AppText variant="caption" color="secondary" style={{ marginTop: 2 }}>
-                All floor actions, QC releases, and scans modify in-memory store. Hardware scanners link via USB/BT HID in production build.
-              </AppText>
+          {isDemoMode && (
+            <View style={[styles.demoBadge, { backgroundColor: tokens.warningLight, borderColor: tokens.warning }]}>
+              <AlertTriangle size={16} color={tokens.warning} style={{ marginTop: 1 }} />
+              <View style={{ flex: 1, marginLeft: spacing[2] }}>
+                <AppText variant="caption" bold style={{ color: tokens.warning }}>
+                  STANDALONE DEMO MODE ACTIVE
+                </AppText>
+                <AppText variant="caption" color="secondary" style={{ marginTop: 2 }}>
+                  All floor actions, QC releases, and scans modify in-memory store. Hardware scanners link via USB/BT HID in production build.
+                </AppText>
+              </View>
             </View>
-          </View>
+          )}
         </AppCard>
 
         {/* Sign Out Action */}

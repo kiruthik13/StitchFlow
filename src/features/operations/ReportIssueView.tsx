@@ -59,9 +59,9 @@ export function ReportIssueView() {
   const queryClient = useQueryClient();
 
   const [category, setCategory] = useState(ISSUE_CATEGORIES[0].key);
-  const [machineNo, setMachineNo] = useState('M-L1-08');
+  const [machineNo, setMachineNo] = useState(isDemoMode ? 'M-L1-08' : '');
   const [description, setDescription] = useState('');
-  const [stoppageMinutes, setStoppageMinutes] = useState('15');
+  const [stoppageMinutes, setStoppageMinutes] = useState(isDemoMode ? '15' : '');
   const [statusFilter, setStatusFilter] = useState<'all' | 'open' | 'resolved'>('all');
 
   const issuesQuery = useQuery({

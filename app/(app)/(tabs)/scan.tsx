@@ -617,9 +617,11 @@ export default function ScanTabScreen() {
               <TouchableOpacity onPress={() => setReticleMode(m => m === '2d' ? '1d' : '2d')}>
                 <AppText variant="caption" color="brand" bold>{reticleMode === '2d' ? '1D MODE' : '2D MODE'}</AppText>
               </TouchableOpacity>
-              <TouchableOpacity onPress={() => hidScannerAdapter.sendSimulatedScan(DEMO_CODES[0])}>
-                <AppText variant="caption" color="brand" bold>HID TEST</AppText>
-              </TouchableOpacity>
+              {isDemoMode && (
+                <TouchableOpacity onPress={() => hidScannerAdapter.sendSimulatedScan(DEMO_CODES[0])}>
+                  <AppText variant="caption" color="brand" bold>HID TEST</AppText>
+                </TouchableOpacity>
+              )}
             </View>
           </View>
         </AppCard>

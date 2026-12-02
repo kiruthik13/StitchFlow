@@ -148,7 +148,16 @@ export function FMDashboard() {
           ) : undefined
         }
       >
-        <ShiftIndicator label={`${user?.factoryName ?? 'Factory Unit 1'}`} lineName={t('common:shift') + ' A'} />
+        <ShiftIndicator
+          label={user?.factoryName ?? (isDemoMode ? 'Factory Unit 1' : t('common:factory'))}
+          lineName={
+            user?.shiftType
+              ? `${t(`common:${user.shiftType}`, { defaultValue: user.shiftType })} ${t('common:shift')}`
+              : isDemoMode
+              ? t('common:shift') + ' A'
+              : t('common:shift')
+          }
+        />
 
         {!isDemoMode && live.metrics.isLoading ? (
           <DashboardSkeleton />

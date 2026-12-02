@@ -20,9 +20,20 @@ export function formatDateTime(value: string | null | undefined, fallback = '—
   }
 }
 
+export function getLocalDateIso(referenceDate: Date = new Date()): string {
+  const year = referenceDate.getFullYear();
+  const month = String(referenceDate.getMonth() + 1).padStart(2, '0');
+  const day = String(referenceDate.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export function formatDateOnly(value: string | null | undefined, fallback = '—'): string {
   if (!value) return fallback;
-  const date = new Date(value);
+  const trimmed = value.trim();
+  const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  const date = dateOnlyMatch
+    ? new Date(Number(dateOnlyMatch[1]), Number(dateOnlyMatch[2]) - 1, Number(dateOnlyMatch[3]))
+    : new Date(trimmed);
   if (Number.isNaN(date.getTime())) return String(value);
   try {
     return date.toLocaleDateString(undefined, {
@@ -31,7 +42,7 @@ export function formatDateOnly(value: string | null | undefined, fallback = '—
       year: 'numeric',
     });
   } catch {
-    return date.toISOString().slice(0, 10);
+    return dateOnlyMatch ? trimmed : date.toISOString().slice(0, 10);
   }
 }
 

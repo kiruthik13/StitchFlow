@@ -102,6 +102,13 @@ export class ProductionFloorService {
       );
       const prev = existing.rows[0];
       if (!prev) throw new NotFoundException('Production issue not found');
+      if (prev.status === 'resolved') {
+        return {
+          id: prev.id,
+          factoryId: prev.factory_id,
+          status: prev.status,
+        };
+      }
       const { rows: [row] } = await client.query(
         `UPDATE public.production_issues
          SET status = 'resolved', resolved_by = $1, resolved_at = NOW()
@@ -149,7 +156,8 @@ export class ProductionFloorService {
       const bundleCheck = await client.query(
         `SELECT 1 FROM public.bundles b
          JOIN public.jobs j ON j.id = b.job_id
-         WHERE b.id = $1 AND j.factory_id = $2 AND b.status = 'active'`,
+         WHERE b.id = $1 AND j.factory_id = $2 AND b.status = 'active' AND j.status IN ('draft', 'active')
+         FOR UPDATE OF b`,
         [body.bundleId, body.factoryId],
       );
       if (!bundleCheck.rowCount) throw new BadRequestException('Bundle does not belong to this factory');

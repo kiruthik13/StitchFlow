@@ -31,7 +31,7 @@ function colLetter(index: number): string {
   return res;
 }
 
-function buildZip(entries: Array<{ name: string; data: Buffer }>): Buffer {
+export function buildZip(entries: Array<{ name: string; data: Buffer }>): Buffer {
   const localParts: Buffer[] = [];
   const centralParts: Buffer[] = [];
   let offset = 0;
@@ -95,6 +95,14 @@ function buildZip(entries: Array<{ name: string; data: Buffer }>): Buffer {
   return Buffer.concat([...localParts, centralBuf, eocd]);
 }
 
+function sanitizeExcelSheetName(name: string): string {
+  const cleaned = name
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+    .replace(/[\\/?*[\]:]/g, ' ')
+    .trim();
+  return (cleaned || 'Report').slice(0, 31);
+}
+
 /**
  * Builds a genuine Office Open XML (.xlsx) workbook buffer (ZIP + OOXML worksheets).
  */
@@ -103,7 +111,7 @@ export function buildXlsxBuffer(
   headers: string[],
   rows: Array<Array<string | number>>,
 ): Buffer {
-  const safeSheet = escapeXml((sheetName || 'Report').slice(0, 31));
+  const safeSheet = escapeXml(sanitizeExcelSheetName(sheetName || 'Report'));
   const allRows = [headers, ...rows];
   const rowXml = allRows
     .map((cells, rIdx) => {
@@ -113,7 +121,8 @@ export function buildXlsxBuffer(
           if (typeof cell === 'number' && Number.isFinite(cell)) {
             return `<c r="${ref}" t="n"><v>${cell}</v></c>`;
           }
-          return `<c r="${ref}" t="inlineStr"><is><t>${escapeXml(String(cell ?? ''))}</t></is></c>`;
+          const rawStr = String(cell ?? '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
+          return `<c r="${ref}" t="inlineStr"><is><t>${escapeXml(rawStr)}</t></is></c>`;
         })
         .join('');
       return `<row r="${rIdx + 1}">${cellsXml}</row>`;
@@ -159,6 +168,8 @@ export function buildXlsxBuffer(
 
 function unescapeXml(value: string): string {
   return value
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
@@ -194,6 +205,7 @@ function readZipEntries(buffer: Buffer): Map<string, Buffer> {
   const files = new Map<string, Buffer>();
 
   for (let i = 0; i < totalEntries; i++) {
+    if (ptr + 46 > buffer.length) throw new Error('Corrupted XLSX ZIP central directory entry');
     if (buffer.readUInt32LE(ptr) !== 0x02014b50) break;
     const method = buffer.readUInt16LE(ptr + 10);
     const compSize = buffer.readUInt32LE(ptr + 20);
@@ -201,13 +213,22 @@ function readZipEntries(buffer: Buffer): Map<string, Buffer> {
     const extraLen = buffer.readUInt16LE(ptr + 30);
     const commentLen = buffer.readUInt16LE(ptr + 32);
     const localOffset = buffer.readUInt32LE(ptr + 42);
+    if (ptr + 46 + nameLen > buffer.length || localOffset + 30 > buffer.length) {
+      throw new Error('Corrupted XLSX ZIP entry bounds');
+    }
     const name = buffer.subarray(ptr + 46, ptr + 46 + nameLen).toString('utf8');
 
     const localNameLen = buffer.readUInt16LE(localOffset + 26);
     const localExtraLen = buffer.readUInt16LE(localOffset + 28);
     const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    if (dataStart + compSize > buffer.length) {
+      throw new Error(`Corrupted XLSX ZIP payload bounds for ${name}`);
+    }
     const compressed = buffer.subarray(dataStart, dataStart + compSize);
-    const content = method === 0 ? compressed : method === 8 ? inflateRawSync(compressed) : compressed;
+    if (method !== 0 && method !== 8) {
+      throw new Error(`Unsupported ZIP compression method ${method} for ${name}`);
+    }
+    const content = method === 0 ? compressed : inflateRawSync(compressed);
     files.set(name, content);
 
     ptr += 46 + nameLen + extraLen + commentLen;
@@ -215,8 +236,26 @@ function readZipEntries(buffer: Buffer): Map<string, Buffer> {
   return files;
 }
 
+function resolveFirstWorksheetPath(entries: Map<string, Buffer>): string {
+  const wbXml = entries.get('xl/workbook.xml')?.toString('utf8');
+  const relsXml = entries.get('xl/_rels/workbook.xml.rels')?.toString('utf8');
+  if (wbXml && relsXml) {
+    const firstSheet = /<sheet\b[^>]*r:id="([^"]+)"/.exec(wbXml);
+    if (firstSheet) {
+      const relRegex = new RegExp(`<Relationship\\b[^>]*Id="${firstSheet[1]}"[^>]*Target="([^"]+)"`, 'i');
+      const relAltRegex = new RegExp(`<Relationship\\b[^>]*Target="([^"]+)"[^>]*Id="${firstSheet[1]}"`, 'i');
+      const target = relRegex.exec(relsXml)?.[1] ?? relAltRegex.exec(relsXml)?.[1];
+      if (target) {
+        const clean = target.replace(/^\/+/, '');
+        return clean.startsWith('xl/') ? clean : `xl/${clean}`;
+      }
+    }
+  }
+  return 'xl/worksheets/sheet1.xml';
+}
+
 /**
- * Independent OOXML (.xlsx) parser reading sharedStrings and sheet1 XML from ZIP archive.
+ * Independent OOXML (.xlsx) parser reading sharedStrings and the first worksheet XML from ZIP archive.
  */
 export function parseXlsxBuffer(buffer: Buffer): string[][] {
   const entries = readZipEntries(buffer);
@@ -225,29 +264,35 @@ export function parseXlsxBuffer(buffer: Buffer): string[][] {
   if (sharedStringsXml) {
     const siMatches = sharedStringsXml.matchAll(/<si>([\s\S]*?)<\/si>/g);
     for (const m of siMatches) {
-      const parts = Array.from(m[1].matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)).map((t) => unescapeXml(t[1]));
+      const withoutRuby = m[1].replace(/<rPh\b[^>]*>[\s\S]*?<\/rPh>/g, '');
+      const parts = Array.from(withoutRuby.matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)).map((t) => unescapeXml(t[1]));
       sharedStrings.push(parts.join(''));
     }
   }
 
-  const sheetXml = entries.get('xl/worksheets/sheet1.xml')?.toString('utf8');
-  if (!sheetXml) throw new Error('XLSX workbook does not contain xl/worksheets/sheet1.xml');
+  const sheetPath = resolveFirstWorksheetPath(entries);
+  const sheetXml = (entries.get(sheetPath) ?? entries.get('xl/worksheets/sheet1.xml'))?.toString('utf8');
+  if (!sheetXml) throw new Error(`XLSX workbook does not contain ${sheetPath}`);
 
   const rows: string[][] = [];
-  for (const rowMatch of sheetXml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)) {
+  for (const rowMatch of sheetXml.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g)) {
+    const rowBody = rowMatch[2] ?? '';
+    if (!rowBody) continue;
     const rowCells: string[] = [];
-    for (const cellMatch of rowMatch[1].matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>/g)) {
+    for (const cellMatch of rowBody.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
       const attrs = cellMatch[1];
-      const body = cellMatch[2];
+      const body = cellMatch[2] ?? '';
       const refMatch = /\br="([^"]+)"/.exec(attrs);
       const typeMatch = /\bt="([^"]+)"/.exec(attrs);
       const colIdx = refMatch ? colIndexFromRef(refMatch[1]) : rowCells.length;
       const cellType = typeMatch ? typeMatch[1] : 'n';
 
       let value = '';
-      if (cellType === 'inlineStr') {
-        const tMatch = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/.exec(body);
-        value = tMatch ? unescapeXml(tMatch[1]) : '';
+      if (!body) {
+        value = '';
+      } else if (cellType === 'inlineStr') {
+        const tMatches = Array.from(body.matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)).map((t) => unescapeXml(t[1]));
+        value = tMatches.join('');
       } else {
         const vMatch = /<v>([\s\S]*?)<\/v>/.exec(body);
         const rawVal = vMatch ? unescapeXml(vMatch[1]) : '';

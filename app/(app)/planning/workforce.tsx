@@ -26,11 +26,12 @@ interface LiveWorkforceLine {
   lineId: string;
   lineName: string;
   lineCode: string;
-  plannedOperators: number;
-  presentOperators: number;
-  helpersCount: number;
-  shiftMinutes: number;
-  efficiencyPercent: number;
+  hasPlan?: boolean;
+  plannedOperators: number | null;
+  presentOperators: number | null;
+  helpersCount: number | null;
+  shiftMinutes: number | null;
+  efficiencyPercent: number | null;
 }
 
 export default function WorkforceScreen() {
@@ -49,18 +50,23 @@ export default function WorkforceScreen() {
   });
 
   const rebalanceLine = useMutation({
-    mutationFn: (item: LiveWorkforceLine) => apiRequest('/planning/workforce', {
-      method: 'PUT',
-      body: JSON.stringify({
-        factoryId,
-        lineId: item.lineId,
-        plannedOperators: item.plannedOperators,
-        presentOperators: Math.min(item.plannedOperators, item.presentOperators + 1),
-        helpersCount: item.helpersCount + 1,
-        shiftMinutes: item.shiftMinutes,
-        efficiencyPercent: item.efficiencyPercent,
-      }),
-    }),
+    mutationFn: (item: LiveWorkforceLine) => {
+      const planned = item.plannedOperators ?? 0;
+      const present = item.presentOperators ?? 0;
+      const helpers = item.helpersCount ?? 0;
+      return apiRequest('/planning/workforce', {
+        method: 'PUT',
+        body: JSON.stringify({
+          factoryId,
+          lineId: item.lineId,
+          plannedOperators: planned,
+          presentOperators: Math.min(planned, present + 1),
+          helpersCount: helpers + 1,
+          shiftMinutes: item.shiftMinutes ?? 480,
+          efficiencyPercent: item.efficiencyPercent ?? 80,
+        }),
+      });
+    },
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['workforce-plans', user?.id, factoryId] }),
     onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
   });
@@ -70,6 +76,7 @@ export default function WorkforceScreen() {
         lineId: d.id,
         lineName: d.line,
         lineCode: d.id,
+        hasPlan: true,
         plannedOperators: d.planned,
         presentOperators: d.present,
         helpersCount: d.helpers,
@@ -82,9 +89,12 @@ export default function WorkforceScreen() {
         subtitle: w.lineCode,
       }));
 
-  const totalPlanned = lines.reduce((s, l) => s + l.plannedOperators, 0);
-  const totalPresent = lines.reduce((s, l) => s + l.presentOperators, 0);
-  const totalAbsentees = Math.max(0, totalPlanned - totalPresent);
+  const totalPlanned = lines.reduce((s, l) => s + (l.plannedOperators ?? 0), 0);
+  const totalPresent = lines.reduce((s, l) => s + (l.presentOperators ?? 0), 0);
+  const totalAbsentees = lines.reduce(
+    (s, l) => s + (l.plannedOperators !== null && l.presentOperators !== null ? Math.max(0, l.plannedOperators - l.presentOperators) : 0),
+    0,
+  );
   const avgEff = computeWeightedLineEfficiency(lines);
 
   return (
@@ -116,7 +126,11 @@ export default function WorkforceScreen() {
         {!isDemoMode && workforceQuery.isLoading && <AppText>{t('common:loading')}</AppText>}
 
         {lines.map((item) => {
-          const gap = Math.max(0, item.plannedOperators - item.presentOperators);
+          const configured =
+            item.plannedOperators !== null &&
+            item.presentOperators !== null &&
+            item.efficiencyPercent !== null;
+          const gap = configured ? Math.max(0, item.plannedOperators! - item.presentOperators!) : 0;
           return (
             <AppCard key={item.lineId} padding={spacing[4]} style={{ marginBottom: spacing[2] }}>
               <View style={styles.lineHeader}>
@@ -125,8 +139,8 @@ export default function WorkforceScreen() {
                   <AppText variant="caption" color="secondary">{item.subtitle}</AppText>
                 </View>
                 <StatusBadge
-                  label={gap > 2 ? 'UNDERSTAFFED' : 'BALANCED'}
-                  variant={gap > 2 ? 'danger' : 'success'}
+                  label={!configured ? 'UNCONFIGURED' : gap > 2 ? 'UNDERSTAFFED' : 'BALANCED'}
+                  variant={!configured ? 'neutral' : gap > 2 ? 'danger' : 'success'}
                   size="sm"
                 />
               </View>
@@ -134,21 +148,34 @@ export default function WorkforceScreen() {
               <View style={[styles.statsRow, { marginTop: spacing[3] }]}>
                 <View style={{ flex: 1 }}>
                   <AppText variant="caption" color="secondary">Operators</AppText>
-                  <AppText variant="label" bold>{item.presentOperators}/{item.plannedOperators}</AppText>
+                  <AppText variant="label" bold>
+                    {configured ? `${item.presentOperators}/${item.plannedOperators}` : '—'}
+                  </AppText>
                 </View>
                 <View style={{ flex: 1 }}>
                   <AppText variant="caption" color="secondary">Helpers</AppText>
-                  <AppText variant="label" bold>{item.helpersCount}</AppText>
+                  <AppText variant="label" bold>{item.helpersCount ?? '—'}</AppText>
                 </View>
                 <View style={{ flex: 1 }}>
                   <AppText variant="caption" color="secondary">Eff.</AppText>
-                  <AppText variant="label" bold style={{ color: item.efficiencyPercent >= 80 ? tokens.success : tokens.warning }}>
-                    {item.efficiencyPercent}%
+                  <AppText
+                    variant="label"
+                    bold
+                    style={{
+                      color:
+                        item.efficiencyPercent === null
+                          ? tokens.textSecondary
+                          : item.efficiencyPercent >= 80
+                          ? tokens.success
+                          : tokens.warning,
+                    }}
+                  >
+                    {item.efficiencyPercent !== null ? `${item.efficiencyPercent}%` : '—'}
                   </AppText>
                 </View>
               </View>
 
-              {gap > 0 && (
+              {configured && gap > 0 && (
                 <View style={{ marginTop: spacing[3] }}>
                   <AppButton
                     title={`+1 (${gap})`}

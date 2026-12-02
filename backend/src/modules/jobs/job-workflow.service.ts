@@ -80,7 +80,7 @@ export class JobWorkflowService {
     return this.db.withTransaction(async client => {
       const job = await this.lockJob(client, user, jobId);
       const previous = await client.query(`
-        ${bundleProjection} WHERE j.id = $1 AND b.request_id = $2`, [jobId, input.requestId]);
+        ${bundleProjection} WHERE j.id = $1 AND b.request_id = $2 AND b.status = 'active'`, [jobId, input.requestId]);
       const bundle = previous.rows[0];
       if (bundle) {
         if (bundle.size !== size || bundle.color !== color || bundle.quantity !== input.quantity) {
@@ -146,6 +146,22 @@ export class JobWorkflowService {
           ), 0))
         END::integer AS "completedQty",
         CASE
+          WHEN $6::boolean THEN LEAST(b.quantity, GREATEST(
+            COALESCE((
+              SELECT SUM(bse.quantity)::integer
+              FROM public.bundle_stage_events bse
+              JOIN public.job_route_steps s ON s.id = bse.step_id
+              WHERE bse.bundle_id = b.id AND bse.actor_id = $3 AND s.role_code = 'operator'
+            ), 0),
+            COALESCE((
+              SELECT SUM(ce.quantity)::integer
+              FROM public.cutting_output_events ce
+              WHERE ce.bundle_id = b.id AND ce.actor_id = $3
+            ), 0)
+          ))
+          ELSE NULL::integer
+        END AS "personalCompletedQty",
+        CASE
           WHEN NOT $6::boolean OR EXISTS (
             SELECT 1 FROM public.job_quality_assignments qa
             JOIN public.user_assignments a ON a.id = qa.assignment_id AND a.is_active
@@ -159,7 +175,15 @@ export class JobWorkflowService {
           JOIN public.job_route_steps s ON s.id = p.step_id
           WHERE p.bundle_id = b.id AND p.completed_at IS NULL
           ORDER BY s.ordinal ASC LIMIT 1
-        ), CASE WHEN COALESCE(qb.inspected, 0) < b.quantity THEN 'QC' ELSE 'Packing' END) AS "currentStage",
+        ), CASE
+          WHEN COALESCE(qb.inspected, 0) < b.quantity
+            OR COALESCE(qb.held, 0) > 0
+            OR COALESCE(qb.reworked, 0) > 0
+            OR COALESCE(qb.rework, 0) > 0
+            OR COALESCE(qb.released, 0) < COALESCE(qb.passed, 0)
+          THEN 'QC'
+          ELSE 'Packing'
+        END) AS "currentStage",
         CASE
           WHEN (
             NOT $6::boolean OR EXISTS (
@@ -168,11 +192,21 @@ export class JobWorkflowService {
               WHERE qa.job_id = j.id AND a.profile_id = $3 AND qa.duty = 'rework'
             )
           ) AND GREATEST(0, COALESCE(qb.rework, 0) - COALESCE(qb.reworked, 0)) > 0 THEN 'rework'
-          WHEN EXISTS (SELECT 1 FROM public.bundle_cartons c WHERE c.bundle_id = b.id) THEN 'packed'
+          WHEN COALESCE(qb.released, 0) > 0
+            AND COALESCE(qb.inspected, 0) >= b.quantity
+            AND COALESCE(qb.rework, 0) = 0
+            AND COALESCE(qb.held, 0) = 0
+            AND COALESCE((SELECT SUM(c.quantity) FROM public.bundle_cartons c WHERE c.bundle_id = b.id), 0) >= COALESCE(qb.released, 0)
+          THEN 'packed'
           WHEN NOT EXISTS (
             SELECT 1 FROM public.bundle_route_progress p WHERE p.bundle_id = b.id AND p.completed_at IS NULL
           ) AND EXISTS (SELECT 1 FROM public.job_route_steps s WHERE s.job_id = j.id)
-            AND COALESCE(qb.inspected, 0) < b.quantity THEN 'qc-pending'
+            AND (
+              COALESCE(qb.inspected, 0) < b.quantity
+              OR COALESCE(qb.held, 0) > 0
+              OR COALESCE(qb.reworked, 0) > 0
+              OR COALESCE(qb.released, 0) < COALESCE(qb.passed, 0)
+            ) THEN 'qc-pending'
           ELSE 'sewing'
         END AS status
       FROM public.bundles b
@@ -221,6 +255,8 @@ export class JobWorkflowService {
                 'inspected', qb.inspected,
                 'passed', qb.passed,
                 'rework', qb.rework,
+                'reworked', qb.reworked,
+                'held', qb.held,
                 'rejected', qb.rejected,
                 'released', qb.released
               ) ELSE NULL END AS "qcBalance"
@@ -233,7 +269,7 @@ export class JobWorkflowService {
        LEFT JOIN public.departments d ON d.id = l.department_id
        LEFT JOIN public.units u ON u.id = d.unit_id
        LEFT JOIN public.bundle_quality_balances qb ON qb.bundle_id = b.id
-       WHERE ${jobReadScope} AND UPPER(b.barcode) = ANY($4::text[])
+       WHERE ${jobReadScope} AND UPPER(b.barcode) = ANY($4::text[]) AND b.status = 'active'
        LIMIT 1`,
       [...jobScopeParams(user), upperCandidates],
     );

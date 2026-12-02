@@ -89,9 +89,11 @@ export class ShipmentsService {
         FROM public.shipment_manifests m WHERE m.created_by = $1 AND m.request_id = $2`,
         [user.id, input.requestId]);
       if (previous) {
-        if (previous.factory_id !== input.factoryId || [previous.carrier, previous.vehicle, previous.seal, previous.destination]
+        const prevCartons = (previous.carton_ids ?? []).map((id: string) => id.toLowerCase()).sort();
+        const reqCartons = [...input.cartonIds].map((id) => id.toLowerCase()).sort();
+        if (previous.factory_id.toLowerCase() !== input.factoryId.toLowerCase() || [previous.carrier, previous.vehicle, previous.seal, previous.destination]
           .some((value, index) => value !== fields[index])
-          || JSON.stringify(previous.carton_ids) !== JSON.stringify([...input.cartonIds].sort())) {
+          || JSON.stringify(prevCartons) !== JSON.stringify(reqCartons)) {
           throw new ConflictException('Shipment request ID was already used');
         }
         return previous;
@@ -144,11 +146,15 @@ export class ShipmentsService {
           UPDATE public.shipment_manifests SET approved_by = $2, approved_at = now() WHERE id = $1 RETURNING *`, [id, user.id]);
       if (execute) {
         // Write one dispatch record per carton so the existing job-closing reconciliation remains authoritative.
-        await client.query(`
+        const { rowCount: dispatchedCount } = await client.query(`
           INSERT INTO public.carton_dispatch (carton_id, approved_by, approved_at, dispatched_by, dispatched_at, gate_pass)
           SELECT mc.carton_id, $2, $3, $4, $5, gen_random_uuid()
-          FROM public.shipment_manifest_cartons mc WHERE mc.manifest_id = $1`,
+          FROM public.shipment_manifest_cartons mc WHERE mc.manifest_id = $1
+          ON CONFLICT (carton_id) DO NOTHING`,
           [id, manifest.approved_by, manifest.approved_at, user.id, saved.dispatched_at]);
+        if ((dispatchedCount ?? 0) !== cartons.length) {
+          throw new ConflictException('One or more cartons were already dispatched outside this manifest');
+        }
       }
       await this.log(client, user, manifest.factory_id, id, execute ? 'SHIPMENT_DISPATCHED' : 'SHIPMENT_APPROVED',
         { cartons: cartons.length });

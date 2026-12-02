@@ -65,13 +65,13 @@ interface LiveBottleneck {
 interface DeliveryPrediction {
   jobId: string;
   jobCode: string;
-  dailyCapacity: number;
+  dailyCapacity: number | null;
   effectiveLoad: number;
-  workingDaysNeeded: number;
-  predictedDate: string;
+  workingDaysNeeded: number | null;
+  predictedDate: string | null;
   targetDate: string;
-  daysDelta: number;
-  riskLevel: 'on-track' | 'at-risk' | 'delayed';
+  daysDelta: number | null;
+  riskLevel: 'on-track' | 'at-risk' | 'delayed' | 'unavailable';
 }
 
 export default function BottleneckAnalyticsScreen() {
@@ -211,21 +211,29 @@ export default function BottleneckAnalyticsScreen() {
               <StructuredRecordCard
                 key={p.jobId}
                 code={p.jobCode}
-                title={`Predicted: ${formatDateOnly(p.predictedDate)}`}
+                title={p.predictedDate ? `Predicted: ${formatDateOnly(p.predictedDate)}` : 'Prediction Unavailable'}
                 status={{
                   label: p.riskLevel.toUpperCase(),
-                  variant: p.riskLevel === 'delayed' ? 'danger' : p.riskLevel === 'at-risk' ? 'warning' : 'success',
+                  variant:
+                    p.riskLevel === 'unavailable'
+                      ? 'neutral'
+                      : p.riskLevel === 'delayed'
+                      ? 'danger'
+                      : p.riskLevel === 'at-risk'
+                      ? 'warning'
+                      : 'success',
                   dot: true,
                 }}
                 fields={[
                   { label: 'Target Date', value: formatDateOnly(p.targetDate) },
-                  { label: 'Daily Capacity', value: `${p.dailyCapacity} pcs/day`, mono: true },
+                  { label: 'Daily Capacity', value: p.dailyCapacity !== null ? `${p.dailyCapacity} pcs/day` : '—', mono: true },
                   { label: 'Remaining Load', value: formatQuantity(p.effectiveLoad), mono: true },
+                  { label: 'Working Days', value: p.workingDaysNeeded !== null ? `${p.workingDaysNeeded} days` : '—', mono: true },
                   {
                     label: 'Schedule Delta',
-                    value: `${p.daysDelta > 0 ? '+' : ''}${p.daysDelta} days`,
+                    value: p.daysDelta !== null ? `${p.daysDelta > 0 ? '+' : ''}${p.daysDelta} days` : '—',
                     mono: true,
-                    tone: p.daysDelta > 0 ? 'danger' : 'success',
+                    tone: p.daysDelta !== null && p.daysDelta > 0 ? 'danger' : 'success',
                   },
                 ]}
               />

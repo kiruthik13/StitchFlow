@@ -63,7 +63,7 @@ export default function PhysicalStockCountScreen() {
                 <View style={{ alignItems: 'flex-end' }}>
                   <AppText variant="caption" color="secondary">Discrepancy</AppText>
                   <AppText variant="label" mono bold style={{ color: diff === 0 ? tokens.success : tokens.danger }}>
-                    {diff === 0 ? 'MATCH' : `${diff} ${item.unit}`}
+                    {diff === 0 ? 'MATCH' : `${diff > 0 ? '+' : ''}${diff} ${item.unit}`}
                   </AppText>
                 </View>
               </View>

@@ -111,7 +111,7 @@ export function SupervisorDashboard() {
   return (
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
       <DashboardHeader
-        subtitle={`${user?.lineName ?? 'Line 1'} · ${user?.factoryName ?? 'Factory'}`}
+        subtitle={`${user?.lineName ?? (isDemoMode ? 'Line 1' : t('common:line'))} · ${user?.factoryName ?? t('common:factory')}`}
         unreadCount={(m?.rework ?? 0) + openIssues.length}
       />
 
@@ -134,7 +134,7 @@ export function SupervisorDashboard() {
           ) : undefined
         }
       >
-        <ShiftIndicator label={`${t('common:roles.supervisor')}`} lineName={user?.lineName ?? 'Line 1'} />
+        <ShiftIndicator label={`${t('common:roles.supervisor')}`} lineName={user?.lineName ?? (isDemoMode ? 'Line 1' : t('common:line'))} />
 
         {!isDemoMode && live.metrics.isLoading ? (
           <DashboardSkeleton />

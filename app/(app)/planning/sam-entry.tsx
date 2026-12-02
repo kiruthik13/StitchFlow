@@ -41,11 +41,11 @@ export default function SamEntryScreen() {
 
   const [selectedDemoStyle, setSelectedDemoStyle] = useState(STYLES[0]);
   const [selectedLiveStyleId, setSelectedLiveStyleId] = useState<string | null>(null);
-  const [collarSam, setCollarSam] = useState('2.8');
-  const [sleeveSam, setSleeveSam] = useState('3.4');
-  const [frontSam, setFrontSam] = useState('4.2');
-  const [hemSam, setHemSam] = useState('1.5');
-  const [assemblySam, setAssemblySam] = useState('2.6');
+  const [collarSam, setCollarSam] = useState(isDemoMode ? '2.8' : '');
+  const [sleeveSam, setSleeveSam] = useState(isDemoMode ? '3.4' : '');
+  const [frontSam, setFrontSam] = useState(isDemoMode ? '4.2' : '');
+  const [hemSam, setHemSam] = useState(isDemoMode ? '1.5' : '');
+  const [assemblySam, setAssemblySam] = useState(isDemoMode ? '2.6' : '');
 
   const stylesQuery = useQuery({
     queryKey: ['sam-styles', user?.id, factoryId],
@@ -61,12 +61,16 @@ export default function SamEntryScreen() {
 
   const activeStyleId = selectedLiveStyleId ?? stylesQuery.data?.[0]?.id ?? null;
 
+  const safeSamPart = (val: string) => {
+    const parsed = parseFloat(val || '0');
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  };
   const totalSamNum =
-    (parseFloat(collarSam || '0') || 0) +
-    (parseFloat(sleeveSam || '0') || 0) +
-    (parseFloat(frontSam || '0') || 0) +
-    (parseFloat(hemSam || '0') || 0) +
-    (parseFloat(assemblySam || '0') || 0);
+    safeSamPart(collarSam) +
+    safeSamPart(sleeveSam) +
+    safeSamPart(frontSam) +
+    safeSamPart(hemSam) +
+    safeSamPart(assemblySam);
   const totalSam = totalSamNum.toFixed(1);
   const targetPcsPerHour = computeSamHourlyPace(totalSamNum, 100) ?? 0;
 

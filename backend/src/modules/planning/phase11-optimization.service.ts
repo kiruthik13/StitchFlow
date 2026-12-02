@@ -34,6 +34,7 @@ import {
 import { randomUUID } from 'crypto';
 import { CurrentUser, RequirePermissions } from '../../common/decorators/auth.decorators';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
+import { convertToBaseUnit } from '../../common/utilities/production-math';
 import { DatabaseService } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { factoryScope, jobScopeParams } from '../jobs/jobs.service';
@@ -327,16 +328,26 @@ export class Phase11OptimizationService {
       lastReportedAt: string | null;
     }>(
       `SELECT l.id AS "lineId", l.name AS "lineName",
-              COUNT(*) FILTER (WHERE pi.status != 'resolved')::text AS "openIssues",
-              COUNT(*) FILTER (WHERE pi.status = 'resolved')::text AS "resolvedIssues",
-              COALESCE(SUM(EXTRACT(EPOCH FROM (COALESCE(pi.resolved_at, now()) - pi.created_at)) / 3600.0), 0)::numeric(10,2)::text AS "totalDowntimeHours",
+              COUNT(DISTINCT pi.id) FILTER (WHERE pi.status != 'resolved')::text AS "openIssues",
+              COUNT(DISTINCT pi.id) FILTER (WHERE pi.status = 'resolved')::text AS "resolvedIssues",
+              COALESCE(
+                (SELECT SUM(EXTRACT(EPOCH FROM (COALESCE(p2.resolved_at, now()) - p2.created_at)) / 3600.0)
+                 FROM public.production_issues p2
+                 WHERE p2.factory_id = f.id
+                   AND p2.machine_code IN (
+                     SELECT DISTINCT tm2.machine_code
+                     FROM public.tailor_mappings tm2
+                     WHERE tm2.factory_id = f.id AND tm2.line_id = l.id AND tm2.is_active = true
+                   )),
+                0
+              )::numeric(10,2)::text AS "totalDowntimeHours",
               MAX(pi.created_at)::text AS "lastReportedAt"
        FROM public.production_lines l
        JOIN public.factories f ON f.id = l.factory_id
        LEFT JOIN public.tailor_mappings tm ON tm.factory_id = f.id AND tm.line_id = l.id AND tm.is_active = true
        LEFT JOIN public.production_issues pi ON pi.factory_id = f.id AND pi.machine_code = tm.machine_code
        WHERE ${factoryScope} AND f.id = $4 AND l.is_active = true
-       GROUP BY l.id, l.name
+       GROUP BY l.id, l.name, f.id
        ORDER BY l.name ASC`,
       [...jobScopeParams(user), factoryId],
     );
@@ -367,11 +378,13 @@ export class Phase11OptimizationService {
       baseUnit: string;
       receivedQty: string;
       issuedQty: string;
+      currentStock?: string;
       jobCode: string | null;
     }>(
       `SELECT rm.id AS "materialId", rm.sku, rm.name, rm.base_unit AS "baseUnit",
-              COALESCE(SUM(CASE WHEN m.movement = 'receipt' THEN m.quantity ELSE 0 END), 0)::text AS "receivedQty",
-              COALESCE(SUM(CASE WHEN m.movement = 'issue' THEN m.quantity ELSE 0 END), 0)::text AS "issuedQty",
+              COALESCE(SUM(CASE WHEN m.movement IN ('receipt', 'transfer-in', 'transfer-return') THEN m.quantity ELSE 0 END), 0)::text AS "receivedQty",
+              COALESCE(SUM(CASE WHEN m.movement IN ('issue', 'transfer-out') THEN m.quantity ELSE 0 END), 0)::text AS "issuedQty",
+              COALESCE(SUM(CASE WHEN m.movement IN ('receipt', 'transfer-in', 'adjust-in', 'transfer-return') THEN m.quantity ELSE -m.quantity END), 0)::text AS "currentStock",
               MAX(m.reference) AS "jobCode"
        FROM public.raw_materials rm
        JOIN public.factories f ON f.organization_id = rm.organization_id
@@ -389,6 +402,7 @@ export class Phase11OptimizationService {
         ...r,
         receivedQty: Number(r.receivedQty),
         issuedQty: Number(r.issuedQty),
+        currentStock: r.currentStock !== undefined ? Number(r.currentStock) : Number(r.receivedQty) - Number(r.issuedQty),
         lineageStatus: r.jobCode ? 'linked' : 'incomplete_lineage',
       })),
     };
@@ -1188,12 +1202,83 @@ export class Phase11OptimizationService {
       );
       if (!fac) throw new ForbiddenException('Factory is outside your authorized scope');
 
+      const { rows: [existing] } = await client.query<{
+        id: string;
+        factoryId: string;
+        bundleId: string;
+        materialMovementId: string;
+        fabricLotCode: string;
+        allocatedQuantity: number;
+        measurementUnit: string;
+      }>(
+        `SELECT id, factory_id AS "factoryId", bundle_id AS "bundleId", material_movement_id AS "materialMovementId",
+                fabric_lot_code AS "fabricLotCode", allocated_quantity::float8 AS "allocatedQuantity",
+                measurement_unit AS "measurementUnit"
+         FROM public.bundle_fabric_lots WHERE recorded_by = $1 AND request_id = $2`,
+        [user.id, input.requestId],
+      );
+      if (existing) {
+        if (
+          existing.factoryId.toLowerCase() !== input.factoryId.toLowerCase() ||
+          existing.bundleId.toLowerCase() !== input.bundleId.toLowerCase() ||
+          existing.materialMovementId.toLowerCase() !== input.materialMovementId.toLowerCase() ||
+          existing.allocatedQuantity !== input.allocatedQuantity ||
+          existing.measurementUnit !== input.measurementUnit
+        ) {
+          throw new ConflictException('Request ID already refers to a different fabric lot allocation');
+        }
+        return existing;
+      }
+
+      const { rows: [mov] } = await client.query<{ quantity: string; baseUnit: string; movement: string }>(
+        `SELECT m.quantity::text, rm.base_unit AS "baseUnit", m.movement
+         FROM public.raw_material_movements m
+         JOIN public.raw_materials rm ON rm.id = m.material_id
+         JOIN public.storage_locations sl ON sl.id = m.location_id
+         WHERE m.id = $1 AND sl.factory_id = $2
+         FOR UPDATE OF m`,
+        [input.materialMovementId, input.factoryId],
+      );
+      if (!mov || mov.movement !== 'issue') {
+        throw new BadRequestException('Fabric lot allocation requires an active issue movement in this factory');
+      }
+
+      let convertedBaseQty: number;
+      try {
+        convertedBaseQty = convertToBaseUnit(input.allocatedQuantity, input.measurementUnit, mov.baseUnit);
+      } catch (err) {
+        throw new BadRequestException(err instanceof Error ? err.message : 'Incompatible measurement unit');
+      }
+
+      const { rows: [bundleOk] } = await client.query<{ id: string }>(
+        `SELECT b.id FROM public.bundles b JOIN public.jobs j ON j.id = b.job_id
+         WHERE b.id = $1 AND j.factory_id = $2 AND b.status = 'active'`,
+        [input.bundleId, input.factoryId],
+      );
+      if (!bundleOk) {
+        throw new NotFoundException('Active bundle not found in this factory');
+      }
+
+      const { rows: existingAllocs } = await client.query<{ allocatedQuantity: string; measurementUnit: string }>(
+        `SELECT bfl.allocated_quantity::text AS "allocatedQuantity", bfl.measurement_unit AS "measurementUnit"
+         FROM public.bundle_fabric_lots bfl
+         JOIN public.bundles b ON b.id = bfl.bundle_id
+         WHERE bfl.material_movement_id = $1 AND b.status = 'active'`,
+        [input.materialMovementId],
+      );
+      const alreadyAllocatedBase = existingAllocs.reduce(
+        (sum, a) => sum + convertToBaseUnit(Number(a.allocatedQuantity), a.measurementUnit, mov.baseUnit),
+        0,
+      );
+      if (alreadyAllocatedBase + convertedBaseQty > Number(mov.quantity) + 1e-6) {
+        throw new ConflictException('Fabric lot allocation exceeds available issued material balance');
+      }
+
       const { rows: [created] } = await client.query(
         `INSERT INTO public.bundle_fabric_lots (
            factory_id, bundle_id, material_movement_id, cutting_output_event_id,
            fabric_lot_code, roll_code, allocated_quantity, measurement_unit, recorded_by, request_id
          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-         ON CONFLICT (recorded_by, request_id) DO UPDATE SET fabric_lot_code = EXCLUDED.fabric_lot_code
          RETURNING id, factory_id AS "factoryId", bundle_id AS "bundleId", material_movement_id AS "materialMovementId",
                    fabric_lot_code AS "fabricLotCode", roll_code AS "rollCode",
                    allocated_quantity::float8 AS "allocatedQuantity", measurement_unit AS "measurementUnit",
@@ -1205,8 +1290,8 @@ export class Phase11OptimizationService {
           input.cuttingOutputEventId ?? null,
           input.fabricLotCode.trim(),
           input.rollCode?.trim() ?? null,
-          input.allocatedQuantity,
-          input.measurementUnit,
+          convertedBaseQty,
+          mov.baseUnit,
           user.id,
           input.requestId,
         ],
@@ -1338,6 +1423,8 @@ export class Phase11OptimizationService {
       passed: string;
       rework: string;
       rejected: string;
+      held?: string;
+      released?: string;
       packed: string;
       dispatched: string;
       openIssues: string;
@@ -1350,17 +1437,22 @@ export class Phase11OptimizationService {
          COALESCE(SUM(qb.passed), 0)::text AS passed,
          COALESCE(SUM(qb.rework), 0)::text AS rework,
          COALESCE(SUM(qb.rejected), 0)::text AS rejected,
+         COALESCE(SUM(qb.held), 0)::text AS held,
+         COALESCE(SUM(qb.released), 0)::text AS released,
          COALESCE((SELECT SUM(c.quantity) FROM public.bundle_cartons c
                    JOIN public.bundles b2 ON b2.id = c.bundle_id
                    JOIN public.jobs j2 ON j2.id = b2.job_id
-                   WHERE j2.organization_id = $1 AND ($4::uuid IS NULL OR j2.factory_id = $4)), 0)::text AS packed,
+                   JOIN public.factories f ON f.id = j2.factory_id
+                   WHERE ${factoryScope} AND ($4::uuid IS NULL OR j2.factory_id = $4)), 0)::text AS packed,
          COALESCE((SELECT SUM(c.quantity) FROM public.bundle_cartons c
                    JOIN public.carton_dispatch d ON d.carton_id = c.id AND d.dispatched_at IS NOT NULL
                    JOIN public.bundles b2 ON b2.id = c.bundle_id
                    JOIN public.jobs j2 ON j2.id = b2.job_id
-                   WHERE j2.organization_id = $1 AND ($4::uuid IS NULL OR j2.factory_id = $4)), 0)::text AS dispatched,
+                   JOIN public.factories f ON f.id = j2.factory_id
+                   WHERE ${factoryScope} AND ($4::uuid IS NULL OR j2.factory_id = $4)), 0)::text AS dispatched,
          COALESCE((SELECT COUNT(*) FROM public.production_issues pi
-                   WHERE pi.status != 'resolved' AND ($4::uuid IS NULL OR pi.factory_id = $4)), 0)::text AS "openIssues"
+                   JOIN public.factories f ON f.id = pi.factory_id
+                   WHERE ${factoryScope} AND pi.status != 'resolved' AND ($4::uuid IS NULL OR pi.factory_id = $4)), 0)::text AS "openIssues"
        FROM public.jobs j
        JOIN public.factories f ON f.id = j.factory_id
        LEFT JOIN public.bundles b ON b.job_id = j.id AND b.status = 'active'
@@ -1381,6 +1473,8 @@ export class Phase11OptimizationService {
         passed: Number(stats?.passed ?? 0),
         rework: Number(stats?.rework ?? 0),
         rejected: Number(stats?.rejected ?? 0),
+        held: Number(stats?.held ?? 0),
+        released: Number(stats?.released ?? 0),
       },
       packed: Number(stats?.packed ?? 0),
       dispatched: Number(stats?.dispatched ?? 0),

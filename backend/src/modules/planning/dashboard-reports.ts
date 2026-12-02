@@ -63,6 +63,12 @@ export function csvCell(value: unknown) {
   return '"' + safe.replace(/"/g, '""') + '"';
 }
 
+function spreadsheetCell(value: unknown): string | number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  const raw = value === null || value === undefined ? '' : String(value);
+  return /^(?:\s*[=+\-@]|[\t\r\n])/.test(raw) ? `'${raw}` : raw;
+}
+
 @Injectable()
 export class DashboardService {
   constructor(private readonly db: DatabaseService) {}
@@ -335,7 +341,7 @@ export class DashboardController {
     const xlsx = buildXlsxBuffer(
       'Jobs Report',
       ['Job Code', 'Factory', 'Status', 'Order Qty', 'Cutting Qty', 'Packed Qty', 'Dispatched Qty', 'Target Date'],
-      jobs.map(j => [j.job_code, j.factory_name, j.status, j.order_quantity, j.cut, j.packed, j.dispatched, j.target_date]),
+      jobs.map(j => [j.job_code, j.factory_name, j.status, j.order_quantity, j.cut, j.packed, j.dispatched, j.target_date].map(spreadsheetCell)),
     );
     return new StreamableFile(xlsx, { disposition: 'attachment; filename="stitchflow-jobs-report.xlsx"' });
   }
@@ -344,7 +350,11 @@ export class DashboardController {
   @Header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
   async roleExportXlsx(@CurrentUser() user: AuthenticatedUser, @Query() query: ReportQuery) {
     const doc = await this.dashboard.roleExport(user, query);
-    const xlsx = buildXlsxBuffer(doc.sheetName, doc.headers, doc.rows);
+    const xlsx = buildXlsxBuffer(
+      doc.sheetName,
+      doc.headers,
+      doc.rows.map((r) => r.map(spreadsheetCell)),
+    );
     return new StreamableFile(xlsx, {
       disposition: `attachment; filename="stitchflow-${user.role}-report.xlsx"`,
     });

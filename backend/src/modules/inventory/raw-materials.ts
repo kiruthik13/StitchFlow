@@ -1,6 +1,6 @@
 import { Body, ConflictException, Controller, ForbiddenException, Get, Injectable, NotFoundException, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { IsIn, IsInt, IsUUID, Matches, Max, MaxLength, Min } from 'class-validator';
+import { IsIn, IsInt, IsOptional, IsUUID, Matches, Max, MaxLength, Min } from 'class-validator';
 import { PoolClient } from 'pg';
 import { CurrentUser, RequirePermissions } from '../../common/decorators/auth.decorators';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
@@ -68,6 +68,7 @@ class ReturnTransferInput {
   @Max(1000000000)
   quantity!: number;
 
+  @IsOptional()
   @Matches(/\S/)
   @MaxLength(500)
   lossReason?: string;
@@ -168,7 +169,9 @@ export class RawMaterialsService {
         'SELECT * FROM public.raw_material_movements WHERE actor_id = $1 AND request_id = $2', [user.id, input.requestId],
       );
       if (old) {
-        if (old.material_id !== input.materialId || old.location_id !== input.locationId || old.movement !== movement
+        if (old.material_id.toLowerCase() !== input.materialId.toLowerCase()
+          || old.location_id.toLowerCase() !== input.locationId.toLowerCase()
+          || old.movement !== movement
           || old.quantity !== input.quantity || old.reference !== reference) throw new ConflictException('Stock request ID has already been used');
         return old;
       }
@@ -198,8 +201,10 @@ export class RawMaterialsService {
         'SELECT * FROM public.raw_material_transfers WHERE sender_id = $1 AND request_id = $2', [user.id, input.requestId],
       );
       if (old) {
-        if (old.material_id !== input.materialId || old.source_location_id !== input.locationId
-          || old.destination_location_id !== input.destinationLocationId || old.quantity !== input.quantity) {
+        if (old.material_id.toLowerCase() !== input.materialId.toLowerCase()
+          || old.source_location_id.toLowerCase() !== input.locationId.toLowerCase()
+          || old.destination_location_id.toLowerCase() !== input.destinationLocationId.toLowerCase()
+          || old.quantity !== input.quantity) {
           throw new ConflictException('Transfer request ID has already been used');
         }
         return old;
@@ -283,15 +288,24 @@ export class RawMaterialsService {
         || quantity < 0 || quantity > transfer.quantity) {
         throw new ConflictException('The original sender must verify a valid recovered return quantity (0 to sent quantity)');
       }
-      if (dispute.returned_at) return dispute;
+      const trimmedReason = lossReason?.trim() || null;
+      if (dispute.returned_at) {
+        if (dispute.recovered_quantity !== quantity || (dispute.loss_reason ?? null) !== trimmedReason) {
+          throw new ConflictException('Transfer discrepancy return was already recorded with different values');
+        }
+        return dispute;
+      }
       const lossQuantity = transfer.quantity - quantity;
+      if (lossQuantity > 0 && !trimmedReason) {
+        throw new ConflictException('A loss reason is required when writing off unrecovered transfer stock');
+      }
       if (quantity > 0) {
         await this.transferMovement(client, user, id, transfer.material_id, transfer.source_location_id, quantity, 'transfer-return');
       }
       const { rows: [saved] } = await client.query(`
         UPDATE public.raw_transfer_discrepancies
         SET returned_by = $2, returned_at = now(), recovered_quantity = $3, loss_quantity = $4, loss_reason = $5
-        WHERE transfer_id = $1 RETURNING *`, [id, user.id, quantity, lossQuantity, lossReason?.trim() ?? null]);
+        WHERE transfer_id = $1 RETURNING *`, [id, user.id, quantity, lossQuantity, trimmedReason]);
       await this.log(client, user, factoryId, lossQuantity > 0 ? 'RAW_TRANSFER_PARTIAL_RETURN' : 'RAW_TRANSFER_RETURNED', id,
         { recoveredQuantity: quantity, lossQuantity });
       return saved;
@@ -331,7 +345,8 @@ export class RawMaterialsService {
       );
       const reason = input.reason.trim();
       if (previous) {
-        if (previous.material_id !== input.materialId || previous.location_id !== input.locationId
+        if (previous.material_id.toLowerCase() !== input.materialId.toLowerCase()
+          || previous.location_id.toLowerCase() !== input.locationId.toLowerCase()
           || previous.observed_quantity !== input.observedQuantity || previous.reason !== reason) {
           throw new ConflictException('Stock count request ID was already used');
         }

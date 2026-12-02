@@ -334,7 +334,7 @@ export default function FactoryDetailScreen() {
                     rework: t('quality:rework'),
                     rejected: t('quality:rejected'),
                     released: t('production:bundleWorkflow_release'),
-                    passRate: t('quality:inspected'),
+                    passRate: t('quality:passRate'),
                   }}
                 />
 

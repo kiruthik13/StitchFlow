@@ -45,7 +45,7 @@ export function OfflineSyncBanner() {
       }
       Alert.alert(
         t('common:sync'),
-        `${summary.confirmed} OK · ${summary.conflicts} conflict · ${summary.remaining} pending`,
+        `${summary.confirmed} OK · ${summary.conflicts} conflict · ${summary.rejected} rejected · ${summary.remaining} pending`,
       );
     } catch {
       Alert.alert(t('errors:networkError'));
