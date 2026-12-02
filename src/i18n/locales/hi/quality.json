@@ -66,5 +66,7 @@
   "bundleInspectionCoverage": "बंडल निरीक्षण कवरेज",
   "firstPassYield": "प्रथम-पास उपज",
   "dhuLabel": "DHU",
+  "defectCount": "दोषपूर्ण पीस",
+  "defectOccurrences": "दोषों की कुल संख्या",
   "dynamicStrictIndustrialRule": "{{total}} पीस ({{rework}} पुनर्कार्य + {{rejected}} अस्वीकृत) क्वारंटाइन में हैं और पुनः निरीक्षण तक जारी नहीं किए जाएंगे।"
 }

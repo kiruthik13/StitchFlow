@@ -1202,6 +1202,7 @@ export class Phase11OptimizationService {
       );
       if (!fac) throw new ForbiddenException('Factory is outside your authorized scope');
 
+      const normalizedUnit = input.measurementUnit.trim().toLowerCase();
       const { rows: [existing] } = await client.query<{
         id: string;
         factoryId: string;
@@ -1223,7 +1224,7 @@ export class Phase11OptimizationService {
           existing.bundleId.toLowerCase() !== input.bundleId.toLowerCase() ||
           existing.materialMovementId.toLowerCase() !== input.materialMovementId.toLowerCase() ||
           existing.allocatedQuantity !== input.allocatedQuantity ||
-          existing.measurementUnit !== input.measurementUnit
+          existing.measurementUnit.trim().toLowerCase() !== normalizedUnit
         ) {
           throw new ConflictException('Request ID already refers to a different fabric lot allocation');
         }
@@ -1246,8 +1247,8 @@ export class Phase11OptimizationService {
       let convertedBaseQty: number;
       let newMicroBase: bigint;
       try {
-        newMicroBase = toMicroBaseUnits(input.allocatedQuantity, input.measurementUnit, mov.baseUnit);
-        convertedBaseQty = convertToBaseUnit(input.allocatedQuantity, input.measurementUnit, mov.baseUnit);
+        newMicroBase = toMicroBaseUnits(input.allocatedQuantity, normalizedUnit, mov.baseUnit);
+        convertedBaseQty = convertToBaseUnit(input.allocatedQuantity, normalizedUnit, mov.baseUnit, 6);
       } catch (err) {
         throw new BadRequestException(err instanceof Error ? err.message : 'Incompatible measurement unit');
       }
@@ -1293,12 +1294,13 @@ export class Phase11OptimizationService {
           input.cuttingOutputEventId ?? null,
           input.fabricLotCode.trim(),
           input.rollCode?.trim() ?? null,
-          convertedBaseQty,
-          mov.baseUnit,
+          input.allocatedQuantity,
+          normalizedUnit,
           user.id,
           input.requestId,
         ],
       );
+      const responseRow = { ...created, convertedBaseQuantity: convertedBaseQty, baseUnit: mov.baseUnit };
       await this.audit.record(
         {
           organizationId: user.organizationId,
@@ -1310,11 +1312,11 @@ export class Phase11OptimizationService {
           action: 'FABRIC_LOT_ALLOCATED',
           entityType: 'bundle',
           entityId: input.bundleId,
-          newValues: created,
+          newValues: responseRow,
         },
         client,
       );
-      return created;
+      return responseRow;
     });
   }
 

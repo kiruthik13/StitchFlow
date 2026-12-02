@@ -407,3 +407,81 @@ export function formatCurrencyAmount(amount: number, currency?: string | null): 
   const prefix = symbols[normalizedCode] ?? `${normalizedCode} `;
   return `${prefix}${formattedNumber}`;
 }
+
+export type FabricMeasurementUnit = 'piece' | 'millimeter' | 'meter' | 'yard' | 'gram' | 'kilogram';
+export type FabricBaseUnit = 'piece' | 'millimeter' | 'gram';
+
+const FABRIC_UNIT_DIMENSION: Record<FabricMeasurementUnit, FabricBaseUnit> = {
+  piece: 'piece',
+  millimeter: 'millimeter',
+  meter: 'millimeter',
+  yard: 'millimeter',
+  gram: 'gram',
+  kilogram: 'gram',
+};
+
+const FABRIC_UNIT_TO_BASE_RATIONAL: Record<FabricMeasurementUnit, { num: number; den: number }> = {
+  piece: { num: 1, den: 1 },
+  millimeter: { num: 1, den: 1 },
+  meter: { num: 1000, den: 1 },
+  yard: { num: 9144, den: 10 },
+  gram: { num: 1, den: 1 },
+  kilogram: { num: 1000, den: 1 },
+};
+
+/**
+ * Exact 6-decimal integer-scaled conversion (1 base unit = 1,000,000 micro-units) matching
+ * backend `toMicroBaseUnits` and PostgreSQL `convert_to_base_unit_qty`.
+ */
+export function toMicroBaseUnitsExact(
+  quantity: number,
+  fromUnit: string,
+  targetBaseUnit: string,
+): number | null {
+  if (typeof quantity !== 'number' || !Number.isFinite(quantity) || quantity < 0) return null;
+  const fromKey = fromUnit.trim().toLowerCase() as FabricMeasurementUnit;
+  const targetKey = targetBaseUnit.trim().toLowerCase() as FabricBaseUnit;
+  const fromDim = FABRIC_UNIT_DIMENSION[fromKey];
+  const targetDim = FABRIC_UNIT_DIMENSION[targetKey];
+  if (!fromDim || !targetDim || targetDim !== targetKey || fromDim !== targetDim) return null;
+  const qtyMicro = Math.round(quantity * 1_000_000);
+  const { num, den } = FABRIC_UNIT_TO_BASE_RATIONAL[fromKey];
+  return (qtyMicro * num) / den;
+}
+
+export function validateFabricLotAllocation(params: {
+  issuedQty: number;
+  baseUnit: string;
+  existingAllocations: ReadonlyArray<{ quantity: number; unit: string }>;
+  requestedQty: number;
+  requestedUnit: string;
+}): {
+  valid: boolean;
+  reason?: string;
+  convertedRequestedBaseQty: number | null;
+  remainingBaseQtyAfter: number | null;
+} {
+  if (!Number.isFinite(params.requestedQty) || params.requestedQty <= 0) {
+    return { valid: false, reason: 'Allocation quantity must be positive', convertedRequestedBaseQty: null, remainingBaseQtyAfter: null };
+  }
+  const issuedMicro = toMicroBaseUnitsExact(params.issuedQty, params.baseUnit, params.baseUnit);
+  const reqMicro = toMicroBaseUnitsExact(params.requestedQty, params.requestedUnit, params.baseUnit);
+  if (issuedMicro === null || reqMicro === null) {
+    return { valid: false, reason: 'Incompatible measurement units', convertedRequestedBaseQty: null, remainingBaseQtyAfter: null };
+  }
+  let usedMicro = 0;
+  for (const alloc of params.existingAllocations) {
+    const micro = toMicroBaseUnitsExact(alloc.quantity, alloc.unit, params.baseUnit);
+    if (micro === null) {
+      return { valid: false, reason: 'Invalid existing allocation unit', convertedRequestedBaseQty: null, remainingBaseQtyAfter: null };
+    }
+    usedMicro += micro;
+  }
+  const remainingMicro = issuedMicro - usedMicro - reqMicro;
+  return {
+    valid: remainingMicro >= 0,
+    ...(remainingMicro < 0 ? { reason: 'Allocation exceeds remaining issued material balance' } : {}),
+    convertedRequestedBaseQty: reqMicro / 1_000_000,
+    remainingBaseQtyAfter: remainingMicro / 1_000_000,
+  };
+}

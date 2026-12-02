@@ -40,6 +40,8 @@ interface InlineAuditRow {
   operatorName: string;
   sampleQty: number;
   defectQty: number;
+  defectOccurrences?: number | null;
+  requestId?: string | null;
   defectNotes?: string | null;
   status: 'pass' | 'alert';
   createdAt: string;
@@ -66,8 +68,34 @@ export default function InlineQCScreen() {
   const [selectedStation, setSelectedStation] = useState<TailorStation | null>(null);
   const [checkedPieces, setCheckedPieces] = useState(10);
   const [defectsFound, setDefectsFound] = useState(0);
+  const [defectOccurrences, setDefectOccurrences] = useState(0);
   const [defectNotes, setDefectNotes] = useState('');
   const [requestId, setRequestId] = useState(() => createUuidV4());
+
+  const handleCheckedPiecesChange = (val: number) => {
+    setCheckedPieces(val);
+    if (defectsFound > val) {
+      setDefectsFound(val);
+      setDefectOccurrences((prev) => (val === 0 ? 0 : Math.max(prev, val)));
+    }
+    setRequestId(createUuidV4());
+  };
+
+  const handleDefectsFoundChange = (val: number) => {
+    setDefectsFound(val);
+    setDefectOccurrences((prev) => (val === 0 ? 0 : Math.max(prev, val)));
+    setRequestId(createUuidV4());
+  };
+
+  const handleDefectOccurrencesChange = (val: number) => {
+    setDefectOccurrences(Math.max(val, defectsFound));
+    setRequestId(createUuidV4());
+  };
+
+  const handleDefectNotesChange = (text: string) => {
+    setDefectNotes(text);
+    setRequestId(createUuidV4());
+  };
 
   const stationsQuery = useQuery({
     queryKey: ['inline-stations', user?.id, factoryId],
@@ -94,11 +122,13 @@ export default function InlineQCScreen() {
         operatorName: activeStation?.operatorName ?? 'Operator',
         sampleQty: checkedPieces,
         defectQty: defectsFound,
+        defectOccurrences: defectsFound > 0 ? defectOccurrences : 0,
         defectNotes: defectNotes.trim() || undefined,
       }),
     }),
     onSuccess: () => {
       setDefectsFound(0);
+      setDefectOccurrences(0);
       setDefectNotes('');
       setRequestId(createUuidV4());
       void queryClient.invalidateQueries({ queryKey: ['inline-audits', user?.id, factoryId] });
@@ -186,10 +216,7 @@ export default function InlineQCScreen() {
             min={5}
             max={50}
             step={5}
-            onChange={(val) => {
-              setCheckedPieces(val);
-              if (defectsFound > val) setDefectsFound(val);
-            }}
+            onChange={handleCheckedPiecesChange}
           />
           <View style={{ marginTop: spacing[4] }}>
             <QuantityStepper
@@ -198,12 +225,24 @@ export default function InlineQCScreen() {
               min={0}
               max={checkedPieces}
               step={1}
-              onChange={setDefectsFound}
+              onChange={handleDefectsFoundChange}
             />
           </View>
+          {defectsFound > 0 && (
+            <View style={{ marginTop: spacing[4] }}>
+              <QuantityStepper
+                label={t('quality:defectOccurrences')}
+                value={defectOccurrences}
+                min={defectsFound}
+                max={checkedPieces * 20}
+                step={1}
+                onChange={handleDefectOccurrencesChange}
+              />
+            </View>
+          )}
           {!isDemoMode && (
             <View style={{ marginTop: spacing[3] }}>
-              <AppInput label={t('quality:defectNotes')} value={defectNotes} onChangeText={setDefectNotes} />
+              <AppInput label={t('quality:defectNotes')} value={defectNotes} onChangeText={handleDefectNotesChange} />
             </View>
           )}
         </AppCard>
@@ -235,6 +274,14 @@ export default function InlineQCScreen() {
                     mono: true,
                     tone: a.defectQty > 0 ? 'danger' : 'success',
                   },
+                  ...(a.defectOccurrences && a.defectOccurrences > a.defectQty
+                    ? [{
+                        label: t('quality:defectOccurrences'),
+                        value: formatQuantity(a.defectOccurrences),
+                        mono: true,
+                        tone: 'danger' as const,
+                      }]
+                    : []),
                   { label: t('common:date'), value: formatDateTime(a.createdAt), fullWidth: true },
                 ]}
                 highlight={a.defectNotes ? { label: t('quality:defectNotes'), value: a.defectNotes, tone: 'warning' } : undefined}

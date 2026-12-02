@@ -66,5 +66,7 @@
   "bundleInspectionCoverage": "கட்டு ஆய்வு அளவு",
   "firstPassYield": "முதல் தேர்ச்சி விகிதம்",
   "dhuLabel": "DHU",
+  "defectCount": "குறைபாடுள்ள துண்டுகள்",
+  "defectOccurrences": "மொத்த குறைபாடு எண்ணிக்கை",
   "dynamicStrictIndustrialRule": "{{total}} துண்டுகள் ({{rework}} மறுபணி + {{rejected}} நிராகரிப்பு) தனிமைப்படுத்தப்பட்டு, மீண்டும் ஆய்வு செய்யப்படும் வரை வெளியிடப்படாது."
 }

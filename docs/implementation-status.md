@@ -2,7 +2,7 @@
 
 **Last Verified:** 2026-12-02  
 **Build:** 1.0.0 (Expo SDK 58 + NestJS 10)  
-**Latest Baseline Before Audit:** `2734899` (current verification covers all 27 Jest suites / 159 tests + `npm run ts-check`)
+**Latest Verified Audit Baseline:** `c4c958c` -> current working tree (`27/27` Jest suites / `162/162` tests + `npm run ts-check` + isolated 3-connection PostgreSQL staging concurrency suite)
 
 ---
 
@@ -20,7 +20,7 @@
 | Area | Status | Evidence & Notes |
 |---|---|---|
 | **Frontend Mobile App** | **IMPLEMENTED AND VERIFIED** | Expo SDK 58, Expo Router v3, TypeScript (`npm run ts-check` → 0 errors). Portrait industrial UI with Light/Dark Industrial Royal Blue tokens. |
-| **Backend REST API** | **IMPLEMENTED AND VERIFIED** | NestJS 10 (`/api/v1/`), `nest build` → 0 errors, `27/27` Jest suites (`159/159` tests pass). Live `/health` & read-only PostgreSQL conservation audit verified. |
+| **Backend REST API** | **IMPLEMENTED AND VERIFIED** | NestJS 10 (`/api/v1/`), `nest build` → 0 errors, `27/27` Jest suites (`162/162` tests pass). Live `/health` & read-only PostgreSQL conservation audit verified. |
 | **Notification & Push System** | **IMPLEMENTED BUT NOT VERIFIED (Device Push)** | Transactional outbox (`0023`), dynamic `RecipientResolverService`, `/notifications/*` API, Notification Center UI, Realtime inbox, and `expo-notifications` Android channels/FCM token registration. Physical Android push delivery pending EAS build + device test. |
 | **Database Migrations** | **IMPLEMENTED BUT NOT VERIFIED (Full Suite)** | 22 SQL migrations (`202611260001`–`202611260022`) exist in `supabase/migrations/`. Remote Supabase has live operational records, though physical-device E2E across all 22 migrations remains pending. |
 | **Seven Role Dashboards** | **IMPLEMENTED AND VERIFIED** | `MDDashboard`, `FMDashboard`, `SupervisorDashboard`, `OperatorDashboard`, `QCDashboard`, `StoreDashboard`, `PackingDashboard` redesigned using `src/design-system/components/dashboard/` and `useLiveDashboardData.ts`. |

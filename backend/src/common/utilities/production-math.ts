@@ -70,7 +70,7 @@ export function sumCurrencyAmounts(amounts: ReadonlyArray<number>, decimals = 2)
 
 /**
  * Converts a quantity into exact integer micro-base units (1 base unit = 1,000,000 micro units)
- * for overflow-free inventory comparisons without floating-point slack.
+ * for overflow-free inventory comparisons without floating-point slack or 3-decimal truncation.
  */
 export function toMicroBaseUnits(
   quantity: number,
@@ -90,25 +90,32 @@ export function toMicroBaseUnits(
   if (fromDim !== targetDim) {
     throw new RangeError(`Incompatible measurement units: cannot convert ${fromUnit} (${fromDim}) to ${targetBaseUnit}`);
   }
-  // Input supports up to 3 decimal places; multiply by 1,000,000 / 1,000 after exact integer scaling
-  const qtyMilli = parseDecimalToScaledInt(quantity, 3); // quantity * 10^3
+  // Parse at 6-decimal precision to preserve exact yard conversions (914.4 mm) and up to 6dp values cleanly.
+  const qtyMicro = parseDecimalToScaledInt(quantity, 6); // quantity * 10^6
   const { num, den } = UNIT_TO_BASE_RATIONAL[fromKey];
-  // microUnits = quantity * (num / den) * 10^6 = (qtyMilli * num * 1000n) / den
-  return (qtyMilli * num * 1000n) / den;
+  return (qtyMicro * num) / den;
 }
 
 /**
- * Converts a non-negative quantity between compatible garment inventory units to 3 decimal places.
+ * Converts a non-negative quantity between compatible garment inventory units using the
+ * system-wide 6-decimal authoritative precision policy (1 base unit = 10^6 micro units).
  */
 export function convertToBaseUnit(
   quantity: number,
   fromUnit: string,
   targetBaseUnit: string,
+  decimals = 6,
 ): number {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 6) {
+    throw new RangeError(`Base conversion decimals must be an integer between 0 and 6 (received ${decimals})`);
+  }
   const micro = toMicroBaseUnits(quantity, fromUnit, targetBaseUnit);
-  // 1 base unit = 1,000,000 micro units; round half-up to 3 decimals (1,000 micro units)
-  const milli = (micro + 500n) / 1000n;
-  return Number(milli) / 1000;
+  if (decimals === 6) {
+    return Number(micro) / 1_000_000;
+  }
+  const divisor = 10n ** BigInt(6 - decimals);
+  const rounded = (micro + divisor / 2n) / divisor;
+  return Number(rounded) / Math.pow(10, decimals);
 }
 
 /**

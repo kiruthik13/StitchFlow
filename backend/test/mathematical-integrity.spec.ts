@@ -33,6 +33,7 @@ import {
   computeSafeRate,
   computeWeightedLineEfficiency,
   formatCurrencyAmount,
+  validateFabricLotAllocation,
 } from '../../src/features/operations/dashboardCalculations';
 
 const orgId = '11111111-1111-4111-8111-111111111111';
@@ -423,5 +424,182 @@ describe('StitchFlow Mathematical Integrity & Business Logic Audit', () => {
     expect(preview.invalidCount).toBe(1);
     expect(preview.rows[0].errors.join(' | ')).toContain('100000000');
     expect(preview.rows[0].errors.join(' | ')).toContain('valid calendar date');
+  });
+
+  it('maintains 6-decimal rational parity across backend and frontend fabric conversions', () => {
+    expect(convertToBaseUnit(1.123, 'yard', 'millimeter')).toBe(1026.8712);
+    expect(convertToBaseUnit(0.001, 'yard', 'millimeter')).toBe(0.9144);
+    expect(toMicroBaseUnits(1.123, 'yard', 'millimeter')).toBe(1026871200n);
+
+    // Exact boundary: 2 allocations totaling 10 yards = 9144 mm matches 9144 mm issued
+    const exactOk = validateFabricLotAllocation({
+      issuedQty: 9144,
+      baseUnit: 'millimeter',
+      existingAllocations: [{ quantity: 4.5, unit: 'yard' }],
+      requestedQty: 5.5,
+      requestedUnit: 'yard',
+    });
+    expect(exactOk.valid).toBe(true);
+    expect(exactOk.remainingBaseQtyAfter).toBe(0);
+
+    // Over-allocation by 0.001 yard fails consistently on frontend
+    const overAllocated = validateFabricLotAllocation({
+      issuedQty: 9144,
+      baseUnit: 'millimeter',
+      existingAllocations: [{ quantity: 4.5, unit: 'yard' }],
+      requestedQty: 5.501,
+      requestedUnit: 'yard',
+    });
+    expect(overAllocated.valid).toBe(false);
+  });
+
+  it('stores original fractional quantity & unit on allocateFabricLot without 3-decimal truncation loss', async () => {
+    const query = jest.fn()
+      .mockResolvedValueOnce({ rows: [{ id: facId }] }) // factory scope
+      .mockResolvedValueOnce({ rows: [] }) // no prior requestId
+      .mockResolvedValueOnce({ rows: [{ quantity: '1026.8712', baseUnit: 'millimeter', movement: 'issue' }] })
+      .mockResolvedValueOnce({ rows: [{ id: bundleId }] })
+      .mockResolvedValueOnce({ rows: [] }) // existing allocations
+      .mockResolvedValueOnce({
+        rows: [{
+          id: 'lot-1',
+          factoryId: facId,
+          bundleId,
+          materialMovementId: '60000000-0000-4000-8000-000000000001',
+          fabricLotCode: 'LOT-YD-1',
+          rollCode: null,
+          allocatedQuantity: 1.123,
+          measurementUnit: 'yard',
+          recordedAt: '2026-12-02T00:00:00Z',
+        }],
+      });
+    const auditRecord = jest.fn();
+    const p11 = new Phase11OptimizationService(
+      { withTransaction: async (fn: any) => fn({ query }) } as unknown as DatabaseService,
+      { record: auditRecord } as unknown as AuditService,
+    );
+
+    const saved = await p11.allocateFabricLot(userOf('store-dispatch'), {
+      factoryId: facId,
+      bundleId,
+      materialMovementId: '60000000-0000-4000-8000-000000000001',
+      fabricLotCode: 'LOT-YD-1',
+      allocatedQuantity: 1.123,
+      measurementUnit: 'yard',
+      requestId: '70000000-0000-4000-8000-000000000009',
+    });
+
+    expect(saved.allocatedQuantity).toBe(1.123);
+    expect(saved.measurementUnit).toBe('yard');
+    expect((saved as { convertedBaseQuantity?: number }).convertedBaseQuantity).toBe(1026.8712);
+    const insertArgs = query.mock.calls[5][1];
+    expect(insertArgs[6]).toBe(1.123);
+    expect(insertArgs[7]).toBe('yard');
+  });
+
+  it('enforces inline QC idempotency, conflict rejection, defect_occurrences validation, and pre/post-migration compatibility', async () => {
+    const qcUser = userOf('qc-inspector');
+    const reqId = '88888888-8888-4888-8888-888888888801';
+    const postMigCols = [{ column_name: 'request_id' }, { column_name: 'defect_occurrences' }];
+    const existingRow = {
+      id: 'inq-99',
+      factoryId: facId,
+      lineId: null,
+      bundleId: null,
+      stationName: 'Collar Runstitch',
+      operatorName: 'Kavitha S.',
+      sampleQty: 10,
+      defectQty: 2,
+      defectOccurrences: 5,
+      requestId: reqId,
+      defectNotes: 'Skip stitch',
+      status: 'alert',
+      createdAt: '2026-12-02T10:00:00Z',
+    };
+
+    const inlineSvc = (queryFn: jest.Mock, auditRecord = jest.fn()) => new InlineQcService(
+      { withTransaction: async (fn: any) => fn({ query: queryFn }) } as unknown as DatabaseService,
+      { record: auditRecord } as unknown as AuditService,
+    );
+
+    // 1. Validation: defectOccurrences < defectQty & defectOccurrences > 0 with 0 defective pieces
+    await expect(inlineSvc(jest.fn()).recordAudit(qcUser, {
+      requestId: reqId,
+      factoryId: facId,
+      stationName: 'Collar Runstitch',
+      operatorName: 'Kavitha S.',
+      sampleQty: 10,
+      defectQty: 3,
+      defectOccurrences: 2,
+    })).rejects.toThrow(BadRequestException);
+
+    await expect(inlineSvc(jest.fn()).recordAudit(qcUser, {
+      requestId: reqId,
+      factoryId: facId,
+      stationName: 'Collar Runstitch',
+      operatorName: 'Kavitha S.',
+      sampleQty: 10,
+      defectQty: 0,
+      defectOccurrences: 1,
+    })).rejects.toThrow(BadRequestException);
+
+    // 2. Post-migration identical retry returns existing row without extra audit log
+    const retryQuery = jest.fn()
+      .mockResolvedValueOnce({ rowCount: 1, rows: [{ '?column?': 1 }] }) // factory scope
+      .mockResolvedValueOnce({ rows: postMigCols }) // schema check
+      .mockResolvedValueOnce({ rows: [] }) // pg_advisory_xact_lock
+      .mockResolvedValueOnce({ rows: [existingRow] }); // lookup by request_id
+    const retryAudit = jest.fn();
+    const retried = await inlineSvc(retryQuery, retryAudit).recordAudit(qcUser, {
+      requestId: reqId,
+      factoryId: facId,
+      stationName: 'Collar Runstitch',
+      operatorName: 'Kavitha S.',
+      sampleQty: 10,
+      defectQty: 2,
+      defectOccurrences: 5,
+      defectNotes: 'Skip stitch',
+    });
+    expect(retried.id).toBe('inq-99');
+    expect(retryAudit).not.toHaveBeenCalled();
+
+    // 3. Post-migration conflicting payload on same requestId throws 409 ConflictException
+    const conflictQuery = jest.fn()
+      .mockResolvedValueOnce({ rowCount: 1, rows: [{ '?column?': 1 }] })
+      .mockResolvedValueOnce({ rows: postMigCols })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [existingRow] });
+    await expect(inlineSvc(conflictQuery).recordAudit(qcUser, {
+      requestId: reqId,
+      factoryId: facId,
+      stationName: 'Collar Runstitch',
+      operatorName: 'Kavitha S.',
+      sampleQty: 10,
+      defectQty: 2,
+      defectOccurrences: 6, // conflicts with existing defectOccurrences=5
+      defectNotes: 'Skip stitch',
+    })).rejects.toThrow(ConflictException);
+
+    // 4. Pre-migration fallback: works cleanly without request_id/defect_occurrences columns
+    const preMigQuery = jest.fn()
+      .mockResolvedValueOnce({ rowCount: 1, rows: [{ '?column?': 1 }] }) // factory scope
+      .mockResolvedValueOnce({ rows: [] }) // no new columns yet
+      .mockResolvedValueOnce({ rows: [] }) // pg_advisory_xact_lock
+      .mockResolvedValueOnce({ rows: [] }) // audit_logs lookup empty
+      .mockResolvedValueOnce({ rows: [{ ...existingRow, requestId: undefined, defectOccurrences: undefined }] });
+    const preAudit = jest.fn();
+    const preSaved = await inlineSvc(preMigQuery, preAudit).recordAudit(qcUser, {
+      requestId: reqId,
+      factoryId: facId,
+      stationName: 'Collar Runstitch',
+      operatorName: 'Kavitha S.',
+      sampleQty: 10,
+      defectQty: 2,
+      defectOccurrences: 5,
+      defectNotes: 'Skip stitch',
+    });
+    expect(preSaved.id).toBe('inq-99');
+    expect((preSaved as { defectOccurrences?: number }).defectOccurrences).toBe(5);
+    expect(preAudit).toHaveBeenCalledTimes(1);
   });
 });
