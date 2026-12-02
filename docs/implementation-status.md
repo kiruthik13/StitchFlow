@@ -2,7 +2,7 @@
 
 **Last Verified:** 2026-12-02  
 **Build:** 1.0.0 (Expo SDK 58 + NestJS 10)  
-**Latest Verified Audit Baseline:** `c4c958c` -> current working tree (`27/27` Jest suites / `162/162` tests + `npm run ts-check` + isolated 3-connection PostgreSQL staging concurrency suite)
+**Latest Verified Audit Baseline:** `1164c24` -> current working tree (`25/25` live DB migrations applied, `27/27` Jest suites / `162/162` tests + `npm run ts-check` + `npm run verify:e2e`)
 
 ---
 
@@ -22,7 +22,7 @@
 | **Frontend Mobile App** | **IMPLEMENTED AND VERIFIED** | Expo SDK 58, Expo Router v3, TypeScript (`npm run ts-check` → 0 errors). Portrait industrial UI with Light/Dark Industrial Royal Blue tokens. |
 | **Backend REST API** | **IMPLEMENTED AND VERIFIED** | NestJS 10 (`/api/v1/`), `nest build` → 0 errors, `27/27` Jest suites (`162/162` tests pass). Live `/health` & read-only PostgreSQL conservation audit verified. |
 | **Notification & Push System** | **IMPLEMENTED BUT NOT VERIFIED (Device Push)** | Transactional outbox (`0023`), dynamic `RecipientResolverService`, `/notifications/*` API, Notification Center UI, Realtime inbox, and `expo-notifications` Android channels/FCM token registration. Physical Android push delivery pending EAS build + device test. |
-| **Database Migrations** | **IMPLEMENTED BUT NOT VERIFIED (Full Suite)** | 22 SQL migrations (`202611260001`–`202611260022`) exist in `supabase/migrations/`. Remote Supabase has live operational records, though physical-device E2E across all 22 migrations remains pending. |
+| **Database Migrations** | **IMPLEMENTED AND VERIFIED (25/25 Applied)** | All 25 SQL migrations (`202611260001`–`202612020025`) exist in `supabase/migrations/` and are recorded in `public.stitchflow_schema_migrations` (`25/25` via `npm run migrate:up` & `npm run verify:e2e`). |
 | **Seven Role Dashboards** | **IMPLEMENTED AND VERIFIED** | `MDDashboard`, `FMDashboard`, `SupervisorDashboard`, `OperatorDashboard`, `QCDashboard`, `StoreDashboard`, `PackingDashboard` redesigned using `src/design-system/components/dashboard/` and `useLiveDashboardData.ts`. |
 | **Multi-Factory Hierarchy** | **IMPLEMENTED AND VERIFIED** | Canonical `app/(app)/md/factory/[id].tsx` (6-tab drilldown), `app/(app)/md/line/[id].tsx`, `GET /factories`, `GET /factories/:id/hierarchy`, `GET /factories/:id/lines/:lineId`. |
 | **Security & RBAC** | **IMPLEMENTED AND VERIFIED** | `JwtAuthGuard`, `PermissionsGuard`, `FactoryScopeGuard` (blocks cross-factory FM access with HTTP 403), immutable `audit_logs`, private QC photo bucket. |

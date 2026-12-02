@@ -1,6 +1,6 @@
 # StitchFlow — Migration Proposal `202612020025_mathematical_integrity_hardening.sql`
 
-> **Approval Status:** Proposed & staging-tested inside rolled-back PostgreSQL transaction. **NOT yet applied to production** (`supabase/migrations/` intentionally untouched pending explicit sign-off).
+> **Approval Status:** **Approved & Applied to Production (`25/25`, 2026-12-02)** — Promoted to [supabase/migrations/202612020025_mathematical_integrity_hardening.sql](file:///c:/Users/Kathik/Downloads/StitchFlow-main/supabase/migrations/202612020025_mathematical_integrity_hardening.sql) after `pg_dump` backup (`326,176` bytes, `sha256: 194a217ec27be82582147bdae6d4e6bfd2054ef3f5972fb2277631af1e657e49`) and verified via `npm run migrate:up`, `npm run verify:e2e`, and post-migration constraint checks.
 
 ## 1. Purpose & Covered Invariants
 
