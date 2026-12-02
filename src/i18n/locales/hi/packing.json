@@ -39,5 +39,13 @@
   "packedCartons": "पैक किए गए कार्टन",
   "scanBundleToPack": "पैक करने के लिए बंडल स्कैन करें",
   "assignedPacking": "आवंटित पैकिंग",
-  "packVerifiedBundle": "सत्यापित बंडल पैक करें"
+  "packVerifiedBundle": "सत्यापित बंडल पैक करें",
+  "qcReleaseHeadroom": "QC रिलीज एवं पैकिंग सीमा",
+  "cartonHandoverPipeline": "कार्टन हैंडओवर पाइपलाइन",
+  "bundlePackability": "पैक करने योग्य रिलीज बंडल",
+  "packableBalance": "पैक करने योग्य शेष",
+  "quarantinedLabel": "क्वारंटाइन (पुनर्कार्य/अस्वीकृत)",
+  "openCartons": "खुले कार्टन",
+  "handedOver": "सौंपा गया",
+  "dispatchedLabel": "प्रेषित"
 }

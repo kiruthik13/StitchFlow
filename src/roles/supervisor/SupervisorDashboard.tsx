@@ -14,11 +14,15 @@ import {
   ProductionProgressCard,
   CompactMetricCard,
   StagePipeline,
+  ProductionTrendChart,
+  HorizontalBarChart,
+  StackedDistributionCard,
   PriorityActionCard,
   WorkOrderPreview,
   ShiftIndicator,
   DashboardSkeleton,
 } from '../../design-system/components/dashboard';
+import type { HorizontalBarItem } from '../../design-system/components/dashboard';
 import { AppText } from '../../design-system/components/AppText';
 import { AppCard } from '../../design-system/components/AppCard';
 import { StatusBadge } from '../../design-system/components/StatusBadge';
@@ -44,8 +48,15 @@ export function SupervisorDashboard() {
   const insets = useSafeAreaInsets();
   const { t } = useTranslation(['production', 'common', 'quality']);
 
-  const live = useLiveDashboardData({ includeJobs: true });
+  const live = useLiveDashboardData({
+    includeJobs: true,
+    includeWipAging: true,
+    includeLineBalance: true,
+    includeDefectHeatmap: true,
+    includeFloorIssues: true,
+  });
   const activeJobsList = isDemoMode ? demoJobs : (live.jobs.data ?? []);
+  const openIssues = isDemoMode ? [] : (live.floorIssues.data ?? []).filter((i) => i.status !== 'resolved');
 
   const m = isDemoMode
     ? {
@@ -80,7 +91,7 @@ export function SupervisorDashboard() {
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
       <DashboardHeader
         subtitle={`${user?.lineName ?? 'Line 1'} · ${user?.factoryName ?? 'Factory'}`}
-        unreadCount={m?.rework ?? 0}
+        unreadCount={(m?.rework ?? 0) + openIssues.length}
       />
 
       <ScrollView
@@ -89,10 +100,20 @@ export function SupervisorDashboard() {
         refreshControl={
           !isDemoMode ? (
             <RefreshControl
-              refreshing={live.metrics.isRefetching}
+              refreshing={
+                live.metrics.isRefetching ||
+                live.jobs.isRefetching ||
+                live.wipAging.isRefetching ||
+                live.lineBalance.isRefetching ||
+                live.defectHeatmap.isRefetching
+              }
               onRefresh={() => {
                 void live.metrics.refetch();
                 void live.jobs.refetch();
+                void live.wipAging.refetch();
+                void live.lineBalance.refetch();
+                void live.defectHeatmap.refetch();
+                void live.floorIssues.refetch();
               }}
               tintColor={tokens.brand}
             />
@@ -152,16 +173,171 @@ export function SupervisorDashboard() {
               ]}
             />
 
-            {m.rework > 0 && (
+            <DashboardSection title={t('production:stageSummary')} />
+            <ProductionTrendChart
+              bars={[
+                { label: 'Ord', value: m.ordered, tone: 'brand' },
+                { label: 'Cut', value: m.cut, tone: 'brand' },
+                { label: 'QC', value: m.inspected, tone: 'warning' },
+                { label: 'Rel', value: m.released, tone: 'success' },
+                { label: 'Pack', value: m.packed, tone: 'success' },
+              ]}
+            />
+
+            {(() => {
+              const wip = live.wipAging.data;
+              const bands = isDemoMode
+                ? {
+                    '<4h': Math.round(Math.max(0, m.cut - m.inspected) * 0.45),
+                    '4-12h': Math.round(Math.max(0, m.cut - m.inspected) * 0.35),
+                    '12-24h': Math.round(Math.max(0, m.cut - m.inspected) * 0.15),
+                    '>24h': Math.round(Math.max(0, m.cut - m.inspected) * 0.05),
+                  }
+                : wip?.ageBands;
+              if (!bands) return null;
+              return (
+                <>
+                  <DashboardSection
+                    title={t('production:wipAgingDistribution')}
+                    actionLabel={t('common:viewAll')}
+                    onAction={() => router.push('/(app)/planning/wip-aging')}
+                  />
+                  <StackedDistributionCard
+                    title={t('production:wipPieces')}
+                    rightLabel={`${(wip?.totalWipPieces ?? Object.values(bands).reduce((a, b) => a + b, 0)).toLocaleString()} ${t('common:pieces')}`}
+                    segments={[
+                      { key: 'fresh', label: t('production:ageFresh'), value: bands['<4h'], tone: 'success' },
+                      { key: 'mod', label: t('production:ageModerate'), value: bands['4-12h'], tone: 'brand' },
+                      { key: 'warn', label: t('production:ageWarning'), value: bands['12-24h'], tone: 'warning' },
+                      { key: 'crit', label: t('production:ageCritical'), value: bands['>24h'], tone: 'danger' },
+                    ]}
+                  />
+                </>
+              );
+            })()}
+
+            {(() => {
+              const lineBars: HorizontalBarItem[] = isDemoMode
+                ? activeJobsList.slice(0, 4).map((job) => {
+                    const loadPct =
+                      job.orderQuantity > 0 ? Math.min(130, Math.round((job.cuttingQty / job.orderQuantity) * 100)) : 0;
+                    return {
+                      key: job.id,
+                      label: `${job.lineName || 'Line'} · ${job.jobCode}`,
+                      meta: `${job.styleName || job.buyerName} · ${job.efficiency}% eff`,
+                      value: loadPct,
+                      maxValue: 100,
+                      displayValue: `${loadPct}%`,
+                      badgeLabel:
+                        loadPct > 100
+                          ? t('production:lineOverloaded')
+                          : loadPct >= 70
+                            ? t('production:lineBalanced')
+                            : t('production:lineSpare'),
+                      tone: loadPct > 100 ? 'danger' : loadPct >= 70 ? 'success' : 'warning',
+                      onPress: () => router.push('/(app)/planning/line-balancing'),
+                    };
+                  })
+                : (live.lineBalance.data?.lines ?? []).slice(0, 4).map((line) => ({
+                    key: line.lineId,
+                    label: line.lineName,
+                    meta: `${line.effectiveOperators} ops · ${line.stoppedMachines} ${t('production:openMachineIssues')}`,
+                    value: Math.min(150, Math.round(line.loadPercent)),
+                    maxValue: 100,
+                    displayValue: `${Math.round(line.loadPercent)}%`,
+                    badgeLabel:
+                      line.status === 'overloaded'
+                        ? t('production:lineOverloaded')
+                        : line.status === 'spare_capacity'
+                          ? t('production:lineSpare')
+                          : t('production:lineBalanced'),
+                    tone: line.status === 'overloaded' ? 'danger' : line.status === 'spare_capacity' ? 'warning' : 'success',
+                    onPress: () => router.push('/(app)/planning/line-balancing'),
+                  }));
+              if (lineBars.length === 0) return null;
+              return (
+                <>
+                  <DashboardSection
+                    title={t('production:lineCapacityLoad')}
+                    actionLabel={t('common:viewAll')}
+                    onAction={() => router.push('/(app)/planning/line-balancing')}
+                  />
+                  <HorizontalBarChart items={lineBars} />
+                </>
+              );
+            })()}
+
+            {(() => {
+              const defectBars: HorizontalBarItem[] = isDemoMode
+                ? activeJobsList.slice(0, 4).map((job) => {
+                    const defective = job.reworkQty + job.rejectedQty;
+                    const denom = Math.max(1, job.packingQty + defective);
+                    const pct = Math.round((defective / denom) * 100);
+                    return {
+                      key: `def-${job.id}`,
+                      label: `${job.lineName || 'Line'} · ${job.styleName || job.jobCode}`,
+                      meta: `${job.reworkQty} ${t('quality:rework')} · ${job.rejectedQty} ${t('quality:rejected')}`,
+                      value: pct,
+                      maxValue: 25,
+                      displayValue: `${pct}%`,
+                      badgeLabel: `${defective} pcs`,
+                      tone: pct >= 10 ? 'danger' : pct >= 5 ? 'warning' : 'success',
+                      onPress: () => router.push('/(app)/inspections/defect-heatmap'),
+                    };
+                  })
+                : (live.defectHeatmap.data?.cells ?? [])
+                    .filter((c) => c.inspectedUnits > 0)
+                    .slice(0, 4)
+                    .map((cell, idx) => {
+                      const pct = Math.round(cell.defectivePiecePercent ?? 0);
+                      return {
+                        key: `${cell.lineName}-${cell.styleName}-${idx}`,
+                        label: `${cell.lineName} · ${cell.styleName}`,
+                        meta: `${cell.reworkUnits} ${t('quality:rework')} · ${cell.rejectedUnits} ${t('quality:rejected')}`,
+                        value: pct,
+                        maxValue: 25,
+                        displayValue: `${(cell.defectivePiecePercent ?? 0).toFixed(1)}%`,
+                        badgeLabel: cell.dhu !== null ? `DHU ${cell.dhu.toFixed(1)}` : undefined,
+                        tone: pct >= 10 ? 'danger' : pct >= 5 ? 'warning' : 'success',
+                        onPress: () => router.push('/(app)/inspections/defect-heatmap'),
+                      };
+                    });
+              if (defectBars.length === 0) return null;
+              return (
+                <>
+                  <DashboardSection
+                    title={t('production:defectHotspots')}
+                    actionLabel={t('common:viewAll')}
+                    onAction={() => router.push('/(app)/inspections/defect-heatmap')}
+                  />
+                  <HorizontalBarChart items={defectBars} />
+                </>
+              );
+            })()}
+
+            {(m.rework > 0 || openIssues.length > 0) && (
               <>
                 <DashboardSection title={t('production:bottleneckAlertIroning') || 'Floor Attention'} />
-                <PriorityActionCard
-                  title={t('quality:reworkQueue')}
-                  subtitle={t('production:bottleneckAlertSub')}
-                  count={m.rework}
-                  tone="danger"
-                  onPress={() => router.push('/(app)/operations/sam-monitor')}
-                />
+                <View style={{ gap: spacing[2] }}>
+                  {openIssues.length > 0 && (
+                    <PriorityActionCard
+                      title={t('production:openMachineIssues')}
+                      subtitle={t('production:machineIssuesOpenSub', { count: openIssues.length })}
+                      count={openIssues.length}
+                      tone="danger"
+                      onPress={() => router.push('/(app)/operations/machine-maintenance')}
+                    />
+                  )}
+                  {m.rework > 0 && (
+                    <PriorityActionCard
+                      title={t('quality:reworkQueue')}
+                      subtitle={t('production:bottleneckAlertSub')}
+                      count={m.rework}
+                      tone="danger"
+                      onPress={() => router.push('/(app)/operations/sam-monitor')}
+                    />
+                  )}
+                </View>
               </>
             )}
 
@@ -301,14 +477,6 @@ const styles = StyleSheet.create({
     borderRadius: radii.xl,
     padding: spacing[3],
     gap: spacing[2.5],
-  },
-  alertIconWrap: {
-    width: 32,
-    height: 32,
-    borderRadius: radii.md,
-    backgroundColor: 'rgba(184, 59, 54, 0.12)',
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   jobCompact: {
     flexDirection: 'row',

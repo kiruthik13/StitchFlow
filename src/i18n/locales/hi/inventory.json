@@ -129,5 +129,7 @@
   "healthyStock": "स्टॉक उपलब्ध",
   "outOfStock": "शून्य स्टॉक",
   "openTransfers": "खुले स्थानांतरण",
-  "returnCheck": "वापसी जांच"
+  "returnCheck": "वापसी जांच",
+  "fulfillmentDistribution": "वर्कफ़्लो स्वास्थ्य वितरण",
+  "volumeBreakdown": "मात्रा और स्टॉक विवरण"
 }

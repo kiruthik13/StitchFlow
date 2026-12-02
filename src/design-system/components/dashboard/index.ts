@@ -15,6 +15,13 @@ export {
   StagePipeline,
   QualitySummaryCard,
   ProductionTrendChart,
+  HorizontalBarChart,
+  StackedDistributionCard,
   WorkOrderPreview,
   ActivityTimeline,
+} from './DashboardCharts';
+export type {
+  PipelineStageItem,
+  HorizontalBarItem,
+  DistributionSegment,
 } from './DashboardCharts';

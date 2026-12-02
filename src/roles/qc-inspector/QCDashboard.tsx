@@ -13,10 +13,13 @@ import {
   DashboardSection,
   PremiumKPICard,
   QualitySummaryCard,
+  StagePipeline,
+  HorizontalBarChart,
   PriorityActionCard,
   WorkOrderPreview,
   DashboardSkeleton,
 } from '../../design-system/components/dashboard';
+import type { HorizontalBarItem } from '../../design-system/components/dashboard';
 import { BottomScanAction } from '../../design-system/components/BottomScanAction';
 import { AppText } from '../../design-system/components/AppText';
 import { AppCard } from '../../design-system/components/AppCard';
@@ -26,7 +29,7 @@ import { QuickOperationsGrid, QuickOperation } from '../../design-system/compone
 import { spacing } from '../../design-system/tokens/spacing';
 import { radii } from '../../design-system/tokens/radii';
 import { TouchableOpacity } from 'react-native';
-import { QC_INSPECTIONS } from '../../fixtures/mockData';
+import { QC_INSPECTIONS, JOBS } from '../../fixtures/mockData';
 import {
   Search,
   Target,
@@ -41,9 +44,9 @@ export function QCDashboard() {
   const { bundles: demoBundles } = useDemoStore();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { t } = useTranslation(['quality', 'common']);
+  const { t } = useTranslation(['quality', 'common', 'production']);
 
-  const live = useLiveDashboardData({ includeQuality: true });
+  const live = useLiveDashboardData({ includeQuality: true, includeDefectHeatmap: true });
   const qualityList = live.qualityBundles.data ?? [];
   const pendingBundles = isDemoMode
     ? demoBundles.filter((b) => b.status === 'qc-pending')
@@ -115,10 +118,11 @@ export function QCDashboard() {
         refreshControl={
           !isDemoMode ? (
             <RefreshControl
-              refreshing={live.metrics.isRefetching}
+              refreshing={live.metrics.isRefetching || live.qualityBundles.isRefetching || live.defectHeatmap.isRefetching}
               onRefresh={() => {
                 void live.metrics.refetch();
                 void live.qualityBundles.refetch();
+                void live.defectHeatmap.refetch();
               }}
               tintColor={tokens.brand}
             />
@@ -156,6 +160,93 @@ export function QCDashboard() {
                 passRate: t('quality:inspected'),
               }}
             />
+
+            <DashboardSection title={t('quality:qcDispositionPipeline')} />
+            <StagePipeline
+              maxTotal={Math.max(1, m.inspected)}
+              stages={[
+                { key: 'inspected', label: t('quality:inspected'), quantity: m.inspected, tone: 'brand' },
+                { key: 'passed', label: t('quality:passed'), quantity: m.passed, tone: 'success' },
+                { key: 'released', label: t('quality:releasedToPacking'), quantity: m.released, tone: 'success' },
+                { key: 'rework', label: t('quality:rework'), quantity: m.rework, tone: 'warning' },
+                { key: 'rejected', label: t('quality:rejected'), quantity: m.rejected, tone: 'danger' },
+              ]}
+            />
+
+            {(() => {
+              const hotspotBars: HorizontalBarItem[] = isDemoMode
+                ? JOBS.slice(0, 4).map((job) => {
+                    const defective = job.reworkQty + job.rejectedQty;
+                    const inspectedEst = Math.max(1, job.packingQty + defective);
+                    const pct = Math.round((defective / inspectedEst) * 100);
+                    return {
+                      key: job.id,
+                      label: `${job.lineName} · ${job.styleName}`,
+                      meta: `${job.reworkQty} ${t('quality:rework')} · ${job.rejectedQty} ${t('quality:rejected')}`,
+                      value: pct,
+                      maxValue: 25,
+                      displayValue: `${pct}%`,
+                      badgeLabel: `${defective} pcs`,
+                      tone: pct >= 10 ? 'danger' : pct >= 5 ? 'warning' : 'success',
+                      onPress: () => router.push('/(app)/inspections/defect-heatmap'),
+                    };
+                  })
+                : (live.defectHeatmap.data?.cells ?? [])
+                    .filter((c) => c.inspectedUnits > 0)
+                    .slice(0, 4)
+                    .map((cell, idx) => {
+                      const pct = Math.round(cell.defectivePiecePercent ?? 0);
+                      return {
+                        key: `${cell.lineName}-${cell.styleName}-${idx}`,
+                        label: `${cell.lineName} · ${cell.styleName}`,
+                        meta: `${cell.reworkUnits} ${t('quality:rework')} · ${cell.rejectedUnits} ${t('quality:rejected')}`,
+                        value: pct,
+                        maxValue: 25,
+                        displayValue: `${(cell.defectivePiecePercent ?? 0).toFixed(1)}%`,
+                        badgeLabel:
+                          cell.firstPassYieldPercent !== null
+                            ? `${t('quality:firstPassYield')} ${cell.firstPassYieldPercent.toFixed(0)}%`
+                            : undefined,
+                        tone: pct >= 10 ? 'danger' : pct >= 5 ? 'warning' : 'success',
+                        onPress: () => router.push('/(app)/inspections/defect-heatmap'),
+                      };
+                    });
+              if (hotspotBars.length === 0) return null;
+              return (
+                <>
+                  <DashboardSection
+                    title={t('quality:defectHotspots')}
+                    actionLabel={t('common:viewAll')}
+                    onAction={() => router.push('/(app)/inspections/defect-heatmap')}
+                  />
+                  <HorizontalBarChart items={hotspotBars} />
+                </>
+              );
+            })()}
+
+            {pendingBundles.length > 0 && (
+              <>
+                <DashboardSection title={t('quality:bundleInspectionCoverage')} count={pendingBundles.length} />
+                <HorizontalBarChart
+                  items={pendingBundles.slice(0, 4).map((b) => {
+                    const qty = Math.max(1, Number(b.quantity ?? 0));
+                    const inspected = 'inspected' in b ? Number(b.inspected ?? 0) : Number(b.completedQty ?? 0);
+                    const pct = Math.min(100, Math.round((inspected / qty) * 100));
+                    const bid = 'bundleId' in b && b.bundleId ? b.bundleId : b.id;
+                    return {
+                      key: String(bid ?? b.bundleCode),
+                      label: `${b.bundleCode ?? 'BUNDLE'} · ${b.jobCode ?? ''}`,
+                      meta: `${inspected}/${qty} ${t('common:pieces')}`,
+                      value: inspected,
+                      maxValue: qty,
+                      displayValue: `${pct}%`,
+                      tone: (pct >= 75 ? 'success' : 'warning') as HorizontalBarItem['tone'],
+                      onPress: () => router.push(`/(app)/inspections/${bid}`),
+                    };
+                  })}
+                />
+              </>
+            )}
 
             {(m.reworked > 0 || m.rework > 0) && (
               <>

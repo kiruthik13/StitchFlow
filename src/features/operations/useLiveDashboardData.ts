@@ -124,6 +124,101 @@ export interface LiveQualityBundle {
   ready?: boolean;
 }
 
+export interface LiveTaskInboxItem {
+  id: string;
+  category: 'rework_required' | 'ready_for_operation' | string;
+  bundleId: string;
+  bundleCode: string;
+  jobId: string;
+  jobCode: string;
+  operation: string;
+  availableQuantity: number;
+  waitingHours: number;
+  location: string;
+  priority: 'critical' | 'high' | 'normal';
+  priorityScore: number;
+  priorityReasons: string[];
+  actionRoute: string;
+}
+
+export interface LiveTaskInboxResponse {
+  tasks: LiveTaskInboxItem[];
+  total: number;
+}
+
+export interface LiveFloorIssueItem {
+  id: string;
+  factoryId: string;
+  category: string;
+  machineCode: string;
+  stoppageMinutes: number;
+  description: string;
+  status: string;
+  reportedByName: string;
+  createdAt: string;
+}
+
+export interface LiveWipAgingResponse {
+  factoryId: string;
+  totalWipPieces: number;
+  ageBands: {
+    '<4h': number;
+    '4-12h': number;
+    '12-24h': number;
+    '>24h': number;
+  };
+  warningCount: number;
+  criticalCount: number;
+  items: Array<{
+    bundleId: string;
+    bundleCode: string;
+    jobCode: string;
+    stageCode: string;
+    lineName: string | null;
+    available: number;
+    waitingHours: number;
+    ageBand: '<4h' | '4-12h' | '12-24h' | '>24h';
+    severity: 'normal' | 'warning' | 'critical';
+  }>;
+}
+
+export interface LiveLineBalanceResponse {
+  factoryId: string;
+  lines: Array<{
+    lineId: string;
+    lineName: string;
+    effectiveOperators: number;
+    stoppedMachines: number;
+    theoreticalCapacity: number;
+    effectiveCapacity: number;
+    loadPercent: number;
+    status: 'overloaded' | 'spare_capacity' | 'balanced';
+    presentOperators: number;
+  }>;
+  recommendations: Array<{
+    fromLineId: string;
+    fromLineName: string;
+    toLineId: string | null;
+    toLineName: string | null;
+    reason: string;
+  }>;
+  simulated: boolean;
+}
+
+export interface LiveDefectHeatmapResponse {
+  factoryId: string;
+  cells: Array<{
+    lineName: string;
+    styleName: string;
+    reworkUnits: number;
+    rejectedUnits: number;
+    inspectedUnits: number;
+    firstPassYieldPercent: number | null;
+    dhu: number | null;
+    defectivePiecePercent: number | null;
+  }>;
+}
+
 export function useLiveDashboardData(options?: {
   includeJobs?: boolean;
   includeFactories?: boolean;
@@ -132,12 +227,23 @@ export function useLiveDashboardData(options?: {
   includeStock?: boolean;
   includeCartons?: boolean;
   includeStoreOps?: boolean;
+  includeTaskInbox?: boolean;
+  includeFloorIssues?: boolean;
+  includeWipAging?: boolean;
+  includeLineBalance?: boolean;
+  includeDefectHeatmap?: boolean;
   factoryId?: string;
 }) {
   const user = useAuthStore((s) => s.user);
+  const serverPermissions = useAuthStore((s) => s.serverPermissions);
   const isDemoMode = useAuthStore((s) => s.isDemoMode);
   const enabled = !isDemoMode && !!user;
   const fid = options?.factoryId ?? user?.factoryId;
+  const canLookup = serverPermissions.length > 0 ? serverPermissions.includes('CAN_LOOKUP_BARCODE') : user?.role !== 'md';
+  const canViewExecReports =
+    serverPermissions.length > 0
+      ? serverPermissions.includes('CAN_VIEW_EXECUTIVE_REPORTS')
+      : ['md', 'factory-manager', 'supervisor', 'qc-inspector', 'store-dispatch'].includes(user?.role ?? '');
 
   const metrics = useQuery({
     queryKey: ['live-dashboard-metrics', user?.id, fid],
@@ -236,6 +342,41 @@ export function useLiveDashboardData(options?: {
     queryFn: () => apiRequest<LiveStorageLocationItem[]>(`/masters/locations?factoryId=${encodedFid}`),
   });
 
+  const taskInbox = useQuery({
+    queryKey: ['live-dashboard-task-inbox', user?.id, fid],
+    enabled: enabled && !!options?.includeTaskInbox && !!fid && canLookup,
+    staleTime: 25000,
+    queryFn: () => apiRequest<LiveTaskInboxResponse>(`/workflow/task-inbox?factoryId=${encodedFid}`),
+  });
+
+  const floorIssues = useQuery({
+    queryKey: ['live-dashboard-floor-issues', user?.id, fid],
+    enabled: enabled && !!options?.includeFloorIssues && !!fid && canLookup,
+    staleTime: 25000,
+    queryFn: () => apiRequest<LiveFloorIssueItem[]>(`/production/issues?factoryId=${encodedFid}`),
+  });
+
+  const wipAging = useQuery({
+    queryKey: ['live-dashboard-wip-aging', user?.id, fid],
+    enabled: enabled && !!options?.includeWipAging && !!fid && canLookup,
+    staleTime: 25000,
+    queryFn: () => apiRequest<LiveWipAgingResponse>(`/analytics/wip-aging?factoryId=${encodedFid}`),
+  });
+
+  const lineBalance = useQuery({
+    queryKey: ['live-dashboard-line-balance', user?.id, fid],
+    enabled: enabled && !!options?.includeLineBalance && !!fid && canViewExecReports,
+    staleTime: 25000,
+    queryFn: () => apiRequest<LiveLineBalanceResponse>(`/planning/line-balancing?factoryId=${encodedFid}`),
+  });
+
+  const defectHeatmap = useQuery({
+    queryKey: ['live-dashboard-defect-heatmap', user?.id, fid],
+    enabled: enabled && !!options?.includeDefectHeatmap && !!fid && canViewExecReports,
+    staleTime: 25000,
+    queryFn: () => apiRequest<LiveDefectHeatmapResponse>(`/analytics/defect-heatmap?factoryId=${encodedFid}`),
+  });
+
   return {
     isDemoMode,
     user,
@@ -251,5 +392,10 @@ export function useLiveDashboardData(options?: {
     counts,
     cutStockHandovers,
     locations,
+    taskInbox,
+    floorIssues,
+    wipAging,
+    lineBalance,
+    defectHeatmap,
   };
 }

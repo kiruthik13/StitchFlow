@@ -129,5 +129,7 @@
   "healthyStock": "In Stock",
   "outOfStock": "Zero Stock",
   "openTransfers": "Open Transfers",
-  "returnCheck": "Return Check"
+  "returnCheck": "Return Check",
+  "fulfillmentDistribution": "Workflow Health Distribution",
+  "volumeBreakdown": "Volume & Stock Breakdown"
 }

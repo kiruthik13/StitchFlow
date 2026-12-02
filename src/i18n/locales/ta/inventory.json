@@ -129,5 +129,7 @@
   "healthyStock": "இருப்பில் உள்ளது",
   "outOfStock": "பூஜ்ஜிய இருப்பு",
   "openTransfers": "திறந்த பரிமாற்றங்கள்",
-  "returnCheck": "திரும்பல் சரிபார்ப்பு"
+  "returnCheck": "திரும்பல் சரிபார்ப்பு",
+  "fulfillmentDistribution": "பணிப்பாய்வு நிலைப் பகிர்வு",
+  "volumeBreakdown": "அளவு & இருப்பு விவரம்"
 }

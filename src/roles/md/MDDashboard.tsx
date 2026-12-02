@@ -17,11 +17,14 @@ import {
   StagePipeline,
   QualitySummaryCard,
   ProductionTrendChart,
+  HorizontalBarChart,
+  StackedDistributionCard,
   PriorityActionCard,
   DashboardQuickAction,
   FactorySelector,
   DashboardSkeleton,
 } from '../../design-system/components/dashboard';
+import type { HorizontalBarItem } from '../../design-system/components/dashboard';
 import { AppCard } from '../../design-system/components/AppCard';
 import { AppButton } from '../../design-system/components/AppButton';
 import { AppText } from '../../design-system/components/AppText';
@@ -58,6 +61,7 @@ export function MDDashboard() {
 
   const live = useLiveDashboardData({
     includeFactories: true,
+    includeLineBalance: selectedFactory !== 'all',
     factoryId: selectedFactory === 'all' ? undefined : selectedFactory,
   });
 
@@ -89,6 +93,29 @@ export function MDDashboard() {
 
   const passedQty = m ? Math.max(0, m.inspected - m.rework - m.rejected) : 0;
   const completionPct = m && m.ordered > 0 ? Math.min(100, Math.round((m.packed / m.ordered) * 100)) : 0;
+  const cutPct = m && m.ordered > 0 ? Math.min(100, Math.round((m.cut / m.ordered) * 100)) : 0;
+  const qcPassPct = m && m.inspected > 0 ? Math.min(100, Math.round((passedQty / m.inspected) * 100)) : 0;
+  const packYieldPct = m && m.released > 0 ? Math.min(100, Math.round((m.packed / m.released) * 100)) : 0;
+  const dispYieldPct = m && m.packed > 0 ? Math.min(100, Math.round((m.dispatched / m.packed) * 100)) : 0;
+
+  const lineLoadBars: HorizontalBarItem[] = isDemoMode
+    ? []
+    : (live.lineBalance.data?.lines ?? []).slice(0, 5).map((line) => ({
+        key: line.lineId,
+        label: line.lineName,
+        meta: `${line.effectiveOperators} ${t('production:lineStrength')} · ${line.stoppedMachines} ${t('production:openMachineIssues')}`,
+        value: Math.min(150, Math.round(line.loadPercent)),
+        maxValue: 100,
+        displayValue: `${Math.round(line.loadPercent)}%`,
+        badgeLabel:
+          line.status === 'overloaded'
+            ? t('production:lineOverloaded')
+            : line.status === 'spare_capacity'
+              ? t('production:lineSpare')
+              : t('production:lineBalanced'),
+        tone: line.status === 'overloaded' ? 'danger' : line.status === 'spare_capacity' ? 'warning' : 'success',
+        onPress: () => router.push('/(app)/planning/line-balancing'),
+      }));
 
   return (
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
@@ -103,10 +130,11 @@ export function MDDashboard() {
         refreshControl={
           !isDemoMode ? (
             <RefreshControl
-              refreshing={live.metrics.isRefetching}
+              refreshing={live.metrics.isRefetching || live.lineBalance.isRefetching}
               onRefresh={() => {
                 void live.metrics.refetch();
                 void live.factories.refetch();
+                void live.lineBalance.refetch();
               }}
               tintColor={tokens.brand}
             />
@@ -234,6 +262,76 @@ export function MDDashboard() {
                 { label: 'Ship', value: m.dispatched, tone: 'warning' },
               ]}
             />
+
+            {/* Order Book Health & Conversion Yield */}
+            <DashboardSection title={t('production:orderBookHealth')} />
+            <StackedDistributionCard
+              title={t('production:totalJobs')}
+              rightLabel={`${m.jobs}`}
+              segments={[
+                {
+                  key: 'ontrack',
+                  label: t('production:activeOnTrack'),
+                  value: Math.max(0, m.activeJobs - m.pastTarget),
+                  tone: 'success',
+                },
+                { key: 'draft', label: t('production:approvals'), value: m.drafts, tone: 'warning' },
+                { key: 'risk', label: t('production:highRiskOrders'), value: m.pastTarget, tone: 'danger' },
+              ]}
+            />
+
+            <DashboardSection title={t('production:orderToDispatchYield')} />
+            <HorizontalBarChart
+              items={[
+                {
+                  key: 'cut-yield',
+                  label: t('production:cuttingPieces'),
+                  meta: `${m.cut.toLocaleString()} / ${m.ordered.toLocaleString()}`,
+                  value: cutPct,
+                  maxValue: 100,
+                  displayValue: `${cutPct}%`,
+                  tone: cutPct >= 75 ? 'success' : 'brand',
+                },
+                {
+                  key: 'qc-pass',
+                  label: t('quality:passRate') || 'Pass Rate',
+                  meta: `${passedQty.toLocaleString()} / ${m.inspected.toLocaleString()}`,
+                  value: qcPassPct,
+                  maxValue: 100,
+                  displayValue: `${qcPassPct}%`,
+                  tone: qcPassPct >= 90 ? 'success' : qcPassPct >= 75 ? 'warning' : 'danger',
+                },
+                {
+                  key: 'pack-yield',
+                  label: t('production:packingPieces'),
+                  meta: `${m.packed.toLocaleString()} / ${m.released.toLocaleString()}`,
+                  value: packYieldPct,
+                  maxValue: 100,
+                  displayValue: `${packYieldPct}%`,
+                  tone: packYieldPct >= 80 ? 'success' : 'brand',
+                },
+                {
+                  key: 'disp-yield',
+                  label: t('production:actualDispatched'),
+                  meta: `${m.dispatched.toLocaleString()} / ${m.packed.toLocaleString()}`,
+                  value: dispYieldPct,
+                  maxValue: 100,
+                  displayValue: `${dispYieldPct}%`,
+                  tone: dispYieldPct >= 75 ? 'success' : 'warning',
+                },
+              ]}
+            />
+
+            {lineLoadBars.length > 0 && (
+              <>
+                <DashboardSection
+                  title={t('production:lineCapacityLoad')}
+                  actionLabel={t('common:viewAll')}
+                  onAction={() => router.push('/(app)/planning/line-balancing')}
+                />
+                <HorizontalBarChart items={lineLoadBars} />
+              </>
+            )}
 
             {/* Critical Alerts & Insights */}
             {(m.pastTarget > 0 || m.pendingShipments > 0 || isDemoMode) && (

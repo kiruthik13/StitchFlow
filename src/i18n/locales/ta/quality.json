@@ -60,5 +60,10 @@
   "pendingInspectionQueue": "நிலுவையில் உள்ள ஆய்வு வரிசை",
   "queueEmpty": "வரிசை காலியாக உள்ளது",
   "allBundlesInspected": "அனைத்து கட்டுகளும் ஆய்வு செய்யப்பட்டுவிட்டன.",
-  "startQualityInspection": "தர ஆய்வைத் தொடங்கு"
+  "startQualityInspection": "தர ஆய்வைத் தொடங்கு",
+  "qcDispositionPipeline": "QC தீர்மான நிலைப் பாதை",
+  "defectHotspots": "வரிசை & பாணி வாரியான குறைபாடுகள்",
+  "bundleInspectionCoverage": "கட்டு ஆய்வு அளவு",
+  "firstPassYield": "முதல் தேர்ச்சி விகிதம்",
+  "dhuLabel": "DHU"
 }

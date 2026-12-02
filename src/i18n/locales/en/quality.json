@@ -60,5 +60,10 @@
   "pendingInspectionQueue": "Pending Inspection Queue",
   "queueEmpty": "Queue Empty",
   "allBundlesInspected": "All bundles have been inspected.",
-  "startQualityInspection": "Start Quality Inspection"
+  "startQualityInspection": "Start Quality Inspection",
+  "qcDispositionPipeline": "QC Disposition Pipeline",
+  "defectHotspots": "Defect Hotspots by Line & Style",
+  "bundleInspectionCoverage": "Bundle Inspection Coverage",
+  "firstPassYield": "First-Pass Yield",
+  "dhuLabel": "DHU"
 }

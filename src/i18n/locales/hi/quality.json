@@ -60,5 +60,10 @@
   "pendingInspectionQueue": "लंबित निरीक्षण कतार",
   "queueEmpty": "कतार खाली है",
   "allBundlesInspected": "सभी बंडलों का निरीक्षण किया जा चुका है।",
-  "startQualityInspection": "गुणवत्ता निरीक्षण शुरू करें"
+  "startQualityInspection": "गुणवत्ता निरीक्षण शुरू करें",
+  "qcDispositionPipeline": "QC निपटान पाइपलाइन",
+  "defectHotspots": "लाइन एवं स्टाइल के अनुसार दोष केंद्र",
+  "bundleInspectionCoverage": "बंडल निरीक्षण कवरेज",
+  "firstPassYield": "प्रथम-पास उपज",
+  "dhuLabel": "DHU"
 }

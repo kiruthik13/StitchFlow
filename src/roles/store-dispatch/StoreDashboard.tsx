@@ -36,11 +36,18 @@ import {
   PremiumKPICard,
   CompactMetricCard,
   StagePipeline,
+  ProductionTrendChart,
+  HorizontalBarChart,
+  StackedDistributionCard,
   PriorityActionCard,
   WorkOrderPreview,
   DashboardSkeleton,
 } from '../../design-system/components/dashboard';
-import type { PipelineStageItem } from '../../design-system/components/dashboard/DashboardCharts';
+import type {
+  PipelineStageItem,
+  HorizontalBarItem,
+  DistributionSegment,
+} from '../../design-system/components/dashboard';
 import { FilterBar } from '../../design-system/components/FilterBar';
 import { QuickOperationsGrid, QuickOperation } from '../../design-system/components/QuickOperationsGrid';
 import { BottomScanAction } from '../../design-system/components/BottomScanAction';
@@ -815,6 +822,100 @@ export function StoreDashboard() {
 
             <DashboardSection title={pipelineConfig.title} />
             <StagePipeline maxTotal={pipelineConfig.maxTotal} stages={pipelineConfig.stages} />
+
+            <DashboardSection title={t('inventory:fulfillmentDistribution')} />
+            {(() => {
+              const distSegments: DistributionSegment[] =
+                focusTab === 'raw'
+                  ? [
+                      {
+                        key: 'ok',
+                        label: t('inventory:healthyStock'),
+                        value: Math.max(0, stockItems.length - derived.lowOrOutStock.length),
+                        tone: 'success',
+                      },
+                      { key: 'low', label: t('inventory:stockAlertsCount'), value: derived.lowOrOutStock.length, tone: 'danger' },
+                      {
+                        key: 'tr',
+                        label: t('inventory:openTransfers'),
+                        value: derived.inTransitTransfers.length + derived.disputedTransfers.length,
+                        tone: 'warning',
+                      },
+                    ]
+                  : focusTab === 'cut'
+                    ? [
+                        {
+                          key: 'rec',
+                          label: t('inventory:rawTransferReceived'),
+                          value: cutStockList.filter((h) => h.status === 'received').length,
+                          tone: 'success',
+                        },
+                        { key: 'pend', label: t('inventory:pendingApproval'), value: derived.pendingCutStock.length, tone: 'warning' },
+                        {
+                          key: 'rej',
+                          label: t('inventory:discrepancy'),
+                          value: cutStockList.filter((h) => h.status === 'rejected').length,
+                          tone: 'danger',
+                        },
+                      ]
+                    : [
+                        { key: 'pend', label: t('inventory:pendingReceipt'), value: derived.stageCounts.pending, tone: 'warning' },
+                        { key: 'store', label: t('inventory:inStore'), value: derived.stageCounts.inStore, tone: 'brand' },
+                        { key: 'ready', label: t('inventory:readyToDispatch'), value: derived.stageCounts.ready, tone: 'brand' },
+                        { key: 'disp', label: t('inventory:dispatched'), value: derived.stageCounts.dispatched, tone: 'success' },
+                      ];
+
+              return (
+                <StackedDistributionCard
+                  title={pipelineConfig.title}
+                  segments={distSegments}
+                />
+              );
+            })()}
+
+            <DashboardSection title={t('inventory:volumeBreakdown')} />
+            {focusTab === 'raw' ? (
+              <HorizontalBarChart
+                items={[...stockItems]
+                  .sort((a, b) => (b.quantity ?? 0) - (a.quantity ?? 0))
+                  .slice(0, 4)
+                  .map((s): HorizontalBarItem => {
+                    const qty = s.quantity ?? 0;
+                    return {
+                      key: s.id,
+                      label: s.name || s.sku || s.id,
+                      meta: `${s.sku ?? ''} ${s.locationName ? `· ${s.locationName}` : ''}`.trim(),
+                      value: qty,
+                      displayValue: `${qty.toLocaleString()} ${s.baseUnit ?? ''}`.trim(),
+                      tone: qty <= 0 ? 'danger' : 'brand',
+                      onPress: () => router.push('/(app)/store/goods-receipt'),
+                    };
+                  })}
+                emptyLabel={t('inventory:noQueueItems')}
+              />
+            ) : focusTab === 'cut' ? (
+              <HorizontalBarChart
+                items={cutStockList.slice(0, 4).map((h): HorizontalBarItem => ({
+                  key: h.id,
+                  label: `${h.bundleCode} · ${h.direction === 'output-in' ? t('inventory:outputIn') : t('inventory:outputOut')}`,
+                  value: h.quantity,
+                  displayValue: formatQuantity(h.quantity),
+                  tone: h.status === 'rejected' ? 'danger' : h.status === 'received' ? 'success' : 'warning',
+                  onPress: () =>
+                    router.push(h.direction === 'output-in' ? '/(app)/operations/output-in' : '/(app)/operations/output-out'),
+                }))}
+                emptyLabel={t('inventory:noQueueItems')}
+              />
+            ) : (
+              <ProductionTrendChart
+                bars={[
+                  { label: 'Recv', value: derived.stageCounts.pending, tone: 'warning' },
+                  { label: 'Store', value: derived.stageCounts.inStore, tone: 'brand' },
+                  { label: 'Ready', value: derived.manifestsReady.length, tone: 'brand' },
+                  { label: 'Ship', value: derived.stageCounts.dispatched + derived.manifestsDispatched.length, tone: 'success' },
+                ]}
+              />
+            )}
 
             <DashboardSection title={t('inventory:storeWorkflows')} />
             <QuickOperationsGrid operations={ops} columns={3} />

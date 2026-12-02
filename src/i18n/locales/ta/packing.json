@@ -39,5 +39,13 @@
   "packedCartons": "பேக் செய்யப்பட்ட அட்டைப்பெட்டிகள்",
   "scanBundleToPack": "பேக் செய்ய கட்டை ஸ்கேன் செய்க",
   "assignedPacking": "ஒதுக்கப்பட்ட பேக்கிங் பணிகள்",
-  "packVerifiedBundle": "சரிபார்க்கப்பட்ட கட்டை பேக் செய்க"
+  "packVerifiedBundle": "சரிபார்க்கப்பட்ட கட்டை பேக் செய்க",
+  "qcReleaseHeadroom": "QC விடுவிப்பு & பேக்கிங் வரம்பு",
+  "cartonHandoverPipeline": "பெட்டி ஒப்படைப்பு நிலைப் பாதை",
+  "bundlePackability": "பேக்கிங் செய்யத் தயார் கட்டுகள்",
+  "packableBalance": "பேக் செய்ய மீதம்",
+  "quarantinedLabel": "தனிமைப்படுத்தப்பட்டவை (மறுபணி/நிராகரிப்பு)",
+  "openCartons": "திறந்த பெட்டிகள்",
+  "handedOver": "ஒப்படைக்கப்பட்டது",
+  "dispatchedLabel": "அனுப்பப்பட்டது"
 }

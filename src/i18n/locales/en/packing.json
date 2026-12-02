@@ -39,5 +39,13 @@
   "packedCartons": "Packed Cartons",
   "scanBundleToPack": "Scan Bundle to Pack",
   "assignedPacking": "Assigned Packing",
-  "packVerifiedBundle": "Pack Verified Bundle"
+  "packVerifiedBundle": "Pack Verified Bundle",
+  "qcReleaseHeadroom": "QC Release & Packing Headroom",
+  "cartonHandoverPipeline": "Carton Handover Pipeline",
+  "bundlePackability": "Packable Released Bundles",
+  "packableBalance": "Packable Balance",
+  "quarantinedLabel": "Quarantined (Rework/Rej)",
+  "openCartons": "Open Cartons",
+  "handedOver": "Handed Over",
+  "dispatchedLabel": "Dispatched"
 }

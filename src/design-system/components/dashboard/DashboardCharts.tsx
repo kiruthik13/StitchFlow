@@ -233,6 +233,184 @@ export function WorkOrderPreview({
   return body;
 }
 
+export interface HorizontalBarItem {
+  key: string;
+  label: string;
+  meta?: string;
+  value: number;
+  maxValue?: number;
+  displayValue?: string;
+  badgeLabel?: string;
+  tone?: 'brand' | 'success' | 'warning' | 'danger';
+  onPress?: () => void;
+}
+
+export const HorizontalBarChart = React.memo(function HorizontalBarChart({
+  items,
+  emptyLabel,
+}: {
+  items: HorizontalBarItem[];
+  emptyLabel?: string;
+}) {
+  const { tokens } = useThemeStore();
+  if (items.length === 0) {
+    return emptyLabel ? (
+      <AppCard padding={spacing[4]}>
+        <AppText variant="caption" color="secondary" style={{ textAlign: 'center' }}>
+          {emptyLabel}
+        </AppText>
+      </AppCard>
+    ) : null;
+  }
+
+  const fallbackCeiling = Math.max(1, ...items.map((item) => item.value));
+
+  const colorFor = (tone?: HorizontalBarItem['tone']) => {
+    if (tone === 'success') return { bar: tokens.success, text: tokens.successText, bg: tokens.successLight };
+    if (tone === 'warning') return { bar: tokens.warning, text: tokens.warningText, bg: tokens.warningLight };
+    if (tone === 'danger') return { bar: tokens.danger, text: tokens.dangerText, bg: tokens.dangerLight };
+    return { bar: tokens.brand, text: tokens.brand, bg: tokens.brandLight };
+  };
+
+  return (
+    <AppCard padding={spacing[4]}>
+      <View style={{ gap: spacing[3] }}>
+        {items.map((item) => {
+          const ceiling = item.maxValue && item.maxValue > 0 ? item.maxValue : fallbackCeiling;
+          const pct = Math.max(0, Math.min(100, Math.round((item.value / ceiling) * 100)));
+          const palette = colorFor(item.tone);
+
+          const row = (
+            <View>
+              <View style={styles.hBarTop}>
+                <View style={{ flex: 1, marginRight: spacing[2] }}>
+                  <AppText variant="caption" bold style={{ color: tokens.textPrimary }} numberOfLines={1}>
+                    {item.label}
+                  </AppText>
+                  {item.meta ? (
+                    <AppText variant="caption" color="secondary" numberOfLines={1} style={{ fontSize: 11 }}>
+                      {item.meta}
+                    </AppText>
+                  ) : null}
+                </View>
+                <View style={styles.hBarRight}>
+                  {item.badgeLabel ? (
+                    <View style={[styles.hBarBadge, { backgroundColor: palette.bg }]}>
+                      <AppText variant="caption" bold style={{ color: palette.text, fontSize: 10 }}>
+                        {item.badgeLabel}
+                      </AppText>
+                    </View>
+                  ) : null}
+                  <AppText variant="caption" mono bold style={{ color: palette.text }}>
+                    {item.displayValue ?? item.value.toLocaleString()}
+                  </AppText>
+                </View>
+              </View>
+              <View style={[styles.stageTrack, { backgroundColor: tokens.surfaceSecondary, marginTop: spacing[1] }]}>
+                <View style={[styles.stageFill, { width: `${pct}%`, backgroundColor: palette.bar }]} />
+              </View>
+            </View>
+          );
+
+          if (item.onPress) {
+            return (
+              <PressableScale key={item.key} onPress={item.onPress}>
+                {row}
+              </PressableScale>
+            );
+          }
+          return <View key={item.key}>{row}</View>;
+        })}
+      </View>
+    </AppCard>
+  );
+});
+
+export interface DistributionSegment {
+  key: string;
+  label: string;
+  value: number;
+  tone: 'brand' | 'success' | 'warning' | 'danger' | 'neutral';
+}
+
+export const StackedDistributionCard = React.memo(function StackedDistributionCard({
+  title,
+  rightLabel,
+  segments,
+  unit,
+}: {
+  title?: string;
+  rightLabel?: string;
+  segments: DistributionSegment[];
+  unit?: string;
+}) {
+  const { tokens } = useThemeStore();
+  const total = segments.reduce((sum, s) => sum + Math.max(0, s.value), 0);
+
+  const colorFor = (tone: DistributionSegment['tone']) => {
+    if (tone === 'success') return tokens.success;
+    if (tone === 'warning') return tokens.warning;
+    if (tone === 'danger') return tokens.danger;
+    if (tone === 'neutral') return tokens.textSecondary;
+    return tokens.brand;
+  };
+
+  return (
+    <AppCard padding={spacing[4]}>
+      {(title || rightLabel) && (
+        <View style={styles.qualHeader}>
+          <AppText variant="caption" color="secondary" uppercase bold style={{ flex: 1 }} numberOfLines={1}>
+            {title ?? ''}
+          </AppText>
+          {rightLabel ? (
+            <AppText variant="caption" mono bold style={{ color: tokens.brand }}>
+              {rightLabel}
+            </AppText>
+          ) : null}
+        </View>
+      )}
+
+      <View style={[styles.segmentedBar, { backgroundColor: tokens.surfaceSecondary }]}>
+        {total > 0 &&
+          segments
+            .filter((s) => s.value > 0)
+            .map((seg) => (
+              <View
+                key={seg.key}
+                style={{
+                  flex: seg.value,
+                  backgroundColor: colorFor(seg.tone),
+                }}
+              />
+            ))}
+      </View>
+
+      <View style={styles.distGrid}>
+        {segments.map((seg) => {
+          const pct = total > 0 ? Math.round((seg.value / total) * 100) : 0;
+          return (
+            <View key={seg.key} style={styles.distCell}>
+              <View style={styles.distLabelRow}>
+                <View style={[styles.dot, { backgroundColor: colorFor(seg.tone) }]} />
+                <AppText variant="caption" color="secondary" numberOfLines={1} style={{ flex: 1 }}>
+                  {seg.label}
+                </AppText>
+              </View>
+              <AppText variant="label" mono bold style={{ color: tokens.textPrimary, marginTop: 2 }}>
+                {seg.value.toLocaleString()}
+                {unit ? ` ${unit}` : ''}
+                <AppText variant="caption" color="secondary" mono>
+                  {` (${pct}%)`}
+                </AppText>
+              </AppText>
+            </View>
+          );
+        })}
+      </View>
+    </AppCard>
+  );
+});
+
 export function ActivityTimeline({
   items,
 }: {
@@ -293,6 +471,12 @@ const styles = StyleSheet.create({
   barFill: { width: '100%', borderRadius: radii.sm },
   woTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   woRight: { flexDirection: 'row', alignItems: 'center', gap: spacing[1] },
+  hBarTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  hBarRight: { flexDirection: 'row', alignItems: 'center', gap: spacing[1.5] },
+  hBarBadge: { paddingHorizontal: spacing[1.5], paddingVertical: 2, borderRadius: radii.sm },
+  distGrid: { flexDirection: 'row', flexWrap: 'wrap', marginTop: spacing[3], gap: spacing[2.5] },
+  distCell: { minWidth: '45%', flex: 1 },
+  distLabelRow: { flexDirection: 'row', alignItems: 'center', gap: spacing[1.5] },
   tlRow: { flexDirection: 'row', alignItems: 'center', gap: spacing[2.5], paddingVertical: spacing[2.5] },
   tlDot: { width: 8, height: 8, borderRadius: 4 },
 });
