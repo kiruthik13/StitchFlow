@@ -451,6 +451,17 @@ describe('StitchFlow Mathematical Integrity & Business Logic Audit', () => {
       requestedUnit: 'yard',
     });
     expect(overAllocated.valid).toBe(false);
+
+    // Excess >3 decimal source precision is explicitly rejected rather than rounded
+    const excessDecimals = validateFabricLotAllocation({
+      issuedQty: 9144,
+      baseUnit: 'millimeter',
+      existingAllocations: [],
+      requestedQty: 1.1234,
+      requestedUnit: 'yard',
+    });
+    expect(excessDecimals.valid).toBe(false);
+    expect(excessDecimals.reason).toContain('3 decimal places');
   });
 
   it('stores original fractional quantity & unit on allocateFabricLot without 3-decimal truncation loss', async () => {
@@ -495,12 +506,33 @@ describe('StitchFlow Mathematical Integrity & Business Logic Audit', () => {
     const insertArgs = query.mock.calls[5][1];
     expect(insertArgs[6]).toBe(1.123);
     expect(insertArgs[7]).toBe('yard');
+
+    // Service-level 4dp source rejection matching numeric(14,3)
+    const badPrecisionQuery = jest.fn()
+      .mockResolvedValueOnce({ rows: [{ id: facId }] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ quantity: '5000', baseUnit: 'millimeter', movement: 'issue' }] });
+    const p11Bad = new Phase11OptimizationService(
+      { withTransaction: async (fn: any) => fn({ query: badPrecisionQuery }) } as unknown as DatabaseService,
+      { record: jest.fn() } as unknown as AuditService,
+    );
+    await expect(p11Bad.allocateFabricLot(userOf('store-dispatch'), {
+      factoryId: facId,
+      bundleId,
+      materialMovementId: '60000000-0000-4000-8000-000000000001',
+      fabricLotCode: 'LOT-YD-BAD',
+      allocatedQuantity: 1.1234,
+      measurementUnit: 'yard',
+      requestId: '70000000-0000-4000-8000-000000000010',
+    })).rejects.toThrow(BadRequestException);
   });
 
-  it('enforces inline QC idempotency, conflict rejection, defect_occurrences validation, and pre/post-migration compatibility', async () => {
+  it('enforces inline QC idempotency, conflict rejection, defect_occurrences validation, rollback compatibility, and dual lookup', async () => {
     const qcUser = userOf('qc-inspector');
     const reqId = '88888888-8888-4888-8888-888888888801';
-    const postMigCols = [{ column_name: 'request_id' }, { column_name: 'defect_occurrences' }];
+    const postMigCaps = [{ hasRequestIdCol: true, hasDefectOccurrencesCol: true, hasRequestIdUniqueIdx: true }];
+    const preMigCaps = [{ hasRequestIdCol: false, hasDefectOccurrencesCol: false, hasRequestIdUniqueIdx: false }];
+    const rollbackCaps = [{ hasRequestIdCol: true, hasDefectOccurrencesCol: true, hasRequestIdUniqueIdx: false }];
     const existingRow = {
       id: 'inq-99',
       factoryId: facId,
@@ -546,7 +578,7 @@ describe('StitchFlow Mathematical Integrity & Business Logic Audit', () => {
     // 2. Post-migration identical retry returns existing row without extra audit log
     const retryQuery = jest.fn()
       .mockResolvedValueOnce({ rowCount: 1, rows: [{ '?column?': 1 }] }) // factory scope
-      .mockResolvedValueOnce({ rows: postMigCols }) // schema check
+      .mockResolvedValueOnce({ rows: postMigCaps }) // schema capabilities
       .mockResolvedValueOnce({ rows: [] }) // pg_advisory_xact_lock
       .mockResolvedValueOnce({ rows: [existingRow] }); // lookup by request_id
     const retryAudit = jest.fn();
@@ -563,10 +595,47 @@ describe('StitchFlow Mathematical Integrity & Business Logic Audit', () => {
     expect(retried.id).toBe('inq-99');
     expect(retryAudit).not.toHaveBeenCalled();
 
-    // 3. Post-migration conflicting payload on same requestId throws 409 ConflictException
+    // 3. Dual lookup across migration boundary: request_id col lookup misses -> audit_logs text JOIN finds pre-migration row
+    const dualQuery = jest.fn()
+      .mockResolvedValueOnce({ rowCount: 1, rows: [{ '?column?': 1 }] })
+      .mockResolvedValueOnce({ rows: postMigCaps })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] }) // inline_qc_audits.request_id miss
+      .mockResolvedValueOnce({
+        rows: [{
+          auditId: 'inq-99',
+          factoryId: facId,
+          lineId: null,
+          bundleId: null,
+          stationName: 'Collar Runstitch',
+          operatorName: 'Kavitha S.',
+          sampleQty: 10,
+          defectQty: 2,
+          defectOccurrences: null,
+          defectNotes: 'Skip stitch',
+          status: 'alert',
+          createdAt: '2026-12-02T10:00:00Z',
+          loggedValues: { requestId: reqId, defectOccurrences: 5 },
+        }],
+      });
+    const dualRetried = await inlineSvc(dualQuery).recordAudit(qcUser, {
+      requestId: reqId,
+      factoryId: facId,
+      stationName: 'Collar Runstitch',
+      operatorName: 'Kavitha S.',
+      sampleQty: 10,
+      defectQty: 2,
+      defectOccurrences: 5,
+      defectNotes: 'Skip stitch',
+    });
+    expect(dualRetried.id).toBe('inq-99');
+    expect((dualRetried as { defectOccurrences?: number }).defectOccurrences).toBe(5);
+    expect(String(dualQuery.mock.calls[4][0])).toContain('a.id::text = l.entity_id');
+
+    // 4. Post-migration conflicting payload on same requestId throws 409 ConflictException
     const conflictQuery = jest.fn()
       .mockResolvedValueOnce({ rowCount: 1, rows: [{ '?column?': 1 }] })
-      .mockResolvedValueOnce({ rows: postMigCols })
+      .mockResolvedValueOnce({ rows: postMigCaps })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [existingRow] });
     await expect(inlineSvc(conflictQuery).recordAudit(qcUser, {
@@ -580,10 +649,10 @@ describe('StitchFlow Mathematical Integrity & Business Logic Audit', () => {
       defectNotes: 'Skip stitch',
     })).rejects.toThrow(ConflictException);
 
-    // 4. Pre-migration fallback: works cleanly without request_id/defect_occurrences columns
+    // 5. Pre-migration fallback: works cleanly without request_id/defect_occurrences columns
     const preMigQuery = jest.fn()
       .mockResolvedValueOnce({ rowCount: 1, rows: [{ '?column?': 1 }] }) // factory scope
-      .mockResolvedValueOnce({ rows: [] }) // no new columns yet
+      .mockResolvedValueOnce({ rows: preMigCaps }) // no new columns yet
       .mockResolvedValueOnce({ rows: [] }) // pg_advisory_xact_lock
       .mockResolvedValueOnce({ rows: [] }) // audit_logs lookup empty
       .mockResolvedValueOnce({ rows: [{ ...existingRow, requestId: undefined, defectOccurrences: undefined }] });
@@ -601,5 +670,28 @@ describe('StitchFlow Mathematical Integrity & Business Logic Audit', () => {
     expect(preSaved.id).toBe('inq-99');
     expect((preSaved as { defectOccurrences?: number }).defectOccurrences).toBe(5);
     expect(preAudit).toHaveBeenCalledTimes(1);
+
+    // 6. Post-rollback compatibility: columns exist, unique index dropped -> INSERT omits ON CONFLICT (no 42P10)
+    const rollbackQuery = jest.fn()
+      .mockResolvedValueOnce({ rowCount: 1, rows: [{ '?column?': 1 }] }) // factory scope
+      .mockResolvedValueOnce({ rows: rollbackCaps }) // index dropped
+      .mockResolvedValueOnce({ rows: [] }) // pg_advisory_xact_lock
+      .mockResolvedValueOnce({ rows: [] }) // inline_qc_audits lookup empty
+      .mockResolvedValueOnce({ rows: [] }) // audit_logs lookup empty
+      .mockResolvedValueOnce({ rows: [existingRow] });
+    const rollbackAudit = jest.fn();
+    const rbSaved = await inlineSvc(rollbackQuery, rollbackAudit).recordAudit(qcUser, {
+      requestId: reqId,
+      factoryId: facId,
+      stationName: 'Collar Runstitch',
+      operatorName: 'Kavitha S.',
+      sampleQty: 10,
+      defectQty: 2,
+      defectOccurrences: 5,
+      defectNotes: 'Skip stitch',
+    });
+    expect(rbSaved.id).toBe('inq-99');
+    expect(String(rollbackQuery.mock.calls[5][0]).toUpperCase()).not.toContain('ON CONFLICT');
+    expect(rollbackAudit).toHaveBeenCalledTimes(1);
   });
 });

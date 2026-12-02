@@ -34,7 +34,7 @@ import {
 import { randomUUID } from 'crypto';
 import { CurrentUser, RequirePermissions } from '../../common/decorators/auth.decorators';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
-import { convertToBaseUnit, toMicroBaseUnits } from '../../common/utilities/production-math';
+import { assertMaxDecimalPrecision, convertToBaseUnit, toMicroBaseUnits } from '../../common/utilities/production-math';
 import { DatabaseService } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { factoryScope, jobScopeParams } from '../jobs/jobs.service';
@@ -1247,6 +1247,8 @@ export class Phase11OptimizationService {
       let convertedBaseQty: number;
       let newMicroBase: bigint;
       try {
+        // Source quantity storage (`bundle_fabric_lots.allocated_quantity`) is numeric(14,3); enforce max 3 decimals before 6-decimal base conversion.
+        assertMaxDecimalPrecision(input.allocatedQuantity, 3, 'Allocated quantity');
         newMicroBase = toMicroBaseUnits(input.allocatedQuantity, normalizedUnit, mov.baseUnit);
         convertedBaseQty = convertToBaseUnit(input.allocatedQuantity, normalizedUnit, mov.baseUnit, 6);
       } catch (err) {

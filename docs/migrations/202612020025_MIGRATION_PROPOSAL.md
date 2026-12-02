@@ -6,9 +6,9 @@
 
 SQL source: [202612020025_mathematical_integrity_hardening.sql](file:///c:/Users/Kathik/Downloads/StitchFlow-main/docs/migrations/202612020025_mathematical_integrity_hardening.sql)
 
-1. **Unit-safe fabric lot allocation & row locking** (`stitchflow_internal.convert_to_base_unit_qty` + updated `guard_fabric_lot_allocation()`):
+1. **Unit-safe fabric lot allocation & precision policy** (`stitchflow_internal.convert_to_base_unit_qty` + updated `guard_fabric_lot_allocation()`):
    - Locks parent `raw_material_movements` (`FOR UPDATE OF m`) and `bundles` (`FOR UPDATE OF b`) inside the trigger transaction to serialize concurrent allocations.
-   - Enforces physical dimension compatibility (`piece`, `millimeter|meter|yard`, `gram|kilogram`) and converts allocated quantities (`meter * 1000`, `yard * 914.4`, `kilogram * 1000`) using exact `numeric(20,6)` 6-decimal base-unit parity (matching backend `toMicroBaseUnits` `10^-6` scaling and frontend `toMicroBaseUnitsExact` with zero 3-decimal truncation loss) before checking `SUM(allocated) <= movement.quantity` (and excluding `OLD.id` on `UPDATE`).
+   - **Authoritative Two-Tier Precision Contract**: Source quantities (`bundle_fabric_lots.allocated_quantity` stored as `numeric(14,3)`, DTO `@IsNumber({ maxDecimalPlaces: 3 })`, service `assertMaxDecimalPrecision(..., 3)`, and frontend `MAX_FABRIC_SOURCE_DECIMALS = 3`) strictly allow up to `3` decimal places and persist the source quantity + unit verbatim without storing truncated base-unit conversions. All base-unit conversions (`meter * 1000`, `yard * 914.4`, `kilogram * 1000`) evaluate at `6` decimal places (`numeric(20,6)` in SQL, `10^-6` micro-base units in NestJS/React Native), keeping `bundle_fabric_lots.allocated_quantity` at `numeric(14,3)` with zero rounding-related over-allocation.
 2. **Non-overlapping factory cost rates**:
    - Acquires `pg_advisory_xact_lock(hashtext('factory_cost_rates:' || NEW.factory_id::text))` inside `guard_factory_cost_rate_overlap()` (native PostgreSQL locking without requiring superuser extension permissions).
 3. **Transfer discrepancy quantity conservation & cut-stock rejection cap**:
@@ -19,9 +19,8 @@ SQL source: [202612020025_mathematical_integrity_hardening.sql](file:///c:/Users
 5. **Finalized carton dispatch & shipment manifest immutability + child-record protection**:
    - `BEFORE UPDATE OR DELETE` triggers blocking deletes on `carton_dispatch` and `shipment_manifests`, blocking post-dispatch updates, and preventing modification of `approved_at`/`approved_by`/header fields after approval while permitting valid `pending -> approved -> dispatched` transitions.
    - `BEFORE INSERT` trigger `shipment_manifest_cartons_insert_guard` blocking carton additions to an approved or dispatched manifest (complementing existing `shipment_manifest_carton_history` trigger blocking `UPDATE`/`DELETE` on `shipment_manifest_cartons`).
-6. **Inline QC request ID & multi-defect DHU readiness**:
-   - Adds nullable `request_id uuid` + partial unique index `(inspector_id, request_id) WHERE request_id IS NOT NULL` on `inline_qc_audits`.
-   - Adds nullable `defect_occurrences integer CHECK (defect_occurrences IS NULL OR (defect_occurrences >= defect_qty AND (defect_qty > 0 OR defect_occurrences = 0)))`.
+6. **Inline QC request ID, historical backfill & multi-defect DHU readiness**:
+   - Adds nullable `request_id uuid` and `defect_occurrences integer`, safely backfills historical `request_id` / `defect_occurrences` from `public.audit_logs` (`WHERE a.id::text = l.entity_id`, deduplicated per `(inspector_id, request_id)`), and enforces `defect_occurrences >= defect_qty AND (defect_qty > 0 OR defect_occurrences = 0)` plus partial unique index `inline_qc_audits_actor_request_uidx`.
 
 ## 2. Read-Only Production Preflight Results (2026-12-02)
 
@@ -47,11 +46,12 @@ Executed against an ephemeral isolated PostgreSQL staging schema (`stitchflow_st
 7. **Repeated QC Reinspection Balance Conservation**: Verified multi-cycle updates (`200 = 180 + 15 + 5` -> `191 + 0 + 9 + 0 = 200`, `released <= passed`) under live table CHECK constraints.
 8. **Transaction Rollback & Retry**: Rolled back mid-transaction constraint failure (`0` partial rows committed), then retried cleanly with same `request_id` (`1` row committed).
 9. **Non-Destructive Compensating Rollback**: Executed exact rollback SQL below against the populated staging schema; verified original `202611300024` trigger functions restored AND both `inline_qc_audits` rows retained intact with `request_id` (`2/2`) and `defect_occurrences` (`sum = 8`) preserved.
+10. **Schema-Faithful Service Lifecycle Integration (`InlineQcService` & `Phase11OptimizationService`)**: Executed compiled backend services against production-cloned staging tables (`LIKE public.*` preserving `audit_logs.entity_id::text`, `inline_qc_audits.id::uuid`, `bundle_fabric_lots.allocated_quantity::numeric(14,3)`) across all 5 phases (`5/5 PASS`): pre-migration submit + `listAudits` + `a.id::text = l.entity_id` retry/conflict -> apply `202612020025` + backfill -> post-migration retry + un-backfilled dual-lookup + concurrent race -> non-destructive rollback (retry `R1` + brand-new submit `R2` without `ON CONFLICT` / `42P10` + concurrent retry `R2`, `4` exact inspections total) -> `numeric(14,3)` vs `numeric(20,6)` fabric allocation boundary & 4dp rejection.
 
 ## 4. Zero-Downtime Compatibility & Recovery Plan
 
 - **Forward & Backward Code Compatibility**:
-  - `InlineQcService` dynamically inspects `public.inline_qc_audits` columns inside transactions and reads `request_id` / `defect_occurrences` safely via `to_jsonb(a)` in `listAudits`. Therefore, the updated backend operates seamlessly **before** `202612020025` (using `pg_advisory_xact_lock` + `audit_logs` idempotency fallback), **after** `202612020025` (using native `request_id` / `defect_occurrences` columns + partial unique index), and **after non-destructive rollback** without `42703` undefined-column errors.
+  - `InlineQcService` dynamically inspects `public.inline_qc_audits` columns AND `pg_indexes` (`hasRequestIdUniqueIdx`) inside transactions, performs dual idempotency lookup across `inline_qc_audits.request_id` and `audit_logs` (`ON a.id::text = l.entity_id`), and omits `ON CONFLICT` when `inline_qc_audits_actor_request_uidx` is absent. Therefore, the updated backend operates seamlessly **before** `202612020025` (using `pg_advisory_xact_lock` + `audit_logs` idempotency lookup), **after** `202612020025` (using backfilled native columns + partial unique index + dual lookup fallback), and **after non-destructive rollback** without `42703`, `42883`, or `42P10` errors.
   - Legacy `c4c958c` backend code continues to operate cleanly if `202612020025` is already applied because `request_id` and `defect_occurrences` are nullable additive columns.
 - **Zero-Downtime Sequence**:
   1. Deploy updated backend & mobile build (schema-aware, zero downtime pre-migration).

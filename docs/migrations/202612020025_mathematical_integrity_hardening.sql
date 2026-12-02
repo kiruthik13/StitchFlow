@@ -10,7 +10,10 @@
 
 BEGIN;
 
--- 1. Unit-safe conversion (6-decimal exact micro-unit parity) & row-locked fabric lot allocation guard
+-- 1. Unit-safe conversion & row-locked fabric lot allocation guard
+-- Precision Contract:
+--   * Source quantities (`public.bundle_fabric_lots.allocated_quantity` = numeric(14,3), DTO `maxDecimalPlaces: 3`, frontend `MAX_FABRIC_SOURCE_DECIMALS = 3`) persist source quantities + units verbatim at up to 3 decimal places without storing intermediate base-unit conversions.
+--   * Base-unit conversion & conservation comparisons evaluate at 6 decimal places (`numeric(20,6)` / backend `10^-6` micro-base units), representing exact yard conversions (`0.001 yd * 914.4 = 0.914400 mm`) with zero truncation loss.
 CREATE OR REPLACE FUNCTION stitchflow_internal.convert_to_base_unit_qty(
   p_qty numeric,
   p_from_unit text,
@@ -28,8 +31,8 @@ DECLARE
   v_target_dim text;
   v_factor numeric(18,4);
 BEGIN
-  IF p_qty IS NULL OR p_qty < 0 THEN
-    RAISE EXCEPTION 'Measurement quantity (%) cannot be null or negative', p_qty;
+  IF p_qty IS NULL OR p_qty < 0 OR p_qty <> round(p_qty, 6) THEN
+    RAISE EXCEPTION 'Measurement quantity (%) must be non-null, non-negative, and at most 6 decimal places', p_qty;
   END IF;
 
   v_from_dim := CASE v_from
@@ -381,10 +384,71 @@ CREATE TRIGGER shipment_manifest_cartons_insert_guard
   BEFORE INSERT ON public.shipment_manifest_cartons
   FOR EACH ROW EXECUTE FUNCTION stitchflow_internal.guard_shipment_manifest_carton_insert();
 
--- 6. Inline QC request_id, idempotency unique index, and optional multi-defect occurrences count
+-- 6. Inline QC request_id, safe historical backfill, idempotency unique index, and multi-defect occurrences count
 ALTER TABLE public.inline_qc_audits
   ADD COLUMN IF NOT EXISTS request_id uuid,
   ADD COLUMN IF NOT EXISTS defect_occurrences integer;
+
+-- Safely backfill request_id and defect_occurrences for pre-migration inline QC audits from audit_logs
+WITH historical AS (
+  SELECT DISTINCT ON (l.entity_id)
+    l.entity_id,
+    CASE
+      WHEN (l.new_values->>'requestId') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      THEN (l.new_values->>'requestId')::uuid
+      ELSE NULL
+    END AS req_id,
+    CASE
+      WHEN (l.new_values->>'defectOccurrences') ~ '^[0-9]+$'
+      THEN (l.new_values->>'defectOccurrences')::integer
+      ELSE NULL
+    END AS occ
+  FROM public.audit_logs l
+  WHERE l.action = 'INLINE_QC_AUDIT_RECORDED'
+    AND l.entity_type = 'inline_qc_audit'
+  ORDER BY l.entity_id, l.created_at ASC
+),
+ranked AS (
+  SELECT
+    a.id AS audit_id,
+    h.req_id,
+    h.occ,
+    ROW_NUMBER() OVER (PARTITION BY a.inspector_id, h.req_id ORDER BY a.created_at ASC, a.id ASC) AS rn
+  FROM public.inline_qc_audits a
+  JOIN historical h ON a.id::text = h.entity_id
+)
+UPDATE public.inline_qc_audits a
+SET
+  request_id = COALESCE(
+    a.request_id,
+    CASE
+      WHEN r.req_id IS NOT NULL
+        AND r.rn = 1
+        AND NOT EXISTS (
+          SELECT 1
+          FROM public.inline_qc_audits ex
+          WHERE ex.inspector_id = a.inspector_id
+            AND ex.request_id = r.req_id
+            AND ex.id <> a.id
+        )
+      THEN r.req_id
+      ELSE NULL
+    END
+  ),
+  defect_occurrences = COALESCE(
+    a.defect_occurrences,
+    CASE
+      WHEN r.occ IS NOT NULL AND r.occ >= a.defect_qty AND (a.defect_qty > 0 OR r.occ = 0)
+      THEN r.occ
+      ELSE NULL
+    END
+  )
+FROM ranked r
+WHERE a.id = r.audit_id
+  AND (
+    (a.request_id IS NULL AND r.req_id IS NOT NULL AND r.rn = 1)
+    OR (a.defect_occurrences IS NULL AND r.occ IS NOT NULL AND r.occ >= a.defect_qty AND (a.defect_qty > 0 OR r.occ = 0))
+  );
 
 ALTER TABLE public.inline_qc_audits
   DROP CONSTRAINT IF EXISTS inline_qc_audits_defect_occurrences_chk;

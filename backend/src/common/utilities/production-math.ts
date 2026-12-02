@@ -20,6 +20,27 @@ const UNIT_TO_BASE_RATIONAL: Record<MeasurementUnit, { num: bigint; den: bigint 
   kilogram: { num: 1000n, den: 1n },
 };
 
+/**
+ * Ensures a numeric value does not exceed `maxDecimals` fractional digits (preventing silent rounding).
+ */
+export function assertMaxDecimalPrecision(
+  value: number,
+  maxDecimals: number,
+  label = 'Quantity',
+): void {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new RangeError(`${label} must be finite (received ${String(value)})`);
+  }
+  if (!Number.isInteger(maxDecimals) || maxDecimals < 0 || maxDecimals > 6) {
+    throw new RangeError(`maxDecimals must be between 0 and 6 (received ${maxDecimals})`);
+  }
+  const scale = Math.pow(10, maxDecimals);
+  const scaled = value * scale;
+  if (Math.abs(scaled - Math.round(scaled)) > 1e-6) {
+    throw new RangeError(`${label} cannot exceed ${maxDecimals} decimal places (received ${value})`);
+  }
+}
+
 function parseDecimalToScaledInt(value: number, scaleDecimals: number): bigint {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     throw new RangeError(`Numeric value must be finite (received ${String(value)})`);
@@ -80,6 +101,7 @@ export function toMicroBaseUnits(
   if (typeof quantity !== 'number' || !Number.isFinite(quantity) || quantity < 0) {
     throw new RangeError(`Invalid measurement quantity: ${String(quantity)}`);
   }
+  assertMaxDecimalPrecision(quantity, 6, 'Measurement quantity');
   const fromKey = fromUnit.trim().toLowerCase() as MeasurementUnit;
   const targetKey = targetBaseUnit.trim().toLowerCase() as BaseMeasurementUnit;
   const fromDim = UNIT_DIMENSION[fromKey];

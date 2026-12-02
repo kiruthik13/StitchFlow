@@ -429,6 +429,15 @@ const FABRIC_UNIT_TO_BASE_RATIONAL: Record<FabricMeasurementUnit, { num: number;
   kilogram: { num: 1000, den: 1 },
 };
 
+export const MAX_FABRIC_SOURCE_DECIMALS = 3;
+
+function hasAtMostDecimals(value: number, maxDecimals: number): boolean {
+  if (!Number.isFinite(value)) return false;
+  const scale = Math.pow(10, maxDecimals);
+  const scaled = value * scale;
+  return Math.abs(scaled - Math.round(scaled)) <= 1e-6;
+}
+
 /**
  * Exact 6-decimal integer-scaled conversion (1 base unit = 1,000,000 micro-units) matching
  * backend `toMicroBaseUnits` and PostgreSQL `convert_to_base_unit_qty`.
@@ -438,7 +447,9 @@ export function toMicroBaseUnitsExact(
   fromUnit: string,
   targetBaseUnit: string,
 ): number | null {
-  if (typeof quantity !== 'number' || !Number.isFinite(quantity) || quantity < 0) return null;
+  if (typeof quantity !== 'number' || !Number.isFinite(quantity) || quantity < 0 || !hasAtMostDecimals(quantity, 6)) {
+    return null;
+  }
   const fromKey = fromUnit.trim().toLowerCase() as FabricMeasurementUnit;
   const targetKey = targetBaseUnit.trim().toLowerCase() as FabricBaseUnit;
   const fromDim = FABRIC_UNIT_DIMENSION[fromKey];
@@ -464,6 +475,14 @@ export function validateFabricLotAllocation(params: {
   if (!Number.isFinite(params.requestedQty) || params.requestedQty <= 0) {
     return { valid: false, reason: 'Allocation quantity must be positive', convertedRequestedBaseQty: null, remainingBaseQtyAfter: null };
   }
+  if (!hasAtMostDecimals(params.requestedQty, MAX_FABRIC_SOURCE_DECIMALS)) {
+    return {
+      valid: false,
+      reason: 'Allocation quantity supports at most 3 decimal places to match numeric(14,3) storage',
+      convertedRequestedBaseQty: null,
+      remainingBaseQtyAfter: null,
+    };
+  }
   const issuedMicro = toMicroBaseUnitsExact(params.issuedQty, params.baseUnit, params.baseUnit);
   const reqMicro = toMicroBaseUnitsExact(params.requestedQty, params.requestedUnit, params.baseUnit);
   if (issuedMicro === null || reqMicro === null) {
@@ -471,6 +490,14 @@ export function validateFabricLotAllocation(params: {
   }
   let usedMicro = 0;
   for (const alloc of params.existingAllocations) {
+    if (!hasAtMostDecimals(alloc.quantity, MAX_FABRIC_SOURCE_DECIMALS)) {
+      return {
+        valid: false,
+        reason: 'Existing allocation source quantity exceeds 3 decimal places',
+        convertedRequestedBaseQty: null,
+        remainingBaseQtyAfter: null,
+      };
+    }
     const micro = toMicroBaseUnitsExact(alloc.quantity, alloc.unit, params.baseUnit);
     if (micro === null) {
       return { valid: false, reason: 'Invalid existing allocation unit', convertedRequestedBaseQty: null, remainingBaseQtyAfter: null };

@@ -98,14 +98,31 @@ export class InlineQcService {
       `SELECT a.id, a.factory_id AS "factoryId", a.line_id AS "lineId", a.bundle_id AS "bundleId",
               a.station_name AS "stationName", a.operator_name AS "operatorName",
               a.sample_qty AS "sampleQty", a.defect_qty AS "defectQty",
-              COALESCE((to_jsonb(a)->>'defect_occurrences')::integer, a.defect_qty) AS "defectOccurrences",
-              (to_jsonb(a)->>'request_id') AS "requestId",
+              COALESCE(
+                (to_jsonb(a)->>'defect_occurrences')::integer,
+                CASE
+                  WHEN (al.new_values->>'defectOccurrences') ~ '^[0-9]+$'
+                  THEN (al.new_values->>'defectOccurrences')::integer
+                  ELSE NULL
+                END,
+                a.defect_qty
+              ) AS "defectOccurrences",
+              COALESCE(to_jsonb(a)->>'request_id', al.new_values->>'requestId') AS "requestId",
               a.defect_notes AS "defectNotes", a.status,
               COALESCE(p.name, 'Inspector') AS "inspectorName", a.created_at AS "createdAt"
        FROM public.inline_qc_audits a
        JOIN public.factories f ON f.id = a.factory_id
        LEFT JOIN public.bundles b ON b.id = a.bundle_id
        LEFT JOIN public.profiles p ON p.id = a.inspector_id
+       LEFT JOIN LATERAL (
+         SELECT l.new_values
+         FROM public.audit_logs l
+         WHERE l.entity_type = 'inline_qc_audit'
+           AND l.action = 'INLINE_QC_AUDIT_RECORDED'
+           AND l.entity_id = a.id::text
+         ORDER BY l.created_at DESC
+         LIMIT 1
+       ) al ON true
        WHERE ${factoryScope} AND f.id = $4 AND (b.id IS NULL OR b.status = 'active')
        ORDER BY a.created_at DESC LIMIT 100`,
       [...jobScopeParams(user), query.factoryId],
@@ -113,18 +130,141 @@ export class InlineQcService {
     return rows;
   }
 
-  private async inspectAuditSchemaColumns(client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<{ column_name: string }> }> }) {
+  private async inspectAuditSchemaCapabilities(
+    client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> },
+  ) {
     const { rows } = await client.query(
-      `SELECT column_name
-       FROM information_schema.columns
-       WHERE table_schema = 'public'
-         AND table_name = 'inline_qc_audits'
-         AND column_name IN ('request_id', 'defect_occurrences')`,
+      `SELECT
+         EXISTS (
+           SELECT 1 FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = 'inline_qc_audits' AND column_name = 'request_id'
+         ) AS "hasRequestIdCol",
+         EXISTS (
+           SELECT 1 FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = 'inline_qc_audits' AND column_name = 'defect_occurrences'
+         ) AS "hasDefectOccurrencesCol",
+         EXISTS (
+           SELECT 1 FROM pg_indexes
+           WHERE schemaname = 'public' AND tablename = 'inline_qc_audits' AND indexname = 'inline_qc_audits_actor_request_uidx'
+         ) AS "hasRequestIdUniqueIdx"`,
     );
-    const cols = new Set(rows.map((r) => r.column_name));
+    const caps = rows[0] ?? {};
     return {
-      hasRequestIdCol: cols.has('request_id'),
-      hasDefectOccurrencesCol: cols.has('defect_occurrences'),
+      hasRequestIdCol: Boolean(caps.hasRequestIdCol),
+      hasDefectOccurrencesCol: Boolean(caps.hasDefectOccurrencesCol),
+      hasRequestIdUniqueIdx: Boolean(caps.hasRequestIdUniqueIdx),
+    };
+  }
+
+  private async findExistingByRequestId(
+    client: { query: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<{ rows: T[] }> },
+    userId: string,
+    requestId: string,
+    hasRequestIdCol: boolean,
+  ): Promise<Record<string, unknown> | null> {
+    if (hasRequestIdCol) {
+      const { rows: [existing] } = await client.query<Record<string, unknown>>(
+        `SELECT a.id, a.factory_id AS "factoryId", a.line_id AS "lineId", a.bundle_id AS "bundleId",
+                a.station_name AS "stationName", a.operator_name AS "operatorName",
+                a.sample_qty AS "sampleQty", a.defect_qty AS "defectQty",
+                COALESCE(
+                  (to_jsonb(a)->>'defect_occurrences')::integer,
+                  CASE
+                    WHEN (al.new_values->>'defectOccurrences') ~ '^[0-9]+$'
+                    THEN (al.new_values->>'defectOccurrences')::integer
+                    ELSE NULL
+                  END,
+                  a.defect_qty
+                ) AS "defectOccurrences",
+                a.request_id::text AS "requestId",
+                a.defect_notes AS "defectNotes", a.status, a.created_at AS "createdAt"
+         FROM public.inline_qc_audits a
+         LEFT JOIN LATERAL (
+           SELECT l.new_values
+           FROM public.audit_logs l
+           WHERE l.entity_type = 'inline_qc_audit'
+             AND l.action = 'INLINE_QC_AUDIT_RECORDED'
+             AND l.entity_id = a.id::text
+           ORDER BY l.created_at DESC
+           LIMIT 1
+         ) al ON true
+         WHERE a.inspector_id = $1 AND a.request_id = $2::uuid
+         LIMIT 1`,
+        [userId, requestId],
+      );
+      if (existing) return existing;
+    }
+
+    // Dual lookup across audit_logs (cast a.id::text = l.entity_id) preserves idempotency for pre-migration rows
+    // even across migration/rollback boundaries when a.request_id was originally absent or null.
+    const { rows: [prevAudit] } = await client.query<{
+      auditId: string | null;
+      factoryId: string | null;
+      lineId: string | null;
+      bundleId: string | null;
+      stationName: string | null;
+      operatorName: string | null;
+      sampleQty: number | null;
+      defectQty: number | null;
+      defectOccurrences: number | null;
+      defectNotes: string | null;
+      status: string | null;
+      createdAt: string | null;
+      loggedValues: Record<string, unknown> | null;
+    }>(
+      `SELECT a.id AS "auditId", a.factory_id AS "factoryId", a.line_id AS "lineId", a.bundle_id AS "bundleId",
+              a.station_name AS "stationName", a.operator_name AS "operatorName",
+              a.sample_qty AS "sampleQty", a.defect_qty AS "defectQty",
+              (to_jsonb(a)->>'defect_occurrences')::integer AS "defectOccurrences",
+              a.defect_notes AS "defectNotes", a.status, a.created_at AS "createdAt",
+              l.new_values AS "loggedValues"
+       FROM public.audit_logs l
+       LEFT JOIN public.inline_qc_audits a ON a.id::text = l.entity_id
+       WHERE l.actor_id = $1
+         AND l.action = 'INLINE_QC_AUDIT_RECORDED'
+         AND l.entity_type = 'inline_qc_audit'
+         AND l.new_values->>'requestId' = $2
+       ORDER BY l.created_at DESC
+       LIMIT 1`,
+      [userId, requestId],
+    );
+    if (!prevAudit) return null;
+
+    const baseline: Record<string, unknown> = {
+      ...(prevAudit.loggedValues ?? {}),
+      ...(prevAudit.auditId ? {
+        id: prevAudit.auditId,
+        factoryId: prevAudit.factoryId,
+        lineId: prevAudit.lineId,
+        bundleId: prevAudit.bundleId,
+        stationName: prevAudit.stationName,
+        operatorName: prevAudit.operatorName,
+        sampleQty: prevAudit.sampleQty,
+        defectQty: prevAudit.defectQty,
+        defectNotes: prevAudit.defectNotes,
+        status: prevAudit.status,
+        createdAt: prevAudit.createdAt,
+      } : {}),
+    };
+    const resolvedOccurrences = prevAudit.defectOccurrences
+      ?? (baseline.defectOccurrences !== undefined && baseline.defectOccurrences !== null
+        ? Number(baseline.defectOccurrences)
+        : Number(baseline.defectQty ?? 0));
+
+    return {
+      id: baseline.id,
+      factoryId: baseline.factoryId,
+      lineId: baseline.lineId ?? null,
+      bundleId: baseline.bundleId ?? null,
+      stationName: baseline.stationName,
+      operatorName: baseline.operatorName,
+      sampleQty: baseline.sampleQty,
+      defectQty: baseline.defectQty,
+      defectOccurrences: resolvedOccurrences,
+      requestId,
+      defectNotes: baseline.defectNotes ?? null,
+      status: baseline.status,
+      createdAt: baseline.createdAt,
     };
   }
 
@@ -181,99 +321,20 @@ export class InlineQcService {
       }
 
       const needsSchemaCheck = Boolean(requestId || body.defectOccurrences !== undefined);
-      const { hasRequestIdCol, hasDefectOccurrencesCol } = needsSchemaCheck
-        ? await this.inspectAuditSchemaColumns(client)
-        : { hasRequestIdCol: false, hasDefectOccurrencesCol: false };
+      const { hasRequestIdCol, hasDefectOccurrencesCol, hasRequestIdUniqueIdx } = needsSchemaCheck
+        ? await this.inspectAuditSchemaCapabilities(client)
+        : { hasRequestIdCol: false, hasDefectOccurrencesCol: false, hasRequestIdUniqueIdx: false };
 
       if (requestId) {
-        // Serialize concurrent submissions sharing the same inspector + requestId before and after migration 202612020025.
+        // Serialize concurrent submissions sharing the same inspector + requestId before migration, post-migration, and post-rollback.
         await client.query(`SELECT pg_advisory_xact_lock(hashtext('inline_qc:' || $1 || ':' || $2))`, [user.id, requestId]);
 
-        if (hasRequestIdCol) {
-          const { rows: [existing] } = await client.query(
-            `SELECT a.id, a.factory_id AS "factoryId", a.line_id AS "lineId", a.bundle_id AS "bundleId",
-                    a.station_name AS "stationName", a.operator_name AS "operatorName",
-                    a.sample_qty AS "sampleQty", a.defect_qty AS "defectQty",
-                    COALESCE((to_jsonb(a)->>'defect_occurrences')::integer, a.defect_qty) AS "defectOccurrences",
-                    a.request_id AS "requestId",
-                    a.defect_notes AS "defectNotes", a.status, a.created_at AS "createdAt"
-             FROM public.inline_qc_audits a
-             WHERE a.inspector_id = $1 AND a.request_id = $2::uuid
-             LIMIT 1`,
-            [user.id, requestId],
-          );
-          if (existing) {
-            if (!isMatchingInlineAuditPayload(existing, canonical)) {
-              throw new ConflictException('Inline QC request ID was already used with a different payload');
-            }
-            return existing;
+        const existing = await this.findExistingByRequestId(client, user.id, requestId, hasRequestIdCol);
+        if (existing) {
+          if (!isMatchingInlineAuditPayload(existing, canonical)) {
+            throw new ConflictException('Inline QC request ID was already used with a different payload');
           }
-        } else {
-          const { rows: [prevAudit] } = await client.query<{
-            auditId: string | null;
-            factoryId: string | null;
-            lineId: string | null;
-            bundleId: string | null;
-            stationName: string | null;
-            operatorName: string | null;
-            sampleQty: number | null;
-            defectQty: number | null;
-            defectNotes: string | null;
-            status: string | null;
-            createdAt: string | null;
-            loggedValues: Record<string, unknown> | null;
-          }>(
-            `SELECT a.id AS "auditId", a.factory_id AS "factoryId", a.line_id AS "lineId", a.bundle_id AS "bundleId",
-                    a.station_name AS "stationName", a.operator_name AS "operatorName",
-                    a.sample_qty AS "sampleQty", a.defect_qty AS "defectQty",
-                    a.defect_notes AS "defectNotes", a.status, a.created_at AS "createdAt",
-                    l.new_values AS "loggedValues"
-             FROM public.audit_logs l
-             LEFT JOIN public.inline_qc_audits a ON a.id = l.entity_id
-             WHERE l.actor_id = $1
-               AND l.action = 'INLINE_QC_AUDIT_RECORDED'
-               AND l.entity_type = 'inline_qc_audit'
-               AND l.new_values->>'requestId' = $2
-             ORDER BY l.created_at DESC
-             LIMIT 1`,
-            [user.id, requestId],
-          );
-          if (prevAudit) {
-            const baseline: Record<string, unknown> = {
-              ...(prevAudit.loggedValues ?? {}),
-              ...(prevAudit.auditId ? {
-                id: prevAudit.auditId,
-                factoryId: prevAudit.factoryId,
-                lineId: prevAudit.lineId,
-                bundleId: prevAudit.bundleId,
-                stationName: prevAudit.stationName,
-                operatorName: prevAudit.operatorName,
-                sampleQty: prevAudit.sampleQty,
-                defectQty: prevAudit.defectQty,
-                defectNotes: prevAudit.defectNotes,
-                status: prevAudit.status,
-                createdAt: prevAudit.createdAt,
-              } : {}),
-            };
-            if (!isMatchingInlineAuditPayload(baseline, canonical)) {
-              throw new ConflictException('Inline QC request ID was already used with a different payload');
-            }
-            return {
-              id: baseline.id,
-              factoryId: baseline.factoryId,
-              lineId: baseline.lineId ?? null,
-              bundleId: baseline.bundleId ?? null,
-              stationName: baseline.stationName,
-              operatorName: baseline.operatorName,
-              sampleQty: baseline.sampleQty,
-              defectQty: baseline.defectQty,
-              defectOccurrences: Number(baseline.defectOccurrences ?? baseline.defectQty),
-              requestId,
-              defectNotes: baseline.defectNotes ?? null,
-              status: baseline.status,
-              createdAt: baseline.createdAt,
-            };
-          }
+          return existing;
         }
       }
 
@@ -281,11 +342,14 @@ export class InlineQcService {
       let row: Record<string, unknown>;
 
       if (hasRequestIdCol && hasDefectOccurrencesCol) {
+        const conflictClause = hasRequestIdUniqueIdx
+          ? 'ON CONFLICT (inspector_id, request_id) WHERE request_id IS NOT NULL DO NOTHING'
+          : '';
         const { rows: [insertedRow] } = await client.query(
           `INSERT INTO public.inline_qc_audits
              (factory_id, line_id, bundle_id, station_name, operator_name, sample_qty, defect_qty, defect_occurrences, defect_notes, status, inspector_id, request_id)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::uuid)
-           ON CONFLICT (inspector_id, request_id) WHERE request_id IS NOT NULL DO NOTHING
+           ${conflictClause}
            RETURNING id, factory_id AS "factoryId", line_id AS "lineId", bundle_id AS "bundleId",
                      station_name AS "stationName", operator_name AS "operatorName",
                      sample_qty AS "sampleQty", defect_qty AS "defectQty",
@@ -307,17 +371,7 @@ export class InlineQcService {
           ],
         );
         if (!insertedRow && requestId) {
-          const { rows: [concurrentRow] } = await client.query(
-            `SELECT id, factory_id AS "factoryId", line_id AS "lineId", bundle_id AS "bundleId",
-                    station_name AS "stationName", operator_name AS "operatorName",
-                    sample_qty AS "sampleQty", defect_qty AS "defectQty",
-                    defect_occurrences AS "defectOccurrences", request_id AS "requestId",
-                    defect_notes AS "defectNotes", status, created_at AS "createdAt"
-             FROM public.inline_qc_audits
-             WHERE inspector_id = $1 AND request_id = $2::uuid
-             LIMIT 1`,
-            [user.id, requestId],
-          );
+          const concurrentRow = await this.findExistingByRequestId(client, user.id, requestId, true);
           if (!concurrentRow || !isMatchingInlineAuditPayload(concurrentRow, canonical)) {
             throw new ConflictException('Inline QC request ID was already used with a different payload');
           }
