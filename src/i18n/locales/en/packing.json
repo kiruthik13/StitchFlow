@@ -47,5 +47,6 @@
   "quarantinedLabel": "Quarantined (Rework/Rej)",
   "openCartons": "Open Cartons",
   "handedOver": "Handed Over",
-  "dispatchedLabel": "Dispatched"
+  "dispatchedLabel": "Dispatched",
+  "quarantinedHoldTitle": "Quarantined Stock (Excluded from Release)"
 }

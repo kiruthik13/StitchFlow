@@ -23,9 +23,16 @@ import {
   WorkOrderPreview,
   DashboardQuickAction,
   ShiftIndicator,
+  DashboardErrorCard,
   DashboardSkeleton,
 } from '../../design-system/components/dashboard';
 import type { HorizontalBarItem } from '../../design-system/components/dashboard';
+import {
+  computeDemoLineLoads,
+  computeDemoWipAgingBands,
+  computeLineCapacityScale,
+} from '../../features/operations/dashboardCalculations';
+import { BUNDLES } from '../../fixtures/mockData';
 import { AppText } from '../../design-system/components/AppText';
 import { AppButton } from '../../design-system/components/AppButton';
 import { FilterBar } from '../../design-system/components/FilterBar';
@@ -105,6 +112,17 @@ export function FMDashboard() {
     { id: 'style-images', icon: <FolderKanban size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:styleImages', { defaultValue: 'Style Images' }), onPress: () => router.push('/(app)/masters/style-image' as never) },
   ];
 
+  const handleRefresh = () => {
+    void live.metrics.refetch();
+    void live.jobs.refetch();
+    void live.wipAging.refetch();
+    void live.lineBalance.refetch();
+    void live.floorIssues.refetch();
+  };
+  const hasPrimaryError = !isDemoMode && live.metrics.isError;
+  const hasSecondaryError =
+    !isDemoMode && (live.jobs.isError || live.wipAging.isError || live.lineBalance.isError);
+
   return (
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
       <DashboardHeader
@@ -124,13 +142,7 @@ export function FMDashboard() {
                 live.wipAging.isRefetching ||
                 live.lineBalance.isRefetching
               }
-              onRefresh={() => {
-                void live.metrics.refetch();
-                void live.jobs.refetch();
-                void live.wipAging.refetch();
-                void live.lineBalance.refetch();
-                void live.floorIssues.refetch();
-              }}
+              onRefresh={handleRefresh}
               tintColor={tokens.brand}
             />
           ) : undefined
@@ -140,8 +152,24 @@ export function FMDashboard() {
 
         {!isDemoMode && live.metrics.isLoading ? (
           <DashboardSkeleton />
+        ) : hasPrimaryError ? (
+          <DashboardErrorCard
+            title={t('common:dashboardLoadErrorTitle')}
+            message={t('common:dashboardLoadErrorSub')}
+            retryLabel={t('common:retry')}
+            onRetry={handleRefresh}
+          />
         ) : m ? (
           <>
+            {hasSecondaryError && (
+              <DashboardErrorCard
+                title={t('common:partialSyncWarningTitle')}
+                message={t('common:partialSyncWarningSub')}
+                retryLabel={t('common:retry')}
+                tone="warning"
+                onRetry={handleRefresh}
+              />
+            )}
             {/* Priority Action Center */}
             {(m.drafts > 0 || m.pastTarget > 0) && (
               <>
@@ -252,14 +280,7 @@ export function FMDashboard() {
             {/* WIP Aging Distribution */}
             {(() => {
               const wip = live.wipAging.data;
-              const bands = isDemoMode
-                ? {
-                    '<4h': Math.round(Math.max(0, m.cut - m.inspected) * 0.45),
-                    '4-12h': Math.round(Math.max(0, m.cut - m.inspected) * 0.35),
-                    '12-24h': Math.round(Math.max(0, m.cut - m.inspected) * 0.15),
-                    '>24h': Math.round(Math.max(0, m.cut - m.inspected) * 0.05),
-                  }
-                : wip?.ageBands;
+              const bands = isDemoMode ? computeDemoWipAgingBands(BUNDLES) : wip?.ageBands;
               if (!bands) return null;
               return (
                 <>
@@ -284,43 +305,26 @@ export function FMDashboard() {
 
             {/* Line Balancing Load */}
             {(() => {
-              const lineBars: HorizontalBarItem[] = isDemoMode
-                ? activeJobsList.slice(0, 4).map((job) => {
-                    const loadPct =
-                      job.orderQuantity > 0 ? Math.min(130, Math.round((job.cuttingQty / job.orderQuantity) * 100)) : 0;
-                    return {
-                      key: job.id,
-                      label: `${job.lineName || 'Line'} · ${job.jobCode}`,
-                      meta: `${job.styleName || job.buyerName} · SAM ${job.samValue}`,
-                      value: loadPct,
-                      maxValue: 100,
-                      displayValue: `${loadPct}%`,
-                      badgeLabel:
-                        loadPct > 100
-                          ? t('production:lineOverloaded')
-                          : loadPct >= 70
-                            ? t('production:lineBalanced')
-                            : t('production:lineSpare'),
-                      tone: loadPct > 100 ? 'danger' : loadPct >= 70 ? 'success' : 'warning',
-                      onPress: () => router.push('/(app)/planning/line-balancing'),
-                    };
-                  })
-                : (live.lineBalance.data?.lines ?? []).slice(0, 5).map((line) => ({
-                    key: line.lineId,
-                    label: line.lineName,
-                    meta: `${line.effectiveOperators}/${line.presentOperators} ops · ${line.stoppedMachines} ${t('production:openMachineIssues')}`,
-                    value: Math.min(150, Math.round(line.loadPercent)),
-                    maxValue: 100,
-                    displayValue: `${Math.round(line.loadPercent)}%`,
-                    badgeLabel:
-                      line.status === 'overloaded'
-                        ? t('production:lineOverloaded')
-                        : line.status === 'spare_capacity'
-                          ? t('production:lineSpare')
-                          : t('production:lineBalanced'),
-                    tone: line.status === 'overloaded' ? 'danger' : line.status === 'spare_capacity' ? 'warning' : 'success',
-                    onPress: () => router.push('/(app)/planning/line-balancing'),
-                  }));
+              const scale = isDemoMode
+                ? computeDemoLineLoads(activeJobsList)
+                : computeLineCapacityScale(live.lineBalance.data?.lines ?? []);
+              const lineBars: HorizontalBarItem[] = scale.items.slice(0, 5).map((line) => ({
+                key: line.lineId,
+                label: line.lineName,
+                meta: `${line.effectiveOperators}/${line.presentOperators} ops · ${line.stoppedMachines} ${t('production:openMachineIssues')}`,
+                value: Number(line.loadPercent.toFixed(1)),
+                maxValue: scale.scaleMax,
+                thresholdValue: 100,
+                displayValue: `${Math.round(line.loadPercent)}%`,
+                badgeLabel:
+                  line.status === 'overloaded'
+                    ? t('production:lineOverloaded')
+                    : line.status === 'spare_capacity'
+                      ? t('production:lineSpare')
+                      : t('production:lineBalanced'),
+                tone: line.status === 'overloaded' ? 'danger' : line.status === 'spare_capacity' ? 'warning' : 'success',
+                onPress: () => router.push('/(app)/planning/line-balancing'),
+              }));
               if (lineBars.length === 0) return null;
               return (
                 <>

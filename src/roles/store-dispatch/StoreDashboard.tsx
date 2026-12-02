@@ -41,6 +41,7 @@ import {
   StackedDistributionCard,
   PriorityActionCard,
   WorkOrderPreview,
+  DashboardErrorCard,
   DashboardSkeleton,
 } from '../../design-system/components/dashboard';
 import type {
@@ -48,6 +49,7 @@ import type {
   HorizontalBarItem,
   DistributionSegment,
 } from '../../design-system/components/dashboard';
+import { computeStoreReadiness } from '../../features/operations/dashboardCalculations';
 import { FilterBar } from '../../design-system/components/FilterBar';
 import { QuickOperationsGrid, QuickOperation } from '../../design-system/components/QuickOperationsGrid';
 import { BottomScanAction } from '../../design-system/components/BottomScanAction';
@@ -221,11 +223,7 @@ export function StoreDashboard() {
     const activeRacksCount = isDemoMode ? 4 : locationList.filter((loc) => loc.isActive).length;
 
     const readyTotal = stageCounts.ready + manifestsReady.reduce((sum, m) => sum + (m.cartons || 0), 0);
-    const activeDispatchTotal = stageCounts.pending + stageCounts.inStore + stageCounts.ready + stageCounts.dispatched;
-    const readinessPct =
-      activeDispatchTotal > 0
-        ? Math.round(((stageCounts.ready + stageCounts.dispatched) / activeDispatchTotal) * 100)
-        : 100;
+    const readiness = computeStoreReadiness(cartonList);
 
     return {
       lowOrOutStock,
@@ -242,7 +240,7 @@ export function StoreDashboard() {
       pendingCounts,
       activeRacksCount,
       readyTotal,
-      readinessPct,
+      readinessRate: readiness.rate,
     };
   }, [isDemoMode, stockItems, cartonList, manifestList, transferList, cutStockList, countList, locationList]);
 
@@ -620,6 +618,17 @@ export function StoreDashboard() {
     void live.locations.refetch();
   };
 
+  const hasPrimaryError = !isDemoMode && live.metrics.isError;
+  const hasSecondaryError =
+    !isDemoMode &&
+    (live.stock.isError ||
+      live.cartons.isError ||
+      live.manifests.isError ||
+      live.transfers.isError ||
+      live.counts.isError ||
+      live.cutStockHandovers.isError ||
+      live.locations.isError);
+
   return (
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
       <DashboardHeader
@@ -638,11 +647,28 @@ export function StoreDashboard() {
       >
         {isLoadingLive ? (
           <DashboardSkeleton />
+        ) : hasPrimaryError ? (
+          <DashboardErrorCard
+            title={t('common:dashboardLoadErrorTitle')}
+            message={t('common:dashboardLoadErrorSub')}
+            retryLabel={t('common:retry')}
+            onRetry={handleRefresh}
+          />
         ) : metricsData ? (
           <>
+            {hasSecondaryError && (
+              <DashboardErrorCard
+                title={t('common:partialSyncWarningTitle')}
+                message={t('common:partialSyncWarningSub')}
+                retryLabel={t('common:retry')}
+                tone="warning"
+                onRetry={handleRefresh}
+              />
+            )}
+
             <PremiumKPICard
               label={t('inventory:dispatchReadiness')}
-              value={`${derived.readinessPct}%`}
+              value={derived.readinessRate.display}
               unit={`${derived.readyTotal} ${t('inventory:readyCartonsUnit')}`}
               badge={
                 derived.manifestsReady.length > 0
@@ -650,7 +676,7 @@ export function StoreDashboard() {
                   : t('inventory:dispatch')
               }
               badgeVariant={derived.manifestsReady.length > 0 ? 'success' : 'info'}
-              progress={derived.readinessPct}
+              progress={derived.readinessRate.barPct}
               subtitle={t('inventory:readinessSummary', {
                 approved: derived.manifestsReady.length,
                 pending: derived.stageCounts.pending,

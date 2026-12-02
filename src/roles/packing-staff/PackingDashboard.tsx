@@ -19,9 +19,11 @@ import {
   PriorityActionCard,
   DashboardQuickAction,
   WorkOrderPreview,
+  DashboardErrorCard,
   DashboardSkeleton,
 } from '../../design-system/components/dashboard';
 import type { HorizontalBarItem } from '../../design-system/components/dashboard';
+import { computePackingReleaseStats, computeSafeRate } from '../../features/operations/dashboardCalculations';
 import { AppButton } from '../../design-system/components/AppButton';
 import { AppText } from '../../design-system/components/AppText';
 import { AppCard } from '../../design-system/components/AppCard';
@@ -62,8 +64,15 @@ export function PackingDashboard() {
       }
     : live.metrics.data;
 
-  const pendingToPack = m ? Math.max(0, m.released - m.packed) : 0;
-  const quarantinedQty = m ? Math.max(0, (m.rework ?? 0) + (m.rejected ?? 0)) : 0;
+  const releaseStats = m
+    ? computePackingReleaseStats({
+        released: m.released,
+        packed: m.packed,
+        rework: m.rework ?? 0,
+        rejected: m.rejected ?? 0,
+      })
+    : null;
+  const pendingToPack = releaseStats?.packableBalance ?? 0;
 
   const cartonStages = isDemoMode
     ? {
@@ -85,13 +94,14 @@ export function PackingDashboard() {
         .map((b) => {
           const done = Math.min(b.quantity, Math.max(0, b.completedQty));
           const remaining = Math.max(0, b.quantity - done);
+          const rate = computeSafeRate(done, b.quantity);
           return {
             key: b.id,
             label: `${b.bundleCode} · ${b.styleName}`,
             meta: `${b.size} ${b.color} · ${remaining} ${t('common:pieces')} left`,
             value: done,
             maxValue: Math.max(1, b.quantity),
-            displayValue: `${done}/${b.quantity}`,
+            displayValue: `${done}/${b.quantity} (${rate.display})`,
             tone: remaining === 0 ? 'success' : 'brand',
             onPress: () => router.push('/(app)/cartons/create'),
           };
@@ -100,20 +110,29 @@ export function PackingDashboard() {
         .filter((qb) => Number(qb.released ?? 0) > 0)
         .slice(0, 4)
         .map((qb) => {
-          const released = Math.max(1, Number(qb.released ?? 0));
-          const packed = Math.min(released, Number(qb.packed ?? 0));
+          const released = Math.max(0, Number(qb.released ?? 0));
+          const packed = Math.min(released, Math.max(0, Number(qb.packed ?? 0)));
           const remaining = Math.max(0, released - packed);
+          const rate = computeSafeRate(packed, released);
           return {
             key: String(qb.bundleId ?? qb.id ?? qb.bundleCode),
             label: `${qb.bundleCode ?? 'BUNDLE'} · ${qb.jobCode ?? ''}`,
             meta: `${remaining} ${t('common:pieces')} ${t('packing:packableBalance')}`,
             value: packed,
-            maxValue: released,
-            displayValue: `${packed}/${released}`,
+            maxValue: Math.max(1, released),
+            displayValue: `${packed}/${released} (${rate.display})`,
             tone: remaining === 0 ? 'success' : 'brand',
             onPress: () => router.push('/(app)/cartons/create'),
           };
         });
+
+  const handleRefresh = () => {
+    void live.metrics.refetch();
+    void live.cartons.refetch();
+    void live.qualityBundles.refetch();
+  };
+  const hasPrimaryError = !isDemoMode && live.metrics.isError;
+  const hasSecondaryError = !isDemoMode && (live.cartons.isError || live.qualityBundles.isError);
 
   return (
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
@@ -134,12 +153,8 @@ export function PackingDashboard() {
         refreshControl={
           !isDemoMode ? (
             <RefreshControl
-              refreshing={live.metrics.isRefetching}
-              onRefresh={() => {
-                void live.metrics.refetch();
-                void live.cartons.refetch();
-                void live.qualityBundles.refetch();
-              }}
+              refreshing={live.metrics.isRefetching || live.cartons.isRefetching || live.qualityBundles.isRefetching}
+              onRefresh={handleRefresh}
               tintColor={tokens.brand}
             />
           ) : undefined
@@ -147,8 +162,24 @@ export function PackingDashboard() {
       >
         {!isDemoMode && live.metrics.isLoading ? (
           <DashboardSkeleton />
-        ) : m ? (
+        ) : hasPrimaryError ? (
+          <DashboardErrorCard
+            title={t('common:dashboardLoadErrorTitle')}
+            message={t('common:dashboardLoadErrorSub')}
+            retryLabel={t('common:retry')}
+            onRetry={handleRefresh}
+          />
+        ) : m && releaseStats ? (
           <>
+            {hasSecondaryError && (
+              <DashboardErrorCard
+                title={t('common:partialSyncWarningTitle')}
+                message={t('common:partialSyncWarningSub')}
+                retryLabel={t('common:retry')}
+                tone="warning"
+                onRetry={handleRefresh}
+              />
+            )}
             <DashboardSection title={t('packing:todayOutput')} />
             <ProductionProgressCard
               title={t('packing:packedTotal')}
@@ -178,7 +209,7 @@ export function PackingDashboard() {
               />
               <CompactMetricCard
                 label={t('packing:totalCartons')}
-                value={cartonList.length}
+                value={live.cartons.isError ? '—' : cartonList.length}
                 tone="default"
                 icon={<Truck size={15} color={tokens.textPrimary} />}
                 onPress={() => router.push('/(app)/packing/handover')}
@@ -188,7 +219,7 @@ export function PackingDashboard() {
             <View style={{ marginTop: spacing[3] }}>
               <PriorityActionCard
                 title={t('packing:qcReleased')}
-                subtitle={t('packing:maxPackableQty', { qty: m.released })}
+                subtitle={t('packing:maxPackableQty', { qty: releaseStats.released })}
                 count={pendingToPack}
                 tone="brand"
                 onPress={() => router.push('/(app)/cartons/create')}
@@ -198,14 +229,28 @@ export function PackingDashboard() {
             <DashboardSection title={t('packing:qcReleaseHeadroom')} />
             <StackedDistributionCard
               title={t('packing:qcReleased')}
-              rightLabel={`${m.released.toLocaleString()} ${t('common:pieces')}`}
+              rightLabel={`${releaseStats.released.toLocaleString()} ${t('common:pieces')}`}
               segments={[
-                { key: 'packed', label: t('packing:packedTotal'), value: m.packed, tone: 'success' },
-                { key: 'avail', label: t('packing:packableBalance'), value: pendingToPack, tone: 'brand' },
-                { key: 'quar', label: t('packing:quarantinedLabel'), value: quarantinedQty, tone: 'danger' },
+                { key: 'packed', label: t('packing:packedTotal'), value: releaseStats.packedWithinRelease, tone: 'success' },
+                { key: 'avail', label: t('packing:packableBalance'), value: releaseStats.packableBalance, tone: 'brand' },
               ]}
               unit={t('common:pieces')}
             />
+
+            {releaseStats.quarantinedTotal > 0 && (
+              <>
+                <DashboardSection title={t('packing:quarantinedHoldTitle')} />
+                <StackedDistributionCard
+                  title={t('packing:quarantinedLabel')}
+                  rightLabel={`${releaseStats.quarantinedTotal.toLocaleString()} ${t('common:pieces')}`}
+                  segments={[
+                    { key: 'rwk', label: t('production:reworkPieces'), value: releaseStats.quarantinedRework, tone: 'warning' },
+                    { key: 'rej', label: t('production:actualRejected'), value: releaseStats.quarantinedRejected, tone: 'danger' },
+                  ]}
+                  unit={t('common:pieces')}
+                />
+              </>
+            )}
 
             <DashboardSection title={t('packing:cartonHandoverPipeline')} />
             <StagePipeline
@@ -261,17 +306,30 @@ export function PackingDashboard() {
 
             <DashboardSection title={t('packing:packedCartons')} count={cartonList.length} />
             <View style={{ gap: spacing[2] }}>
-              {cartonList.slice(0, 4).map((c: any) => (
-                <WorkOrderPreview
-                  key={c.id}
-                  code={c.cartonCode ?? c.barcode}
-                  title={c.styleName || c.jobCode || 'Carton'}
-                  subtitle={`${c.quantity} ${t('common:pieces')}`}
-                  statusLabel={(c.status ?? (c.receivedAt ? 'HANDED OVER' : 'PACKED')).toUpperCase()}
-                  statusVariant={c.receivedAt || c.status === 'sealed' ? 'success' : 'warning'}
-                  onPress={() => router.push(`/(app)/cartons/${c.id}`)}
-                />
-              ))}
+              {cartonList.slice(0, 4).map((c: any) => {
+                const statusLabel = c.status
+                  ? String(c.status).toUpperCase()
+                  : c.dispatchedAt
+                    ? t('packing:dispatchedLabel').toUpperCase()
+                    : c.receivedAt
+                      ? t('packing:handedOver').toUpperCase()
+                      : t('packing:sealedCartons').toUpperCase();
+                const statusVariant =
+                  c.dispatchedAt || c.receivedAt || c.status === 'sealed' || c.status === 'dispatched'
+                    ? 'success'
+                    : 'warning';
+                return (
+                  <WorkOrderPreview
+                    key={c.id}
+                    code={c.cartonCode ?? c.barcode}
+                    title={c.styleName || c.jobCode || 'Carton'}
+                    subtitle={`${c.quantity} ${t('common:pieces')}`}
+                    statusLabel={statusLabel}
+                    statusVariant={statusVariant}
+                    onPress={() => router.push(`/(app)/cartons/${c.id}`)}
+                  />
+                );
+              })}
             </View>
           </>
         ) : null}

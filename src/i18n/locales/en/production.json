@@ -263,5 +263,7 @@
   "lineOverloaded": "OVERLOAD",
   "lineBalanced": "BALANCED",
   "lineSpare": "SPARE",
-  "noPendingItems": "No active records to display."
+  "noPendingItems": "No active records to display.",
+  "otherOrders": "Other / Completed",
+  "reworkStageLabel": "Rework"
 }

@@ -47,5 +47,6 @@
   "quarantinedLabel": "தனிமைப்படுத்தப்பட்டவை (மறுபணி/நிராகரிப்பு)",
   "openCartons": "திறந்த பெட்டிகள்",
   "handedOver": "ஒப்படைக்கப்பட்டது",
-  "dispatchedLabel": "அனுப்பப்பட்டது"
+  "dispatchedLabel": "அனுப்பப்பட்டது",
+  "quarantinedHoldTitle": "தனிமைப்படுத்தப்பட்ட இருப்பு (வெளியீட்டிற்கு வெளியே)"
 }

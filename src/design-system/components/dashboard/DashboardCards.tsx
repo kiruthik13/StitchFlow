@@ -214,7 +214,9 @@ export function ProductionProgressCard({
   subtitle?: string;
 }) {
   const { tokens } = useThemeStore();
-  const pct = target > 0 ? Math.min(100, Math.round((actual / target) * 100)) : 0;
+  const hasTarget = target > 0;
+  const pct = hasTarget ? Math.round((actual / target) * 100) : 0;
+  const barPct = hasTarget ? Math.min(100, Math.max(0, pct)) : 0;
   const barColor = pct >= 85 ? tokens.success : pct >= 50 ? tokens.brand : tokens.warning;
 
   return (
@@ -232,12 +234,12 @@ export function ProductionProgressCard({
         </View>
         <View style={[styles.pctPill, { backgroundColor: tokens.brandLight }]}>
           <AppText variant="caption" mono bold style={{ color: tokens.brand }}>
-            {pct}%
+            {hasTarget ? `${pct}%` : '—'}
           </AppText>
         </View>
       </View>
       <View style={[styles.trackLg, { backgroundColor: tokens.surfaceSecondary, marginTop: spacing[3] }]}>
-        <View style={[styles.fill, { width: `${pct}%`, backgroundColor: barColor }]} />
+        <View style={[styles.fill, { width: `${barPct}%`, backgroundColor: barColor }]} />
       </View>
       <View style={styles.progressFooter}>
         <AppText variant="caption" mono bold style={{ color: tokens.textPrimary }}>
@@ -423,6 +425,54 @@ export function SyncStatusIndicator({ online, pendingCount = 0 }: { online: bool
   );
 }
 
+export function DashboardErrorCard({
+  title,
+  message,
+  retryLabel,
+  onRetry,
+  tone = 'danger',
+}: {
+  title: string;
+  message: string;
+  retryLabel: string;
+  onRetry: () => void;
+  tone?: 'danger' | 'warning';
+}) {
+  const { tokens } = useThemeStore();
+  const borderCol = tone === 'warning' ? tokens.warning : tokens.danger;
+  const bgCol = tone === 'warning' ? tokens.warningLight : tokens.dangerLight;
+  const textCol = tone === 'warning' ? tokens.warningText : tokens.dangerText;
+
+  return (
+    <AppCard padding={spacing[4]} style={{ borderColor: borderCol, borderWidth: 1, marginTop: spacing[3] }}>
+      <View style={styles.priorityRow}>
+        <View style={[styles.priorityIcon, { backgroundColor: bgCol }]}>
+          <AlertTriangle size={18} color={textCol} strokeWidth={2.3} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <AppText variant="label" bold style={{ color: tokens.textPrimary }}>
+            {title}
+          </AppText>
+          <AppText variant="caption" color="secondary" style={{ marginTop: 2 }}>
+            {message}
+          </AppText>
+        </View>
+        <TouchableOpacity
+          onPress={() => {
+            Haptics.selectionAsync().catch(() => {});
+            onRetry();
+          }}
+          style={[styles.retryBtn, { backgroundColor: bgCol, borderColor: borderCol }]}
+        >
+          <AppText variant="caption" bold style={{ color: textCol }}>
+            {retryLabel}
+          </AppText>
+        </TouchableOpacity>
+      </View>
+    </AppCard>
+  );
+}
+
 export function DashboardSkeleton() {
   return (
     <View style={{ gap: spacing[3], marginTop: spacing[2] }}>
@@ -482,4 +532,5 @@ const styles = StyleSheet.create({
   selectorChip: { paddingHorizontal: spacing[3], paddingVertical: spacing[1.5], borderRadius: radii.full, borderWidth: 1, minHeight: 34, justifyContent: 'center' },
   shiftStrip: { flexDirection: 'row', alignItems: 'center', gap: spacing[1.5], paddingHorizontal: spacing[3], paddingVertical: spacing[2], borderRadius: radii.md, borderWidth: 1 },
   syncPill: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: spacing[2], paddingVertical: 3, borderRadius: radii.full, borderWidth: 1 },
+  retryBtn: { minHeight: 44, minWidth: 68, paddingHorizontal: spacing[3], borderRadius: radii.md, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
 });

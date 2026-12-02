@@ -22,9 +22,18 @@ import {
   PriorityActionCard,
   DashboardQuickAction,
   FactorySelector,
+  DashboardErrorCard,
   DashboardSkeleton,
 } from '../../design-system/components/dashboard';
 import type { HorizontalBarItem } from '../../design-system/components/dashboard';
+import {
+  computeLineCapacityScale,
+  computeMdOrderBookCategories,
+  computeSafeRate,
+  DashboardDateRange,
+  filterJobsForScope,
+  getTargetDateWindow,
+} from '../../features/operations/dashboardCalculations';
 import { AppCard } from '../../design-system/components/AppCard';
 import { AppButton } from '../../design-system/components/AppButton';
 import { AppText } from '../../design-system/components/AppText';
@@ -57,12 +66,16 @@ export function MDDashboard() {
   const { t } = useTranslation(['production', 'common', 'reports', 'quality']);
 
   const [selectedFactory, setSelectedFactory] = useState<string>('all');
-  const [dateRange, setDateRange] = useState<'today' | '7d' | '30d'>('7d');
+  const [dateRange, setDateRange] = useState<DashboardDateRange>('all');
 
+  const dateWindow = getTargetDateWindow(dateRange);
   const live = useLiveDashboardData({
     includeFactories: true,
+    includeJobs: true,
     includeLineBalance: selectedFactory !== 'all',
     factoryId: selectedFactory === 'all' ? undefined : selectedFactory,
+    targetFrom: dateWindow.targetFrom,
+    targetTo: dateWindow.targetTo,
   });
 
   const factoryItems = isDemoMode
@@ -72,40 +85,53 @@ export function MDDashboard() {
         ...(live.factories.data ?? []).map((f) => ({ id: f.id, label: f.name })),
       ];
 
+  const scopedJobs = isDemoMode
+    ? filterJobsForScope(demoJobs, selectedFactory, dateRange)
+    : filterJobsForScope(live.jobs.data ?? [], selectedFactory, dateRange);
+
   const m = isDemoMode
     ? {
-        jobs: demoJobs.length,
-        activeJobs: demoJobs.filter((j) => j.status === 'active').length,
-        drafts: demoJobs.filter((j) => j.status === 'draft').length,
-        pastTarget: demoJobs.filter((j) => j.status === 'on-hold').length,
-        ordered: demoJobs.reduce((s, j) => s + j.orderQuantity, 0),
-        cut: demoJobs.reduce((s, j) => s + j.cuttingQty, 0),
-        inspected: demoJobs.reduce((s, j) => s + j.packingQty + j.reworkQty + j.rejectedQty, 0),
-        rework: demoJobs.reduce((s, j) => s + j.reworkQty, 0),
-        rejected: demoJobs.reduce((s, j) => s + j.rejectedQty, 0),
-        released: demoJobs.reduce((s, j) => s + j.packingQty, 0),
-        packed: demoJobs.reduce((s, j) => s + j.packingQty, 0),
-        dispatched: demoJobs.reduce((s, j) => s + Math.floor(j.packingQty * 0.6), 0),
+        jobs: scopedJobs.filter((j) => j.status !== 'cancelled').length,
+        activeJobs: scopedJobs.filter((j) => j.status === 'active').length,
+        drafts: scopedJobs.filter((j) => j.status === 'draft').length,
+        pastTarget: scopedJobs.filter((j) => j.status === 'on-hold').length,
+        ordered: scopedJobs.reduce((s, j) => s + j.orderQuantity, 0),
+        cut: scopedJobs.reduce((s, j) => s + j.cuttingQty, 0),
+        inspected: scopedJobs.reduce((s, j) => s + j.packingQty + j.reworkQty + j.rejectedQty, 0),
+        rework: scopedJobs.reduce((s, j) => s + j.reworkQty, 0),
+        rejected: scopedJobs.reduce((s, j) => s + j.rejectedQty, 0),
+        released: scopedJobs.reduce((s, j) => s + j.packingQty, 0),
+        packed: scopedJobs.reduce((s, j) => s + j.packingQty, 0),
+        dispatched: scopedJobs.reduce((s, j) => s + Math.floor(j.packingQty * 0.6), 0),
         pendingShipments: 2,
         incomingTransfers: 1,
       }
     : live.metrics.data;
 
   const passedQty = m ? Math.max(0, m.inspected - m.rework - m.rejected) : 0;
-  const completionPct = m && m.ordered > 0 ? Math.min(100, Math.round((m.packed / m.ordered) * 100)) : 0;
-  const cutPct = m && m.ordered > 0 ? Math.min(100, Math.round((m.cut / m.ordered) * 100)) : 0;
-  const qcPassPct = m && m.inspected > 0 ? Math.min(100, Math.round((passedQty / m.inspected) * 100)) : 0;
-  const packYieldPct = m && m.released > 0 ? Math.min(100, Math.round((m.packed / m.released) * 100)) : 0;
-  const dispYieldPct = m && m.packed > 0 ? Math.min(100, Math.round((m.dispatched / m.packed) * 100)) : 0;
+  const completionRate = computeSafeRate(m?.packed ?? 0, m?.ordered ?? 0);
+  const cutRate = computeSafeRate(m?.cut ?? 0, m?.ordered ?? 0);
+  const qcPassRate = computeSafeRate(passedQty, m?.inspected ?? 0);
+  const packYieldRate = computeSafeRate(m?.packed ?? 0, m?.released ?? 0);
+  const dispYieldRate = computeSafeRate(m?.dispatched ?? 0, m?.packed ?? 0);
 
+  const orderBook = m
+    ? computeMdOrderBookCategories({
+        metrics: m,
+        jobs: scopedJobs.length > 0 ? scopedJobs : undefined,
+      })
+    : null;
+
+  const lineScale = computeLineCapacityScale(live.lineBalance.data?.lines ?? []);
   const lineLoadBars: HorizontalBarItem[] = isDemoMode
     ? []
-    : (live.lineBalance.data?.lines ?? []).slice(0, 5).map((line) => ({
+    : lineScale.items.slice(0, 5).map((line) => ({
         key: line.lineId,
         label: line.lineName,
         meta: `${line.effectiveOperators} ${t('production:lineStrength')} · ${line.stoppedMachines} ${t('production:openMachineIssues')}`,
-        value: Math.min(150, Math.round(line.loadPercent)),
-        maxValue: 100,
+        value: Number(line.loadPercent.toFixed(1)),
+        maxValue: lineScale.scaleMax,
+        thresholdValue: 100,
         displayValue: `${Math.round(line.loadPercent)}%`,
         badgeLabel:
           line.status === 'overloaded'
@@ -116,6 +142,16 @@ export function MDDashboard() {
         tone: line.status === 'overloaded' ? 'danger' : line.status === 'spare_capacity' ? 'warning' : 'success',
         onPress: () => router.push('/(app)/planning/line-balancing'),
       }));
+
+  const handleRefresh = () => {
+    void live.metrics.refetch();
+    void live.factories.refetch();
+    void live.jobs.refetch();
+    void live.lineBalance.refetch();
+  };
+  const hasPrimaryError = !isDemoMode && live.metrics.isError;
+  const hasSecondaryError =
+    !isDemoMode && (live.factories.isError || live.jobs.isError || (selectedFactory !== 'all' && live.lineBalance.isError));
 
   return (
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
@@ -130,12 +166,8 @@ export function MDDashboard() {
         refreshControl={
           !isDemoMode ? (
             <RefreshControl
-              refreshing={live.metrics.isRefetching || live.lineBalance.isRefetching}
-              onRefresh={() => {
-                void live.metrics.refetch();
-                void live.factories.refetch();
-                void live.lineBalance.refetch();
-              }}
+              refreshing={live.metrics.isRefetching || live.lineBalance.isRefetching || live.jobs.isRefetching}
+              onRefresh={handleRefresh}
               tintColor={tokens.brand}
             />
           ) : undefined
@@ -144,7 +176,7 @@ export function MDDashboard() {
         {/* Factory & Date Range Controls */}
         <FactorySelector items={factoryItems} selectedId={selectedFactory} onSelect={setSelectedFactory} />
         <View style={styles.rangeRow}>
-          {(['today', '7d', '30d'] as const).map((r) => {
+          {(['all', 'today', '7d', '30d'] as const).map((r) => {
             const active = dateRange === r;
             return (
               <AppCard
@@ -164,7 +196,7 @@ export function MDDashboard() {
                   onPress={() => setDateRange(r)}
                   style={{ color: active ? tokens.brand : tokens.textSecondary, textAlign: 'center' }}
                 >
-                  {r.toUpperCase()}
+                  {r === 'all' ? (t('common:all') || 'ALL').toUpperCase() : r.toUpperCase()}
                 </AppText>
               </AppCard>
             );
@@ -173,18 +205,35 @@ export function MDDashboard() {
 
         {!isDemoMode && live.metrics.isLoading ? (
           <DashboardSkeleton />
-        ) : m ? (
+        ) : hasPrimaryError ? (
+          <DashboardErrorCard
+            title={t('common:dashboardLoadErrorTitle')}
+            message={t('common:dashboardLoadErrorSub')}
+            retryLabel={t('common:retry')}
+            onRetry={handleRefresh}
+          />
+        ) : m && orderBook ? (
           <>
+            {hasSecondaryError && (
+              <DashboardErrorCard
+                title={t('common:partialSyncWarningTitle')}
+                message={t('common:partialSyncWarningSub')}
+                retryLabel={t('common:retry')}
+                tone="warning"
+                onRetry={handleRefresh}
+              />
+            )}
+
             {/* Executive Hero KPI */}
             <DashboardSection title={t('production:manufacturingGroupSummary')} />
             <PremiumKPICard
               label={t('production:totalJobs')}
               value={m.jobs}
               unit={`${m.activeJobs} ${t('production:activeJobs')}`}
-              subtitle={`${m.ordered.toLocaleString()} ${t('common:pieces')} · ${completionPct}% ${t('production:packingPieces')}`}
+              subtitle={`${m.ordered.toLocaleString()} ${t('common:pieces')} · ${completionRate.display} ${t('production:packingPieces')}`}
               badge={m.pastTarget > 0 ? `${m.pastTarget} ${t('production:highRiskOrders')}` : `${m.activeJobs} ACTIVE`}
               badgeVariant={m.pastTarget > 0 ? 'danger' : 'success'}
-              progress={completionPct}
+              progress={completionRate.barPct}
               accentColor={tokens.brand}
               onPress={() => router.push('/(app)/jobs')}
             />
@@ -267,16 +316,19 @@ export function MDDashboard() {
             <DashboardSection title={t('production:orderBookHealth')} />
             <StackedDistributionCard
               title={t('production:totalJobs')}
-              rightLabel={`${m.jobs}`}
+              rightLabel={`${orderBook.totalJobs}`}
               segments={[
                 {
                   key: 'ontrack',
                   label: t('production:activeOnTrack'),
-                  value: Math.max(0, m.activeJobs - m.pastTarget),
+                  value: orderBook.activeOnTrack,
                   tone: 'success',
                 },
-                { key: 'draft', label: t('production:approvals'), value: m.drafts, tone: 'warning' },
-                { key: 'risk', label: t('production:highRiskOrders'), value: m.pastTarget, tone: 'danger' },
+                { key: 'draft', label: t('production:approvals'), value: orderBook.draft, tone: 'warning' },
+                { key: 'risk', label: t('production:highRiskOrders'), value: orderBook.highRisk, tone: 'danger' },
+                ...(orderBook.other > 0
+                  ? [{ key: 'other', label: t('production:otherOrders'), value: orderBook.other, tone: 'neutral' as const }]
+                  : []),
               ]}
             />
 
@@ -287,37 +339,37 @@ export function MDDashboard() {
                   key: 'cut-yield',
                   label: t('production:cuttingPieces'),
                   meta: `${m.cut.toLocaleString()} / ${m.ordered.toLocaleString()}`,
-                  value: cutPct,
+                  value: cutRate.barPct,
                   maxValue: 100,
-                  displayValue: `${cutPct}%`,
-                  tone: cutPct >= 75 ? 'success' : 'brand',
+                  displayValue: cutRate.display,
+                  tone: (cutRate.pct ?? 0) >= 75 ? 'success' : 'brand',
                 },
                 {
                   key: 'qc-pass',
                   label: t('quality:passRate') || 'Pass Rate',
                   meta: `${passedQty.toLocaleString()} / ${m.inspected.toLocaleString()}`,
-                  value: qcPassPct,
+                  value: qcPassRate.barPct,
                   maxValue: 100,
-                  displayValue: `${qcPassPct}%`,
-                  tone: qcPassPct >= 90 ? 'success' : qcPassPct >= 75 ? 'warning' : 'danger',
+                  displayValue: qcPassRate.display,
+                  tone: qcPassRate.pct === null ? 'brand' : qcPassRate.pct >= 90 ? 'success' : qcPassRate.pct >= 75 ? 'warning' : 'danger',
                 },
                 {
                   key: 'pack-yield',
                   label: t('production:packingPieces'),
                   meta: `${m.packed.toLocaleString()} / ${m.released.toLocaleString()}`,
-                  value: packYieldPct,
+                  value: packYieldRate.barPct,
                   maxValue: 100,
-                  displayValue: `${packYieldPct}%`,
-                  tone: packYieldPct >= 80 ? 'success' : 'brand',
+                  displayValue: packYieldRate.display,
+                  tone: (packYieldRate.pct ?? 0) >= 80 ? 'success' : 'brand',
                 },
                 {
                   key: 'disp-yield',
                   label: t('production:actualDispatched'),
                   meta: `${m.dispatched.toLocaleString()} / ${m.packed.toLocaleString()}`,
-                  value: dispYieldPct,
+                  value: dispYieldRate.barPct,
                   maxValue: 100,
-                  displayValue: `${dispYieldPct}%`,
-                  tone: dispYieldPct >= 75 ? 'success' : 'warning',
+                  displayValue: dispYieldRate.display,
+                  tone: dispYieldRate.pct === null ? 'brand' : dispYieldRate.pct >= 75 ? 'success' : 'warning',
                 },
               ]}
             />

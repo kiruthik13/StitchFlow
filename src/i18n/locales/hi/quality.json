@@ -65,5 +65,6 @@
   "defectHotspots": "लाइन एवं स्टाइल के अनुसार दोष केंद्र",
   "bundleInspectionCoverage": "बंडल निरीक्षण कवरेज",
   "firstPassYield": "प्रथम-पास उपज",
-  "dhuLabel": "DHU"
+  "dhuLabel": "DHU",
+  "dynamicStrictIndustrialRule": "{{total}} पीस ({{rework}} पुनर्कार्य + {{rejected}} अस्वीकृत) क्वारंटाइन में हैं और पुनः निरीक्षण तक जारी नहीं किए जाएंगे।"
 }

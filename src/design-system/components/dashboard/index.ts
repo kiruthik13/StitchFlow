@@ -9,6 +9,7 @@ export {
   FactorySelector,
   ShiftIndicator,
   SyncStatusIndicator,
+  DashboardErrorCard,
   DashboardSkeleton,
 } from './DashboardCards';
 export {

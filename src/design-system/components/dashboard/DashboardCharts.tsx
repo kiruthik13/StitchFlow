@@ -83,10 +83,11 @@ export const QualitySummaryCard = React.memo(function QualitySummaryCard({
   };
 }) {
   const { tokens } = useThemeStore();
+  const hasInspected = inspected > 0;
   const total = Math.max(1, inspected);
-  const passPct = inspected > 0 ? Math.round((passed / total) * 100) : 0;
-  const rewPct = inspected > 0 ? Math.round((rework / total) * 100) : 0;
-  const rejPct = inspected > 0 ? Math.max(0, 100 - passPct - rewPct) : 0;
+  const passPct = hasInspected ? Math.round((passed / total) * 100) : 0;
+  const rewPct = hasInspected ? Math.round((rework / total) * 100) : 0;
+  const rejPct = hasInspected ? Math.max(0, 100 - passPct - rewPct) : 0;
 
   return (
     <AppCard padding={spacing[4]}>
@@ -94,7 +95,9 @@ export const QualitySummaryCard = React.memo(function QualitySummaryCard({
         <AppText variant="caption" color="secondary" uppercase bold>
           {labels.passRate}
         </AppText>
-        <AppText style={[styles.passRateNum, { color: tokens.successText }]}>{passPct}%</AppText>
+        <AppText style={[styles.passRateNum, { color: hasInspected ? tokens.successText : tokens.textSecondary }]}>
+          {hasInspected ? `${passPct}%` : '—'}
+        </AppText>
       </View>
 
       <View style={[styles.segmentedBar, { backgroundColor: tokens.surfaceSecondary }]}>
@@ -239,6 +242,7 @@ export interface HorizontalBarItem {
   meta?: string;
   value: number;
   maxValue?: number;
+  thresholdValue?: number;
   displayValue?: string;
   badgeLabel?: string;
   tone?: 'brand' | 'success' | 'warning' | 'danger';
@@ -276,8 +280,16 @@ export const HorizontalBarChart = React.memo(function HorizontalBarChart({
     <AppCard padding={spacing[4]}>
       <View style={{ gap: spacing[3] }}>
         {items.map((item) => {
-          const ceiling = item.maxValue && item.maxValue > 0 ? item.maxValue : fallbackCeiling;
+          const ceiling = Math.max(
+            1,
+            item.maxValue && item.maxValue > 0 ? item.maxValue : fallbackCeiling,
+            item.thresholdValue !== undefined ? item.value : 0,
+          );
           const pct = Math.max(0, Math.min(100, Math.round((item.value / ceiling) * 100)));
+          const thresholdPct =
+            item.thresholdValue !== undefined && item.thresholdValue > 0 && item.thresholdValue < ceiling
+              ? Math.max(5, Math.min(95, Math.round((item.thresholdValue / ceiling) * 100)))
+              : null;
           const palette = colorFor(item.tone);
 
           const row = (
@@ -306,8 +318,16 @@ export const HorizontalBarChart = React.memo(function HorizontalBarChart({
                   </AppText>
                 </View>
               </View>
-              <View style={[styles.stageTrack, { backgroundColor: tokens.surfaceSecondary, marginTop: spacing[1] }]}>
+              <View style={[styles.stageTrack, { backgroundColor: tokens.surfaceSecondary, marginTop: spacing[1], position: 'relative' }]}>
                 <View style={[styles.stageFill, { width: `${pct}%`, backgroundColor: palette.bar }]} />
+                {thresholdPct !== null && (
+                  <View
+                    style={[
+                      styles.thresholdTick,
+                      { left: `${thresholdPct}%`, backgroundColor: tokens.textPrimary },
+                    ]}
+                  />
+                )}
               </View>
             </View>
           );
@@ -477,6 +497,7 @@ const styles = StyleSheet.create({
   distGrid: { flexDirection: 'row', flexWrap: 'wrap', marginTop: spacing[3], gap: spacing[2.5] },
   distCell: { minWidth: '45%', flex: 1 },
   distLabelRow: { flexDirection: 'row', alignItems: 'center', gap: spacing[1.5] },
+  thresholdTick: { position: 'absolute', top: 0, bottom: 0, width: 2 },
   tlRow: { flexDirection: 'row', alignItems: 'center', gap: spacing[2.5], paddingVertical: spacing[2.5] },
   tlDot: { width: 8, height: 8, borderRadius: 4 },
 });

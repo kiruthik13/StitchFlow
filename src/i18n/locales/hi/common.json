@@ -144,5 +144,10 @@
   "lines": "लाइनें",
   "capacity": "क्षमता",
   "stage": "चरण",
-  "completedStatus": "पूर्ण"
+  "completedStatus": "पूर्ण",
+  "retry": "पुनः प्रयास",
+  "dashboardLoadErrorTitle": "लाइव डेटा लोड करने में असमर्थ",
+  "dashboardLoadErrorSub": "उत्पादन सर्वर से संपर्क नहीं हो सका। कनेक्शन जांचें और पुनः प्रयास करें।",
+  "partialSyncWarningTitle": "कुछ अनुभाग रीफ्रेश नहीं हो सके",
+  "partialSyncWarningSub": "विफल डेटा को शून्य दिखाने के बजाय रोक दिया गया है।"
 }

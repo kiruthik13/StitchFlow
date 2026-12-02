@@ -33,9 +33,11 @@ import {
   WorkOrderPreview,
   ActivityTimeline,
   ShiftIndicator,
+  DashboardErrorCard,
   DashboardSkeleton,
 } from '../../design-system/components/dashboard';
 import type { HorizontalBarItem, DistributionSegment } from '../../design-system/components/dashboard';
+import { computeOperatorBundleStats } from '../../features/operations/dashboardCalculations';
 import { BottomScanAction } from '../../design-system/components/BottomScanAction';
 import { AppText } from '../../design-system/components/AppText';
 import { AppCard } from '../../design-system/components/AppCard';
@@ -44,7 +46,6 @@ import { FilterBar } from '../../design-system/components/FilterBar';
 import { EmptyState } from '../../design-system/components/EmptyState';
 import { QuickOperationsGrid, QuickOperation } from '../../design-system/components/QuickOperationsGrid';
 import { spacing } from '../../design-system/tokens/spacing';
-import { REWORK_TASKS } from '../../fixtures/mockData';
 import type { Bundle } from '../../core/types';
 
 export function OperatorDashboard() {
@@ -63,20 +64,15 @@ export function OperatorDashboard() {
 
   const activeBundles: Bundle[] = useMemo(() => {
     if (isDemoMode) {
-      const assigned = demoBundles.filter((b) => b.operatorId === user?.id || b.lineId === 'line-1');
-      return assigned.length > 0 ? assigned : demoBundles;
+      return demoBundles.filter((b) => b.operatorId === user?.id || b.lineId === (user?.lineId ?? 'line-1'));
     }
     return live.bundles.data ?? [];
-  }, [isDemoMode, demoBundles, user?.id, live.bundles.data]);
+  }, [isDemoMode, demoBundles, user?.id, user?.lineId, live.bundles.data]);
 
-  const m = isDemoMode
-    ? {
-        activeJobs: 3,
-        ordered: 320,
-        cut: 267,
-        rework: REWORK_TASKS.length,
-      }
-    : live.metrics.data;
+  const personalJobCount = useMemo(
+    () => new Set(activeBundles.map((b) => b.jobId || b.jobCode).filter(Boolean)).size,
+    [activeBundles],
+  );
 
   const openIssues = useMemo(
     () => (isDemoMode ? [] : (live.floorIssues.data ?? []).filter((issue) => issue.status !== 'resolved')),
@@ -86,98 +82,67 @@ export function OperatorDashboard() {
   const taskQueue = useMemo(() => {
     if (!isDemoMode) return live.taskInbox.data?.tasks ?? [];
     return activeBundles
-      .filter((b) => b.completedQty < b.quantity || b.status === 'rework')
+      .filter((b) => b.completedQty < b.quantity || b.status === 'rework' || b.reworkQty > 0)
       .map((b, idx) => ({
         id: `demo-task-${b.id}`,
-        category: b.status === 'rework' ? 'rework_required' : 'ready_for_operation',
+        category: b.status === 'rework' || b.reworkQty > 0 ? 'rework_required' : 'ready_for_operation',
         bundleId: b.id,
         bundleCode: b.bundleCode,
         jobId: b.jobId,
         jobCode: b.jobCode,
         operation: b.currentStage || b.status,
-        availableQuantity: Math.max(0, b.quantity - b.completedQty) || b.quantity,
+        availableQuantity: Math.max(0, b.quantity - b.completedQty) || b.reworkQty || b.quantity,
         waitingHours: 2 + idx * 3,
         location: b.lineName || 'Line 1',
-        priority: (b.status === 'rework' ? 'critical' : idx === 0 ? 'high' : 'normal') as
+        priority: (b.status === 'rework' || b.reworkQty > 0 ? 'critical' : idx === 0 ? 'high' : 'normal') as
           | 'critical'
           | 'high'
           | 'normal',
-        priorityScore: b.status === 'rework' ? 85 : 50 - idx * 5,
+        priorityScore: b.status === 'rework' || b.reworkQty > 0 ? 85 : 50 - idx * 5,
         priorityReasons: [] as string[],
         actionRoute: `/(app)/bundles/${b.id}`,
       }));
   }, [isDemoMode, live.taskInbox.data, activeBundles]);
 
   const analytics = useMemo(() => {
-    const totalQty = activeBundles.reduce((s, b) => s + Math.max(0, b.quantity), 0);
-    const completedQty = activeBundles.reduce((s, b) => s + Math.min(b.quantity, Math.max(0, b.completedQty)), 0);
-    const reworkQty = activeBundles.reduce((s, b) => s + Math.max(0, b.reworkQty), 0);
-    const remainingQty = Math.max(0, totalQty - completedQty - reworkQty);
+    const stats = computeOperatorBundleStats(activeBundles);
 
-    const completionPct =
-      totalQty > 0
-        ? Math.min(100, Math.round((completedQty / totalQty) * 100))
-        : m && m.ordered > 0
-          ? Math.min(100, Math.round((m.cut / m.ordered) * 100))
-          : 0;
-
-    const stageTotals = { cutting: 0, sewing: 0, kaja: 0, ironing: 0, readyQc: 0 };
-    for (const b of activeBundles) {
-      const st = `${b.status} ${b.currentStage}`.toLowerCase();
-      if (st.includes('cut')) stageTotals.cutting += b.quantity;
-      else if (st.includes('kaja') || st.includes('button')) stageTotals.kaja += b.quantity;
-      else if (st.includes('iron')) stageTotals.ironing += b.quantity;
-      else if (st.includes('qc') || st.includes('pack')) stageTotals.readyQc += b.quantity;
-      else stageTotals.sewing += b.quantity;
-    }
-
-    const bundleBars: HorizontalBarItem[] = [...activeBundles]
-      .sort((a, b) => b.reworkQty - a.reworkQty || a.completedQty / Math.max(1, a.quantity) - b.completedQty / Math.max(1, b.quantity))
+    const bundleBars: HorizontalBarItem[] = [...stats.bundleBreakdowns]
+      .sort((a, b) => b.rework - a.rework || (a.pct ?? 0) - (b.pct ?? 0))
       .slice(0, 5)
       .map((b) => {
-        const done = Math.min(b.quantity, Math.max(0, b.completedQty));
-        const pct = b.quantity > 0 ? Math.round((done / b.quantity) * 100) : 0;
         const tone: HorizontalBarItem['tone'] =
-          b.reworkQty > 0 || b.status === 'rework' ? 'danger' : pct >= 85 ? 'success' : 'brand';
+          b.rework > 0 ? 'danger' : (b.pct ?? 0) >= 85 ? 'success' : 'brand';
         return {
           key: b.id,
-          label: `${b.bundleCode} · ${b.styleName || b.jobCode}`,
-          meta: `${b.currentStage} · ${b.size} ${b.color}`,
-          value: done,
-          maxValue: Math.max(1, b.quantity),
-          displayValue: `${done}/${b.quantity} (${pct}%)`,
-          badgeLabel: b.reworkQty > 0 ? `${b.reworkQty} RWK` : b.jobCode,
+          label: `${b.bundleCode} · ${b.styleName}`,
+          meta: `${b.currentStage} · ${b.size} ${b.color}`.trim(),
+          value: b.completed,
+          maxValue: Math.max(1, b.qty),
+          displayValue: `${b.completed}/${b.qty} (${b.pctDisplay})`,
+          badgeLabel: b.rework > 0 ? `${b.rework} RWK` : b.jobCode,
           tone,
           onPress: () => router.push(`/(app)/bundles/${b.id}`),
         };
       });
 
     const healthSegments: DistributionSegment[] = [
-      { key: 'done', label: t('production:completedPieces'), value: completedQty, tone: 'success' },
-      { key: 'rem', label: t('production:remainingPieces'), value: remainingQty, tone: 'brand' },
-      {
-        key: 'rwk',
-        label: t('production:reworkHeld'),
-        value: reworkQty > 0 ? reworkQty : (m?.rework ?? 0),
-        tone: 'danger',
-      },
+      { key: 'done', label: t('production:completedPieces'), value: stats.completedQty, tone: 'success' },
+      { key: 'rem', label: t('production:remainingPieces'), value: stats.remainingQty, tone: 'brand' },
+      { key: 'rwk', label: t('production:reworkHeld'), value: stats.reworkQty, tone: 'danger' },
     ];
 
     const urgentTasksCount = taskQueue.filter((tk) => tk.priority === 'critical' || tk.priority === 'high').length;
-    const primaryBundle = activeBundles.find((b) => b.status === 'rework') ?? activeBundles[0];
+    const primaryBundle = activeBundles.find((b) => b.status === 'rework' || b.reworkQty > 0) ?? activeBundles[0];
 
     return {
-      totalQty,
-      completedQty,
-      reworkQty,
-      completionPct,
-      stageTotals,
+      stats,
       bundleBars,
       healthSegments,
       urgentTasksCount,
       primaryBundle,
     };
-  }, [activeBundles, m, taskQueue, router, t]);
+  }, [activeBundles, taskQueue, router, t]);
 
   const operatorOps: QuickOperation[] = [
     {
@@ -239,11 +204,14 @@ export function OperatorDashboard() {
     void live.floorIssues.refetch();
   };
 
+  const hasPrimaryError = !isDemoMode && live.bundles.isError;
+  const hasSecondaryError = !isDemoMode && (live.taskInbox.isError || live.floorIssues.isError);
+
   return (
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
       <DashboardHeader
         subtitle={`${t('common:roles.operator')} · ${user?.lineName ?? 'Line 1'}`}
-        unreadCount={(m?.rework ?? 0) + openIssues.length + analytics.urgentTasksCount}
+        unreadCount={analytics.stats.reworkQty + openIssues.length + analytics.urgentTasksCount}
       />
 
       <ScrollView
@@ -258,23 +226,40 @@ export function OperatorDashboard() {
         {!isDemoMode && <OfflineSyncBanner />}
         <ShiftIndicator label={`${t('common:morning')} ${t('common:shift')}`} lineName={user?.lineName ?? 'Line 1'} />
 
-        {!isDemoMode && live.metrics.isLoading ? (
+        {!isDemoMode && live.bundles.isLoading ? (
           <DashboardSkeleton />
-        ) : m ? (
+        ) : hasPrimaryError ? (
+          <DashboardErrorCard
+            title={t('common:dashboardLoadErrorTitle')}
+            message={t('common:dashboardLoadErrorSub')}
+            retryLabel={t('common:retry')}
+            onRetry={handleRefresh}
+          />
+        ) : (
           <>
+            {hasSecondaryError && (
+              <DashboardErrorCard
+                title={t('common:partialSyncWarningTitle')}
+                message={t('common:partialSyncWarningSub')}
+                retryLabel={t('common:retry')}
+                tone="warning"
+                onRetry={handleRefresh}
+              />
+            )}
+
             <View style={{ marginTop: spacing[3] }}>
               <PremiumKPICard
                 label={t('production:operatorBundleCompletion')}
-                value={`${analytics.completionPct}%`}
-                unit={`${analytics.completedQty.toLocaleString()} / ${Math.max(analytics.totalQty, m.ordered).toLocaleString()} ${t('common:pieces')}`}
+                value={analytics.stats.completionRate.display}
+                unit={`${analytics.stats.completedQty.toLocaleString()} / ${analytics.stats.totalQty.toLocaleString()} ${t('common:pieces')}`}
                 badge={
                   analytics.urgentTasksCount > 0
                     ? `${analytics.urgentTasksCount} ${t('production:priorityTaskQueue')}`
                     : t('production:onTrack')
                 }
                 badgeVariant={analytics.urgentTasksCount > 0 ? 'warning' : 'success'}
-                progress={analytics.completionPct}
-                subtitle={`${activeBundles.length} ${t('production:totalBundles')} · ${m.activeJobs} ${t('production:activeJobs')}`}
+                progress={analytics.stats.completionRate.barPct}
+                subtitle={`${activeBundles.length} ${t('production:totalBundles')} · ${personalJobCount} ${t('production:activeJobs')}`}
                 onPress={() => router.push('/(app)/tasks/inbox')}
               />
             </View>
@@ -283,33 +268,33 @@ export function OperatorDashboard() {
               <CompactMetricCard
                 label={t('production:totalBundles')}
                 value={activeBundles.length}
-                subtitle={`${analytics.totalQty.toLocaleString()} ${t('common:pieces')}`}
+                subtitle={`${analytics.stats.totalQty.toLocaleString()} ${t('common:pieces')}`}
                 tone="brand"
                 icon={<Layers size={15} color={tokens.brand} />}
                 onPress={() => router.push('/(app)/(tabs)/work')}
               />
               <CompactMetricCard
                 label={t('production:priorityTaskQueue')}
-                value={taskQueue.length}
+                value={live.taskInbox.isError ? '—' : taskQueue.length}
                 tone={analytics.urgentTasksCount > 0 ? 'warning' : 'success'}
                 icon={<ListTodo size={15} color={analytics.urgentTasksCount > 0 ? tokens.warningText : tokens.successText} />}
                 onPress={() => router.push('/(app)/tasks/inbox')}
               />
               <CompactMetricCard
                 label={t('production:myReworkTasks')}
-                value={analytics.reworkQty > 0 ? analytics.reworkQty : m.rework}
-                tone={m.rework > 0 || analytics.reworkQty > 0 ? 'danger' : 'success'}
+                value={analytics.stats.reworkQty}
+                tone={analytics.stats.reworkQty > 0 ? 'danger' : 'success'}
                 icon={
                   <RotateCcw
                     size={15}
-                    color={m.rework > 0 || analytics.reworkQty > 0 ? tokens.dangerText : tokens.successText}
+                    color={analytics.stats.reworkQty > 0 ? tokens.dangerText : tokens.successText}
                   />
                 }
                 onPress={() => router.push('/(app)/tasks/inbox')}
               />
               <CompactMetricCard
                 label={t('production:openMachineIssues')}
-                value={openIssues.length}
+                value={live.floorIssues.isError ? '—' : openIssues.length}
                 tone={openIssues.length > 0 ? 'danger' : 'success'}
                 icon={<Wrench size={15} color={openIssues.length > 0 ? tokens.dangerText : tokens.successText} />}
                 onPress={() => router.push('/(app)/operations/machine-maintenance')}
@@ -331,20 +316,21 @@ export function OperatorDashboard() {
             <DashboardSection title={t('production:pieceThroughputHealth')} />
             <StackedDistributionCard
               title={t('production:myOutputToday')}
-              rightLabel={`${analytics.completionPct}%`}
+              rightLabel={`${analytics.stats.totalQty.toLocaleString()} ${t('common:pieces')}`}
               segments={analytics.healthSegments}
               unit={t('common:pieces')}
             />
 
             <DashboardSection title={t('production:stationStageWorkload')} />
             <StagePipeline
-              maxTotal={Math.max(1, analytics.totalQty)}
+              maxTotal={Math.max(1, analytics.stats.totalQty)}
               stages={[
-                { key: 'cut', label: t('production:cutting'), quantity: analytics.stageTotals.cutting, tone: 'brand' },
-                { key: 'sew', label: t('production:sewing'), quantity: analytics.stageTotals.sewing, tone: 'brand' },
-                { key: 'kaja', label: t('production:kaja'), quantity: analytics.stageTotals.kaja, tone: 'warning' },
-                { key: 'iron', label: t('production:ironing'), quantity: analytics.stageTotals.ironing, tone: 'warning' },
-                { key: 'ready', label: t('quality:passed'), quantity: analytics.stageTotals.readyQc, tone: 'success' },
+                { key: 'cut', label: t('production:cutting'), quantity: analytics.stats.stageTotals.cutting, tone: 'brand' },
+                { key: 'sew', label: t('production:sewing'), quantity: analytics.stats.stageTotals.sewing, tone: 'brand' },
+                { key: 'kaja', label: t('production:kaja'), quantity: analytics.stats.stageTotals.kaja, tone: 'warning' },
+                { key: 'iron', label: t('production:ironing'), quantity: analytics.stats.stageTotals.ironing, tone: 'warning' },
+                { key: 'rwk', label: t('production:reworkStageLabel'), quantity: analytics.stats.stageTotals.rework, tone: 'danger' },
+                { key: 'ready', label: t('quality:passed'), quantity: analytics.stats.stageTotals.readyQc, tone: 'success' },
               ]}
             />
 
@@ -358,10 +344,10 @@ export function OperatorDashboard() {
 
             <DashboardSection title={t('production:myOutputToday')} />
             <ProductionProgressCard
-              title={t('production:myOutputToday')}
+              title={t('production:operatorBundleCompletion')}
               subtitle={t('production:shiftTarget')}
-              actual={m.cut}
-              target={m.ordered}
+              actual={analytics.stats.completedQty}
+              target={analytics.stats.totalQty}
             />
 
             {taskQueue.length > 0 ? (
@@ -431,7 +417,7 @@ export function OperatorDashboard() {
               </>
             )}
           </>
-        ) : null}
+        )}
       </ScrollView>
 
       <BottomScanAction

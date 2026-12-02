@@ -65,5 +65,6 @@
   "defectHotspots": "Defect Hotspots by Line & Style",
   "bundleInspectionCoverage": "Bundle Inspection Coverage",
   "firstPassYield": "First-Pass Yield",
-  "dhuLabel": "DHU"
+  "dhuLabel": "DHU",
+  "dynamicStrictIndustrialRule": "{{total}} pcs ({{rework}} rework + {{rejected}} rejected) quarantined and NOT released until re-inspected."
 }

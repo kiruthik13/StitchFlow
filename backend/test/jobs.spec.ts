@@ -110,3 +110,26 @@ describe('Variant-based bundle allocation', () => {
     expect(record).not.toHaveBeenCalled();
   });
 });
+
+describe('Scoped bundle listing', () => {
+  it('passes personal operator scoping flag and projects completion and rework fields cleanly', async () => {
+    const dbQuery = jest.fn().mockResolvedValueOnce({
+      rows: [{ id: 'b-1', bundleCode: 'BND-1', completedQty: 60, reworkQty: 0, quantity: 100 }],
+    });
+    const db = { query: dbQuery } as unknown as DatabaseService;
+    const workflow = new JobWorkflowService(db, { record: jest.fn() } as unknown as AuditService);
+    const operatorUser: AuthenticatedUser = {
+      ...actor,
+      role: 'operator',
+      permissions: ['CAN_LOOKUP_BARCODE', 'CAN_ENTER_PRODUCTION'],
+    };
+
+    const rows = await workflow.list(operatorUser, { factoryId });
+    expect(rows).toHaveLength(1);
+    expect(dbQuery.mock.calls[0][0]).toContain('AS "completedQty"');
+    expect(dbQuery.mock.calls[0][0]).toContain('AS "reworkQty"');
+    expect(dbQuery.mock.calls[0][0]).toContain("s.role_code = 'operator'");
+    expect(dbQuery.mock.calls[0][0]).toContain("qa.duty = 'rework'");
+    expect(dbQuery.mock.calls[0][1]).toEqual([actor.organizationId, false, actor.id, factoryId, null, true]);
+  });
+});

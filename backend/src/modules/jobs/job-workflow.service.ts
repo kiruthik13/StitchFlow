@@ -10,11 +10,13 @@ import { factoryScope, jobReadScope, jobScopeParams } from './jobs.service';
 
 const bundleProjection = `
   SELECT b.id, b.barcode AS "bundleCode", b.job_id AS "jobId", j.job_code AS "jobCode",
-    j.factory_id AS "factoryId", j.line_id AS "lineId", b.size, b.color, b.quantity,
-    b.created_at AS "createdAt", gen_random_uuid() AS "requestId"
+    j.factory_id AS "factoryId", j.line_id AS "lineId", gs.name AS "styleName", pl.name AS "lineName",
+    b.size, b.color, b.quantity, b.created_at AS "createdAt", gen_random_uuid() AS "requestId"
   FROM public.bundles b
   JOIN public.jobs j ON j.id = b.job_id
-  JOIN public.factories f ON f.id = j.factory_id`;
+  JOIN public.factories f ON f.id = j.factory_id
+  LEFT JOIN public.garment_styles gs ON gs.id = j.style_id
+  LEFT JOIN public.production_lines pl ON pl.id = j.line_id`;
 
 @Injectable()
 export class JobWorkflowService {
@@ -115,9 +117,72 @@ export class JobWorkflowService {
   }
 
   async list(user: AuthenticatedUser, query: FactoryQuery) {
-    const result = await this.db.query(`${bundleProjection}
-      WHERE ${jobReadScope} AND f.id = $4 AND ($5::uuid IS NULL OR b.id > $5)
-      ORDER BY b.id LIMIT 100`, [...jobScopeParams(user), query.factoryId, query.after ?? null]);
+    const isOperator = user.role === 'operator';
+    const result = await this.db.query(`
+      SELECT b.id, b.barcode AS "bundleCode", b.job_id AS "jobId", j.job_code AS "jobCode",
+        j.factory_id AS "factoryId", j.line_id AS "lineId",
+        COALESCE(gs.name, j.job_code) AS "styleName",
+        COALESCE(pl.name, 'Assigned Line') AS "lineName",
+        b.size, b.color, b.quantity, b.created_at AS "createdAt", gen_random_uuid() AS "requestId",
+        CASE
+          WHEN $6::boolean THEN LEAST(b.quantity, COALESCE((
+            SELECT MIN(p.completed)
+            FROM public.bundle_route_progress p
+            JOIN public.job_route_steps s ON s.id = p.step_id
+            JOIN public.job_step_assignments w ON w.step_id = s.id
+            JOIN public.user_assignments a ON a.id = w.assignment_id AND a.is_active
+            WHERE p.bundle_id = b.id AND a.profile_id = $3 AND s.role_code = 'operator'
+          ), (
+            SELECT SUM(ce.quantity)::integer
+            FROM public.cutting_output_events ce
+            WHERE ce.bundle_id = b.id AND EXISTS (
+              SELECT 1 FROM public.cutting_assignments ca
+              JOIN public.user_assignments a ON a.id = ca.assignment_id AND a.is_active
+              WHERE ca.job_id = j.id AND a.profile_id = $3
+            )
+          ), 0))
+          ELSE LEAST(b.quantity, COALESCE((
+            SELECT MIN(p.completed) FROM public.bundle_route_progress p WHERE p.bundle_id = b.id
+          ), 0))
+        END::integer AS "completedQty",
+        CASE
+          WHEN NOT $6::boolean OR EXISTS (
+            SELECT 1 FROM public.job_quality_assignments qa
+            JOIN public.user_assignments a ON a.id = qa.assignment_id AND a.is_active
+            WHERE qa.job_id = j.id AND a.profile_id = $3 AND qa.duty = 'rework'
+          ) THEN GREATEST(0, COALESCE(qb.rework, 0) - COALESCE(qb.reworked, 0))::integer
+          ELSE 0
+        END AS "reworkQty",
+        COALESCE(qb.rejected, 0)::integer AS "rejectedQty",
+        COALESCE((
+          SELECT s.stage_code FROM public.bundle_route_progress p
+          JOIN public.job_route_steps s ON s.id = p.step_id
+          WHERE p.bundle_id = b.id AND p.completed_at IS NULL
+          ORDER BY s.ordinal ASC LIMIT 1
+        ), CASE WHEN COALESCE(qb.inspected, 0) < b.quantity THEN 'QC' ELSE 'Packing' END) AS "currentStage",
+        CASE
+          WHEN (
+            NOT $6::boolean OR EXISTS (
+              SELECT 1 FROM public.job_quality_assignments qa
+              JOIN public.user_assignments a ON a.id = qa.assignment_id AND a.is_active
+              WHERE qa.job_id = j.id AND a.profile_id = $3 AND qa.duty = 'rework'
+            )
+          ) AND GREATEST(0, COALESCE(qb.rework, 0) - COALESCE(qb.reworked, 0)) > 0 THEN 'rework'
+          WHEN EXISTS (SELECT 1 FROM public.bundle_cartons c WHERE c.bundle_id = b.id) THEN 'packed'
+          WHEN NOT EXISTS (
+            SELECT 1 FROM public.bundle_route_progress p WHERE p.bundle_id = b.id AND p.completed_at IS NULL
+          ) AND EXISTS (SELECT 1 FROM public.job_route_steps s WHERE s.job_id = j.id)
+            AND COALESCE(qb.inspected, 0) < b.quantity THEN 'qc-pending'
+          ELSE 'sewing'
+        END AS status
+      FROM public.bundles b
+      JOIN public.jobs j ON j.id = b.job_id
+      JOIN public.factories f ON f.id = j.factory_id
+      LEFT JOIN public.garment_styles gs ON gs.id = j.style_id
+      LEFT JOIN public.production_lines pl ON pl.id = j.line_id
+      LEFT JOIN public.bundle_quality_balances qb ON qb.bundle_id = b.id
+      WHERE ${jobReadScope} AND f.id = $4 AND b.status = 'active' AND ($5::uuid IS NULL OR b.id > $5)
+      ORDER BY b.id LIMIT 100`, [...jobScopeParams(user), query.factoryId, query.after ?? null, isOperator]);
     return result.rows;
   }
 

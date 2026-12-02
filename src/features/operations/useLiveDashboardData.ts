@@ -233,6 +233,8 @@ export function useLiveDashboardData(options?: {
   includeLineBalance?: boolean;
   includeDefectHeatmap?: boolean;
   factoryId?: string;
+  targetFrom?: string;
+  targetTo?: string;
 }) {
   const user = useAuthStore((s) => s.user);
   const serverPermissions = useAuthStore((s) => s.serverPermissions);
@@ -246,15 +248,17 @@ export function useLiveDashboardData(options?: {
       : ['md', 'factory-manager', 'supervisor', 'qc-inspector', 'store-dispatch'].includes(user?.role ?? '');
 
   const metrics = useQuery({
-    queryKey: ['live-dashboard-metrics', user?.id, fid],
+    queryKey: ['live-dashboard-metrics', user?.id, fid, options?.targetFrom, options?.targetTo],
     enabled,
     staleTime: 25000,
-    queryFn: () =>
-      apiRequest<DashboardMetrics>(
-        fid && user?.role === 'md'
-          ? `/analytics/dashboard?factoryId=${encodeURIComponent(fid)}`
-          : '/analytics/dashboard',
-      ),
+    queryFn: () => {
+      const params = new URLSearchParams();
+      if (fid && user?.role === 'md') params.set('factoryId', fid);
+      if (options?.targetFrom) params.set('targetFrom', options.targetFrom);
+      if (options?.targetTo) params.set('targetTo', options.targetTo);
+      const qs = params.toString();
+      return apiRequest<DashboardMetrics>(qs ? `/analytics/dashboard?${qs}` : '/analytics/dashboard');
+    },
   });
 
   const jobs = useQuery({

@@ -144,5 +144,10 @@
   "lines": "Lines",
   "capacity": "Capacity",
   "stage": "Stage",
-  "completedStatus": "Completed"
+  "completedStatus": "Completed",
+  "retry": "Retry",
+  "dashboardLoadErrorTitle": "Unable to load live metrics",
+  "dashboardLoadErrorSub": "Could not reach the production server. Check connectivity and retry.",
+  "partialSyncWarningTitle": "Some sections failed to refresh",
+  "partialSyncWarningSub": "Unavailable feeds are withheld instead of showing zero."
 }

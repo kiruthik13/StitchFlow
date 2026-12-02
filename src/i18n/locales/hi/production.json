@@ -263,5 +263,7 @@
   "lineOverloaded": "अतिभार",
   "lineBalanced": "संतुलित",
   "lineSpare": "अतिरिक्त क्षमता",
-  "noPendingItems": "दिखाने के लिए कोई सक्रिय रिकॉर्ड नहीं है।"
+  "noPendingItems": "दिखाने के लिए कोई सक्रिय रिकॉर्ड नहीं है।",
+  "otherOrders": "अन्य / पूर्ण",
+  "reworkStageLabel": "पुनर्कार्य"
 }

@@ -47,5 +47,6 @@
   "quarantinedLabel": "क्वारंटाइन (पुनर्कार्य/अस्वीकृत)",
   "openCartons": "खुले कार्टन",
   "handedOver": "सौंपा गया",
-  "dispatchedLabel": "प्रेषित"
+  "dispatchedLabel": "प्रेषित",
+  "quarantinedHoldTitle": "क्वारंटाइन स्टॉक (रिलीज़ से बाहर)"
 }

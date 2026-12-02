@@ -263,5 +263,7 @@
   "lineOverloaded": "அதிக சுமை",
   "lineBalanced": "சமநிலை",
   "lineSpare": "உபரி திறன்",
-  "noPendingItems": "காண்பிக்க செயலில் பதிவுகள் இல்லை."
+  "noPendingItems": "காண்பிக்க செயலில் பதிவுகள் இல்லை.",
+  "otherOrders": "மற்றவை / முடிந்தவை",
+  "reworkStageLabel": "மறுபணி"
 }
