@@ -37,9 +37,75 @@ export interface LiveCartonItem {
   quantity: number;
   bundleCode?: string;
   jobCode?: string;
+  styleName?: string;
+  size?: string;
+  color?: string;
   receivedAt?: string | null;
   approvedAt?: string | null;
   dispatchedAt?: string | null;
+  manifestId?: string | null;
+  gatePass?: string | null;
+}
+
+export interface LiveManifestItem {
+  id: string;
+  factoryName?: string;
+  carrier: string;
+  vehicle: string;
+  seal: string;
+  destination: string;
+  cartons: number;
+  quantity: number;
+  createdAt: string;
+  approvedAt?: string | null;
+  dispatchedAt?: string | null;
+  gatePass?: string | null;
+  cartonBarcodes?: string[];
+  jobCodes?: string[];
+}
+
+export interface LiveRawTransferItem {
+  id: string;
+  sku: string;
+  baseUnit: string;
+  quantity: number;
+  sentAt?: string;
+  receivedAt?: string | null;
+  disputedAt?: string | null;
+  returnedAt?: string | null;
+  source: string;
+  destination: string;
+  sourceFactoryId?: string;
+  destinationFactoryId?: string;
+}
+
+export interface LiveRawCountItem {
+  id: string;
+  sku: string;
+  baseUnit: string;
+  location: string;
+  reason: string;
+  expectedQuantity: number;
+  observedQuantity: number;
+  approvedAt?: string | null;
+}
+
+export interface LiveCutStockHandoverItem {
+  id: string;
+  bundleCode: string;
+  direction: 'output-in' | 'output-out';
+  quantity: number;
+  status: 'pending' | 'received' | 'rejected';
+  returnVerifiedAt?: string | null;
+  returnApprovedAt?: string | null;
+}
+
+export interface LiveStorageLocationItem {
+  id: string;
+  factoryId: string;
+  code: string;
+  name: string;
+  isActive: boolean;
 }
 
 export interface LiveQualityBundle {
@@ -65,6 +131,7 @@ export function useLiveDashboardData(options?: {
   includeQuality?: boolean;
   includeStock?: boolean;
   includeCartons?: boolean;
+  includeStoreOps?: boolean;
   factoryId?: string;
 }) {
   const user = useAuthStore((s) => s.user);
@@ -131,5 +198,58 @@ export function useLiveDashboardData(options?: {
     },
   });
 
-  return { isDemoMode, user, metrics, jobs, factories, bundles, qualityBundles, stock, cartons };
+  const storeOpsEnabled = enabled && !!options?.includeStoreOps && !!fid;
+  const encodedFid = fid ? encodeURIComponent(fid) : '';
+
+  const manifests = useQuery({
+    queryKey: ['live-dashboard-manifests', user?.id, fid],
+    enabled: storeOpsEnabled,
+    staleTime: 25000,
+    queryFn: () => apiRequest<LiveManifestItem[]>(`/dispatch/manifests?factoryId=${encodedFid}`),
+  });
+
+  const transfers = useQuery({
+    queryKey: ['live-dashboard-transfers', user?.id, fid],
+    enabled: storeOpsEnabled,
+    staleTime: 25000,
+    queryFn: () => apiRequest<LiveRawTransferItem[]>(`/inventory/raw/transfers?factoryId=${encodedFid}`),
+  });
+
+  const counts = useQuery({
+    queryKey: ['live-dashboard-counts', user?.id, fid],
+    enabled: storeOpsEnabled,
+    staleTime: 25000,
+    queryFn: () => apiRequest<LiveRawCountItem[]>(`/inventory/raw/counts?factoryId=${encodedFid}`),
+  });
+
+  const cutStockHandovers = useQuery({
+    queryKey: ['live-dashboard-cut-stock', user?.id, fid],
+    enabled: storeOpsEnabled,
+    staleTime: 25000,
+    queryFn: () => apiRequest<LiveCutStockHandoverItem[]>(`/inventory/cut-stock/handovers?factoryId=${encodedFid}`),
+  });
+
+  const locations = useQuery({
+    queryKey: ['live-dashboard-locations', user?.id, fid],
+    enabled: storeOpsEnabled,
+    staleTime: 60000,
+    queryFn: () => apiRequest<LiveStorageLocationItem[]>(`/masters/locations?factoryId=${encodedFid}`),
+  });
+
+  return {
+    isDemoMode,
+    user,
+    metrics,
+    jobs,
+    factories,
+    bundles,
+    qualityBundles,
+    stock,
+    cartons,
+    manifests,
+    transfers,
+    counts,
+    cutStockHandovers,
+    locations,
+  };
 }
