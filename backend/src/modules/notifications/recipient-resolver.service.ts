@@ -186,8 +186,8 @@ export class RecipientResolverService {
         for (const uid of await this.findActiveByRole(orgId, factoryId, ['supervisor', 'factory-manager'])) {
           add(uid, { actionRoute: '/(app)/inspections/[id]', actionParameters: { id: event.bundle_id ?? event.entity_id } });
         }
-        if (event.event_type === 'QC_REJECTED' || event.event_type === 'QC_DEFECT_THRESHOLD_EXCEEDED') {
-          for (const uid of await this.findActiveByRole(orgId, null, ['md'])) {
+        if (factoryId && (event.event_type === 'QC_REJECTED' || event.event_type === 'QC_DEFECT_THRESHOLD_EXCEEDED')) {
+          for (const uid of await this.findActiveByRole(orgId, factoryId, ['md'])) {
             add(uid, { actionRoute: '/(app)/md/bottlenecks' });
           }
         }
@@ -232,8 +232,10 @@ export class RecipientResolverService {
         for (const uid of await this.findActiveByRole(orgId, factoryId, ['factory-manager'])) {
           add(uid, { actionRoute: '/(app)/store/dispatch' });
         }
-        for (const uid of await this.findActiveByRole(orgId, null, ['md'])) {
-          add(uid, { actionRoute: '/(app)/(tabs)/reports' });
+        if (factoryId) {
+          for (const uid of await this.findActiveByRole(orgId, factoryId, ['md'])) {
+            add(uid, { actionRoute: '/(app)/(tabs)/reports' });
+          }
         }
         break;
       }
@@ -276,8 +278,10 @@ export class RecipientResolverService {
         for (const uid of await this.findActiveByRole(orgId, factoryId, ['supervisor', 'factory-manager'], event.production_line_id)) {
           add(uid, { actionRoute: '/(app)/md/bottlenecks' });
         }
-        for (const uid of await this.findActiveByRole(orgId, null, ['md'])) {
-          add(uid, { actionRoute: '/(app)/md/bottlenecks' });
+        if (factoryId) {
+          for (const uid of await this.findActiveByRole(orgId, factoryId, ['md'])) {
+            add(uid, { actionRoute: '/(app)/md/bottlenecks' });
+          }
         }
         break;
       }
@@ -328,7 +332,7 @@ export class RecipientResolverService {
        WHERE p.organization_id = $1
          AND p.account_status = 'active'
          AND p.role_code = ANY($2::text[])
-         AND ($3::uuid IS NULL OR p.role_code = 'md' OR ua.factory_id = $3)
+         AND ($3::uuid IS NULL OR ua.factory_id = $3)
          AND ($4::uuid IS NULL OR ua.line_id IS NULL OR ua.line_id = $4)`,
       [organizationId, roles, factoryId, lineId ?? null],
     );

@@ -75,8 +75,9 @@ export const jobReadScope = `
       )
   )`;
 
-export function jobScopeParams(user: AuthenticatedUser) {
-  return [user.organizationId, user.role === 'md' && user.permissions.includes('CAN_VIEW_ALL_FACTORIES'), user.id];
+export function jobScopeParams(user: AuthenticatedUser): [string, boolean, string] {
+  // Strictly enforce active user_assignments scoping for all roles (including multi-MD portfolios).
+  return [user.organizationId, false, user.id];
 }
 
 @Injectable()

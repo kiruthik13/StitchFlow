@@ -289,7 +289,7 @@ describe('Employee enrollment and session gates', () => {
       role: 'md',
       accountStatus: 'active',
       organizationId: 'org-1',
-      assignedFactoryIds: [],
+      assignedFactoryIds: ['fac-1'],
       primaryFactoryId: 'fac-1',
       permissions: ['CAN_MANAGE_USERS'],
     };

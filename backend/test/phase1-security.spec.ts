@@ -51,8 +51,9 @@ describe('Phase 1.5 Security, FM Permissions, Duplicate Prevention & Redis Fallb
     role: 'md',
     accountStatus: 'active',
     organizationId: 'org-1',
-    assignedFactoryIds: [],
-    permissions: ['CAN_VIEW_ALL_FACTORIES', 'CAN_VIEW_EXECUTIVE_REPORTS'],
+    assignedFactoryIds: ['fac-1', 'fac-2'],
+    primaryFactoryId: 'fac-1',
+    permissions: ['CAN_VIEW_EXECUTIVE_REPORTS'],
   };
 
   it('enforces Factory Manager separation of duties (lookup/approve yes, scan/execute dispatch/QC no)', () => {
@@ -69,11 +70,12 @@ describe('Phase 1.5 Security, FM Permissions, Duplicate Prevention & Redis Fallb
     expect(() => canReleaseQC.canActivate(mockContext(fmUser))).toThrow(ForbiddenException);
   });
 
-  it('prevents cross-factory access for Factory Manager and allows MD in org', () => {
+  it('prevents cross-factory access for Factory Manager and isolates MD to assigned factories', () => {
     const guard = new FactoryScopeGuard();
     expect(guard.canActivate(mockContext(fmUser, { params: { id: 'fac-1' } }))).toBe(true);
     expect(() => guard.canActivate(mockContext(fmUser, { params: { id: 'fac-2' } }))).toThrow(ForbiddenException);
     expect(guard.canActivate(mockContext(mdUser, { params: { id: 'fac-2' } }))).toBe(true);
+    expect(() => guard.canActivate(mockContext(mdUser, { params: { id: 'fac-3' } }))).toThrow(ForbiddenException);
   });
 
   it('rejects duplicate employeeId registration within an organization', async () => {

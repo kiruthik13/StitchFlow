@@ -1,8 +1,9 @@
-import { Body, ConflictException, Controller, ForbiddenException, Get, Injectable, NotFoundException, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import { Body, ConflictException, Controller, ForbiddenException, Get, Injectable, NotFoundException, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { IsIn, IsInt, IsOptional, IsUUID, Matches, Max, MaxLength, Min } from 'class-validator';
 import { PoolClient } from 'pg';
 import { CurrentUser, RequirePermissions } from '../../common/decorators/auth.decorators';
+import { FactoryScopeGuard } from '../../common/guards/factory-scope.guard';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
 import { DatabaseService } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
@@ -140,7 +141,20 @@ export class RawMaterialsService {
       FROM public.factories f JOIN public.factories d ON d.organization_id = f.organization_id AND d.id <> f.id AND d.is_active
       JOIN public.storage_locations l ON l.factory_id = d.id AND l.is_active
       WHERE ${factoryScope} AND f.id = $4 AND ($5::uuid IS NULL OR l.id > $5)
-      ORDER BY l.id LIMIT 100`, [...jobScopeParams(user), query.factoryId, query.after ?? null]);
+        AND EXISTS (
+          SELECT 1
+          FROM public.user_assignments ua1
+          JOIN public.user_assignments ua2 ON ua1.profile_id = ua2.profile_id
+          JOIN public.profiles pm ON pm.id = ua1.profile_id
+          WHERE pm.role_code = 'md'
+            AND pm.account_status = 'active'
+            AND ua1.factory_id = f.id
+            AND ua1.is_active
+            AND ua2.factory_id = d.id
+            AND ua2.is_active
+        )
+        AND ($6::text <> 'md' OR d.id = ANY($7::uuid[]))
+      ORDER BY l.id LIMIT 100`, [...jobScopeParams(user), query.factoryId, query.after ?? null, user.role, user.assignedFactoryIds]);
     return rows;
   }
 
@@ -194,9 +208,21 @@ export class RawMaterialsService {
       const sourceFactory = await this.locationFactory(client, user, input.locationId);
       const { rows: [destination] } = await client.query<{ factory_id: string }>(`
         SELECT l.factory_id FROM public.storage_locations l JOIN public.factories f ON f.id = l.factory_id
-        WHERE l.id = $1 AND f.organization_id = $2 AND f.id <> $3 AND f.is_active AND l.is_active`,
+        WHERE l.id = $1 AND f.organization_id = $2 AND f.id <> $3 AND f.is_active AND l.is_active
+          AND EXISTS (
+            SELECT 1
+            FROM public.user_assignments ua1
+            JOIN public.user_assignments ua2 ON ua1.profile_id = ua2.profile_id
+            JOIN public.profiles pm ON pm.id = ua1.profile_id
+            WHERE pm.role_code = 'md'
+              AND pm.account_status = 'active'
+              AND ua1.factory_id = $3
+              AND ua1.is_active
+              AND ua2.factory_id = f.id
+              AND ua2.is_active
+          )`,
         [input.destinationLocationId, user.organizationId, sourceFactory]);
-      if (!destination) throw new NotFoundException('Destination must be in another active factory in this organization');
+      if (!destination) throw new NotFoundException('Destination must be in an authorized active factory sharing MD scope');
       const { rows: [old] } = await client.query(
         'SELECT * FROM public.raw_material_transfers WHERE sender_id = $1 AND request_id = $2', [user.id, input.requestId],
       );
@@ -440,6 +466,7 @@ export class RawMaterialsService {
 @ApiTags('Raw-material inventory')
 @ApiBearerAuth()
 @Controller('inventory/raw')
+@UseGuards(FactoryScopeGuard)
 @RequirePermissions('CAN_MANAGE_INVENTORY')
 export class RawMaterialsController {
   constructor(private readonly inventory: RawMaterialsService) {}

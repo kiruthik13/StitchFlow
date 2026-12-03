@@ -253,7 +253,7 @@ export function useLiveDashboardData(options?: {
     staleTime: 25000,
     queryFn: () => {
       const params = new URLSearchParams();
-      if (fid && user?.role === 'md') params.set('factoryId', fid);
+      if (options?.factoryId && user?.role === 'md') params.set('factoryId', options.factoryId);
       if (options?.targetFrom) params.set('targetFrom', options.targetFrom);
       if (options?.targetTo) params.set('targetTo', options.targetTo);
       const qs = params.toString();

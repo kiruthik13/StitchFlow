@@ -1,6 +1,20 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsEmail, IsIn, IsOptional, IsString, IsUUID, MaxLength, MinLength, Matches } from 'class-validator';
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
+  IsBoolean,
+  IsEmail,
+  IsIn,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 import { RoleCode } from '../../common/types/auth-user.type';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class ApproveEmployeeDto {
   @ApiProperty({ enum: ['active', 'rejected'] })
@@ -16,18 +30,40 @@ export class ApproveEmployeeDto {
 
   @ApiPropertyOptional()
   @IsOptional()
-  @Matches(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, { message: '$property must be a UUID' })
+  @Matches(UUID_REGEX, { message: '$property must be a UUID' })
   factoryId?: string;
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(20)
+  @Matches(UUID_REGEX, { each: true, message: '$property must contain UUIDs' })
+  factoryIds?: string[];
 
   @ApiPropertyOptional()
   @IsOptional()
-  @Matches(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, { message: '$property must be a UUID' })
+  @Matches(UUID_REGEX, { message: '$property must be a UUID' })
   lineId?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
   reason?: string;
+}
+
+export class UpdateUserFactoriesDto {
+  @ApiProperty({ type: [String] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(20)
+  @Matches(UUID_REGEX, { each: true, message: '$property must contain UUIDs' })
+  factoryIds!: string[];
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Matches(UUID_REGEX, { message: '$property must be a UUID' })
+  primaryFactoryId?: string;
 }
 
 export class UpdateAccountStatusDto {

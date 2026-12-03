@@ -4,23 +4,23 @@ import { RedisService } from '../redis/redis.service';
 import { AuditService } from '../audit/audit.service';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
 import { buildEnrollmentInviteUrl, signEnrollmentInvite } from '../auth/enrollment-invite';
-import { ApproveEmployeeDto, ProvisionRosterDto, UpdateAccountStatusDto, UpdateRosterStatusDto } from './users.dto';
+import { ApproveEmployeeDto, ProvisionRosterDto, UpdateAccountStatusDto, UpdateRosterStatusDto, UpdateUserFactoriesDto } from './users.dto';
 
 @Injectable()
 export class UsersService {
+  // Peer MDs are completely isolated; users/roster are strictly bounded to actor.assignedFactoryIds.
   private readonly managedProfileScope = `
     p.organization_id = $1
-    AND ($2::boolean OR (
-      p.role_code NOT IN ('md', 'factory-manager')
-      AND EXISTS (
-        SELECT 1 FROM public.user_assignments ua
-        WHERE ua.profile_id = p.id AND ua.is_active AND ua.factory_id = ANY($3::uuid[])
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM public.user_assignments ua
-        WHERE ua.profile_id = p.id AND ua.is_active AND ua.factory_id <> ALL($3::uuid[])
-      )
-    ))`;
+    AND p.role_code <> 'md'
+    AND ($2::boolean OR p.role_code <> 'factory-manager')
+    AND EXISTS (
+      SELECT 1 FROM public.user_assignments ua
+      WHERE ua.profile_id = p.id AND ua.is_active AND ua.factory_id = ANY($3::uuid[])
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM public.user_assignments ua
+      WHERE ua.profile_id = p.id AND ua.is_active AND ua.factory_id <> ALL($3::uuid[])
+    )`;
 
   constructor(
     private readonly db: DatabaseService,
@@ -29,6 +29,12 @@ export class UsersService {
   ) {}
 
   async listRoster(actor: AuthenticatedUser, factoryId?: string) {
+    if (factoryId && !actor.assignedFactoryIds.includes(factoryId)) {
+      throw new ForbiddenException({
+        errorCode: 'ERR_FORBIDDEN_CROSS_FACTORY',
+        message: 'Access denied for requested factory scope',
+      });
+    }
     const res = await this.db.query<{
       employeeId: string;
       email: string;
@@ -61,10 +67,10 @@ export class UsersService {
          ON p.organization_id = ee.organization_id
         AND UPPER(btrim(p.employee_id)) = UPPER(btrim(ee.employee_id))
        WHERE ee.organization_id = $1
-         AND ($2::boolean OR ee.factory_id = ANY($3::uuid[]))
-         AND ($4::uuid IS NULL OR ee.factory_id = $4)
+         AND ee.factory_id = ANY($2::uuid[])
+         AND ($3::uuid IS NULL OR ee.factory_id = $3)
        ORDER BY ee.employee_id ASC LIMIT 200`,
-      [...this.scopeParams(actor), factoryId ?? null],
+      [actor.organizationId, actor.assignedFactoryIds, factoryId ?? null],
     );
     return res.rows.map((row) => {
       const inviteToken =
@@ -111,8 +117,8 @@ export class UsersService {
          FROM public.factories f
          JOIN public.organizations o ON o.id = f.organization_id AND o.is_active
          WHERE f.id = $1 AND f.organization_id = $2 AND f.is_active
-           AND ($3::boolean OR f.id = ANY($4::uuid[]))`,
-        [dto.factoryId, ...this.scopeParams(actor)],
+           AND f.id = ANY($3::uuid[])`,
+        [dto.factoryId, actor.organizationId, actor.assignedFactoryIds],
       );
       if (!factory.rowCount) throw new ForbiddenException('Factory is outside your authorized scope');
       const factoryMeta = factory.rows?.[0];
@@ -172,9 +178,9 @@ export class UsersService {
         `SELECT ee.employee_id, ee.factory_id, ee.is_active, ee.email
          FROM public.employee_enrollment ee
          WHERE ee.organization_id = $1 AND UPPER(btrim(ee.employee_id)) = $2
-           AND ($3::boolean OR ee.factory_id = ANY($4::uuid[]))
+           AND ee.factory_id = ANY($3::uuid[])
          FOR UPDATE OF ee`,
-        [actor.organizationId, normalizedId, actor.role === 'md', actor.assignedFactoryIds],
+        [actor.organizationId, normalizedId, actor.assignedFactoryIds],
       );
       const prev = existing.rows[0];
       if (!prev) throw new NotFoundException('Roster entry not found');
@@ -224,6 +230,17 @@ export class UsersService {
       `SELECT p.id, p.employee_id, p.name, p.email, p.phone, p.designation, p.role_code, p.account_status,
               p.created_at, p.updated_at, p.approved_at,
               ua.factory_id, f.name AS factory_name, pl.name AS line_name,
+              COALESCE((
+                SELECT array_agg(DISTINCT uaa.factory_id ORDER BY uaa.factory_id)
+                FROM public.user_assignments uaa
+                WHERE uaa.profile_id = p.id AND uaa.is_active = TRUE
+              ), ARRAY[]::uuid[]) AS factory_ids,
+              COALESCE((
+                SELECT array_agg(DISTINCT fa.name ORDER BY fa.name)
+                FROM public.user_assignments uaa
+                JOIN public.factories fa ON fa.id = uaa.factory_id
+                WHERE uaa.profile_id = p.id AND uaa.is_active = TRUE
+              ), ARRAY[]::text[]) AS factory_names,
               reg.new_values->>'requestedRole' AS requested_role
        FROM public.profiles p
        LEFT JOIN public.user_assignments ua ON ua.profile_id = p.id AND ua.is_primary = TRUE AND ua.is_active = TRUE
@@ -294,23 +311,39 @@ export class UsersService {
       if (dto.decision === 'active') await this.requireVerifiedEmail(targetId, previous.email);
       const role = dto.role ?? previous.role_code;
 
-      if (dto.lineId && !dto.factoryId) {
+      const requestedFactoryIds = Array.from(
+        new Set([
+          ...(dto.factoryIds ?? []),
+          ...(dto.factoryId ? [dto.factoryId] : []),
+        ]),
+      );
+      if (dto.lineId && requestedFactoryIds.length === 0) {
         throw new ForbiddenException('A factory is required when assigning a line');
       }
-      if (dto.factoryId) {
-        const factory = await client.query(
-          `SELECT 1 FROM public.factories f
-           WHERE f.id = $1 AND f.organization_id = $2 AND f.is_active
-             AND ($3::boolean OR f.id = ANY($4::uuid[]))
-             AND ($5::uuid IS NULL OR EXISTS (
+      if (requestedFactoryIds.some((fid) => !actor.assignedFactoryIds.includes(fid))) {
+        throw new ForbiddenException({
+          errorCode: 'ERR_FORBIDDEN_CROSS_FACTORY',
+          message: 'Cannot assign factories outside your authorized scope',
+        });
+      }
+
+      const primaryFactoryId = dto.factoryId ?? requestedFactoryIds[0];
+      if (requestedFactoryIds.length > 0 && primaryFactoryId) {
+        const factory = await client.query<{ id: string }>(
+          `SELECT f.id FROM public.factories f
+           WHERE f.id = ANY($1::uuid[]) AND f.organization_id = $2 AND f.is_active
+             AND f.id = ANY($3::uuid[])
+             AND ($4::uuid IS NULL OR f.id <> $5::uuid OR EXISTS (
                SELECT 1 FROM public.production_lines pl
                JOIN public.departments d ON d.id = pl.department_id AND d.is_active
                JOIN public.units u ON u.id = d.unit_id AND u.factory_id = f.id AND u.is_active
-               WHERE pl.id = $5 AND pl.factory_id = f.id AND pl.is_active
+               WHERE pl.id = $4 AND pl.factory_id = f.id AND pl.is_active
              ))`,
-          [dto.factoryId, ...this.scopeParams(actor), dto.lineId ?? null],
+          [requestedFactoryIds, actor.organizationId, actor.assignedFactoryIds, dto.lineId ?? null, primaryFactoryId],
         );
-        if (!factory.rowCount) throw new ForbiddenException('Invalid factory or line assignment');
+        if (factory.rowCount !== requestedFactoryIds.length) {
+          throw new ForbiddenException('Invalid factory or line assignment');
+        }
       }
       await client.query(
         `UPDATE public.profiles
@@ -320,7 +353,19 @@ export class UsersService {
         [dto.decision, role, actor.id, targetId],
       );
 
-      if (dto.factoryId) {
+      if (requestedFactoryIds.length > 0 && primaryFactoryId) {
+        await client.query(
+          `UPDATE public.user_assignments
+           SET is_active = FALSE, is_primary = FALSE, updated_at = NOW()
+           WHERE profile_id = $1 AND is_active = TRUE AND factory_id <> ALL($2::uuid[])`,
+          [targetId, requestedFactoryIds],
+        );
+        await client.query(
+          `UPDATE public.user_assignments
+           SET is_primary = FALSE, line_id = NULL, unit_id = NULL, department_id = NULL, workstation_id = NULL, updated_at = NOW()
+           WHERE profile_id = $1 AND is_active = TRUE AND factory_id <> $2`,
+          [targetId, primaryFactoryId],
+        );
         await client.query(
           `UPDATE public.user_assignments
            SET factory_id = $1, line_id = $2, updated_at = NOW(),
@@ -328,12 +373,22 @@ export class UsersService {
                department_id = (SELECT pl.department_id FROM public.production_lines pl WHERE pl.id = $2),
                workstation_id = NULL
            WHERE profile_id = $3 AND is_primary = TRUE AND is_active`,
-          [dto.factoryId, dto.lineId ?? null, targetId],
+          [primaryFactoryId, dto.lineId ?? null, targetId],
+        );
+        await client.query(
+          `INSERT INTO public.user_assignments (profile_id, factory_id, is_primary, is_active)
+           SELECT $1, fid, (fid = $2::uuid), TRUE
+           FROM unnest($3::uuid[]) AS fid
+           WHERE NOT EXISTS (
+             SELECT 1 FROM public.user_assignments cur
+             WHERE cur.profile_id = $1 AND cur.factory_id = fid AND cur.is_active = TRUE
+           )`,
+          [targetId, primaryFactoryId, requestedFactoryIds],
         );
       }
       await this.audit.record({
         organizationId: actor.organizationId,
-        factoryId: dto.factoryId ?? actor.primaryFactoryId,
+        factoryId: primaryFactoryId ?? actor.primaryFactoryId,
         actorId: actor.id,
         actorEmployeeId: actor.employeeId,
         actorName: actor.name,
@@ -342,7 +397,7 @@ export class UsersService {
         entityType: 'profile',
         entityId: targetId,
         previousValues: { accountStatus: previous.account_status, role: previous.role_code },
-        newValues: { accountStatus: dto.decision, role },
+        newValues: { accountStatus: dto.decision, role, ...(requestedFactoryIds.length > 0 ? { factoryIds: requestedFactoryIds } : {}) },
         reason: dto.reason ?? null,
         result: 'success',
       }, client);
@@ -392,6 +447,92 @@ export class UsersService {
 
     await this.redis.invalidateUserAuthCache(targetId);
     return { id: targetId, accountStatus: dto.status };
+  }
+
+  async updateUserFactories(actor: AuthenticatedUser, targetId: string, dto: UpdateUserFactoriesDto) {
+    if (actor.role !== 'md') {
+      throw new ForbiddenException({
+        errorCode: 'ERR_PRIVILEGE_ESCALATION_DENIED',
+        message: 'Only Managing Director can manage multi-factory assignments',
+      });
+    }
+    this.rejectSelfManagement(actor, targetId);
+
+    const uniqueFactoryIds = Array.from(new Set(dto.factoryIds));
+    if (uniqueFactoryIds.some((fid) => !actor.assignedFactoryIds.includes(fid))) {
+      throw new ForbiddenException({
+        errorCode: 'ERR_FORBIDDEN_CROSS_FACTORY',
+        message: 'Cannot assign factories outside your authorized scope',
+      });
+    }
+    const primaryFactoryId = dto.primaryFactoryId && uniqueFactoryIds.includes(dto.primaryFactoryId)
+      ? dto.primaryFactoryId
+      : uniqueFactoryIds[0];
+
+    await this.db.withTransaction(async (client) => {
+      const targetRes = await client.query<{ role_code: string; account_status: string }>(
+        `SELECT p.role_code, p.account_status
+         FROM public.profiles p
+         WHERE ${this.managedProfileScope} AND p.id = $4
+         FOR UPDATE OF p`,
+        [...this.scopeParams(actor), targetId],
+      );
+      if (!targetRes.rows[0]) {
+        throw new NotFoundException('Employee not found');
+      }
+
+      const validFacs = await client.query<{ id: string }>(
+        `SELECT id FROM public.factories
+         WHERE id = ANY($1::uuid[]) AND organization_id = $2 AND is_active = TRUE`,
+        [uniqueFactoryIds, actor.organizationId],
+      );
+      if (validFacs.rowCount !== uniqueFactoryIds.length) {
+        throw new ForbiddenException('Invalid factory assignment');
+      }
+
+      await client.query(
+        `UPDATE public.user_assignments
+         SET is_active = FALSE, is_primary = FALSE, updated_at = NOW()
+         WHERE profile_id = $1 AND is_active = TRUE AND factory_id <> ALL($2::uuid[])`,
+        [targetId, uniqueFactoryIds],
+      );
+      await client.query(
+        `UPDATE public.user_assignments
+         SET is_primary = (factory_id = $2::uuid), updated_at = NOW()
+         WHERE profile_id = $1 AND is_active = TRUE`,
+        [targetId, primaryFactoryId],
+      );
+      await client.query(
+        `INSERT INTO public.user_assignments (profile_id, factory_id, is_primary, is_active)
+         SELECT $1, fid, (fid = $2::uuid), TRUE
+         FROM unnest($3::uuid[]) AS fid
+         WHERE NOT EXISTS (
+           SELECT 1 FROM public.user_assignments cur
+           WHERE cur.profile_id = $1 AND cur.factory_id = fid AND cur.is_active = TRUE
+         )`,
+        [targetId, primaryFactoryId, uniqueFactoryIds],
+      );
+
+      await this.audit.record(
+        {
+          organizationId: actor.organizationId,
+          factoryId: primaryFactoryId,
+          actorId: actor.id,
+          actorEmployeeId: actor.employeeId,
+          actorName: actor.name,
+          actorRole: actor.role,
+          action: 'USER_FACTORIES_UPDATED',
+          entityType: 'profile',
+          entityId: targetId,
+          newValues: { factoryIds: uniqueFactoryIds, primaryFactoryId },
+          result: 'success',
+        },
+        client,
+      );
+    });
+
+    await this.redis.invalidateUserAuthCache(targetId);
+    return { id: targetId, factoryIds: uniqueFactoryIds, primaryFactoryId };
   }
 
   private async requireVerifiedEmail(id: string, expectedEmail?: string) {

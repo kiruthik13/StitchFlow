@@ -1,13 +1,21 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { CurrentUser, RequirePermissions } from '../../common/decorators/auth.decorators';
+import { FactoryScopeGuard } from '../../common/guards/factory-scope.guard';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
-import { ApproveEmployeeDto, ProvisionRosterDto, UpdateAccountStatusDto, UpdateRosterStatusDto } from './users.dto';
+import {
+  ApproveEmployeeDto,
+  ProvisionRosterDto,
+  UpdateAccountStatusDto,
+  UpdateRosterStatusDto,
+  UpdateUserFactoriesDto,
+} from './users.dto';
 import { UsersService } from './users.service';
 
 @ApiTags('Users')
 @ApiBearerAuth()
 @Controller('users')
+@UseGuards(FactoryScopeGuard)
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
@@ -57,5 +65,15 @@ export class UsersController {
     @Body() dto: UpdateAccountStatusDto,
   ) {
     return this.usersService.updateStatus(user, id, dto);
+  }
+
+  @Patch(':id/factories')
+  @RequirePermissions('CAN_MANAGE_USERS')
+  updateFactories(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: UpdateUserFactoriesDto,
+  ) {
+    return this.usersService.updateUserFactories(user, id, dto);
   }
 }

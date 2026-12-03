@@ -10,10 +10,12 @@ import {
   Post,
   Query,
   Body,
+  UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { IsOptional, IsString, MaxLength } from 'class-validator';
 import { CurrentUser, RequirePermissions } from '../../common/decorators/auth.decorators';
+import { FactoryScopeGuard } from '../../common/guards/factory-scope.guard';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
 import { DatabaseService } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
@@ -191,10 +193,11 @@ export class WorkflowIntelligenceService {
               actor_role AS "actorRole", new_values AS details, reason, result, created_at AS "timestamp"
        FROM public.audit_logs
        WHERE organization_id = $1
+         AND (factory_id IS NULL OR factory_id = $6)
          AND (entity_id = $2 OR new_values->>'bundleId' = $2 OR entity_id = $3)
        ORDER BY created_at DESC
        LIMIT $4 OFFSET $5`,
-      [user.organizationId, bundleId, String(bundle.jobId), safeLimit, safeOffset],
+      [user.organizationId, bundleId, String(bundle.jobId), safeLimit, safeOffset, String(bundle.factoryId)],
     );
 
     const originalQty = Number(bundle.originalQuantity ?? 0);
@@ -684,6 +687,7 @@ export class WorkflowIntelligenceService {
 @ApiTags('Workflow Intelligence')
 @ApiBearerAuth()
 @Controller()
+@UseGuards(FactoryScopeGuard)
 export class WorkflowIntelligenceController {
   constructor(private readonly intel: WorkflowIntelligenceService) {}
 

@@ -19,14 +19,13 @@ export class AuditController {
     @Query('factoryId') factoryId?: string,
     @Query('limit') limit?: string,
   ) {
-    const scopedFactoryId =
-      user.role === 'md' ? factoryId : factoryId || user.primaryFactoryId;
-    if (user.role !== 'md' && !scopedFactoryId) {
+    if (user.assignedFactoryIds.length === 0) {
       throw new ForbiddenException('A factory assignment is required to view audit logs');
     }
+    const allowedFactoryIds = factoryId ? [factoryId] : user.assignedFactoryIds;
     return this.auditService.list(
       user.organizationId,
-      scopedFactoryId,
+      allowedFactoryIds,
       limit ? parseInt(limit, 10) : 50,
     );
   }

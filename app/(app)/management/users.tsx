@@ -66,6 +66,8 @@ interface UserAccount {
   account_status: string;
   factory_id?: string | null;
   factory_name?: string | null;
+  factory_ids?: string[];
+  factory_names?: string[];
   line_name?: string | null;
   email_confirmed?: boolean | null;
   created_at?: string | null;
@@ -95,6 +97,7 @@ export default function UserManagementScreen() {
   const [provisionError, setProvisionError] = useState<string | null>(null);
   const [provisionedResult, setProvisionedResult] = useState<RosterItem | null>(null);
   const [roleSelections, setRoleSelections] = useState<Record<string, UserRole>>({});
+  const [factorySelections, setFactorySelections] = useState<Record<string, string[]>>({});
 
   const assignableRoles = user?.role === 'md' ? ALL_ROLES : FLOOR_ROLES;
 
@@ -158,10 +161,40 @@ export default function UserManagementScreen() {
   });
 
   const approveAccount = useMutation({
-    mutationFn: ({ id, decision, role, targetFactoryId }: { id: string; decision: 'active' | 'rejected'; role?: UserRole; targetFactoryId?: string | null }) =>
+    mutationFn: ({
+      id,
+      decision,
+      role,
+      targetFactoryId,
+      targetFactoryIds,
+    }: {
+      id: string;
+      decision: 'active' | 'rejected';
+      role?: UserRole;
+      targetFactoryId?: string | null;
+      targetFactoryIds?: string[];
+    }) =>
       apiRequest(`/users/${id}/approval`, {
         method: 'PATCH',
-        body: JSON.stringify({ decision, ...(role ? { role } : {}), ...(targetFactoryId ? { factoryId: targetFactoryId } : {}) }),
+        body: JSON.stringify({
+          decision,
+          ...(role ? { role } : {}),
+          ...(targetFactoryId ? { factoryId: targetFactoryId } : {}),
+          ...(targetFactoryIds && targetFactoryIds.length > 0 ? { factoryIds: targetFactoryIds } : {}),
+        }),
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['users-accounts', user?.id] });
+      void queryClient.invalidateQueries({ queryKey: ['users-roster', user?.id, factoryId] });
+    },
+    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+  });
+
+  const updateUserFactories = useMutation({
+    mutationFn: ({ id, factoryIds, primaryFactoryId }: { id: string; factoryIds: string[]; primaryFactoryId?: string }) =>
+      apiRequest(`/users/${id}/factories`, {
+        method: 'PATCH',
+        body: JSON.stringify({ factoryIds, ...(primaryFactoryId ? { primaryFactoryId } : {}) }),
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['users-accounts', user?.id] });
@@ -494,6 +527,25 @@ export default function UserManagementScreen() {
                   ? { label: 'PENDING APPROVAL', variant: 'warning' as const, dot: true }
                   : { label: u.account_status.toUpperCase(), variant: 'danger' as const, dot: true };
 
+              const defaultFactories = (
+                u.factory_ids && u.factory_ids.length > 0
+                  ? u.factory_ids
+                  : u.factory_id
+                  ? [u.factory_id]
+                  : []
+              );
+              const chosenFactories = factorySelections[u.id] ?? defaultFactories;
+
+              const toggleFactorySelection = (targetFacId: string) => {
+                setFactorySelections((prev) => {
+                  const cur = prev[u.id] ?? defaultFactories;
+                  const exists = cur.includes(targetFacId);
+                  if (exists && cur.length <= 1) return prev;
+                  const next = exists ? cur.filter((idVal) => idVal !== targetFacId) : [...cur, targetFacId];
+                  return { ...prev, [u.id]: next };
+                });
+              };
+
               const fields: DetailField[] = [
                 { label: t('production:emailLabel'), value: u.email, fullWidth: true },
                 {
@@ -501,7 +553,10 @@ export default function UserManagementScreen() {
                   value: t(`common:roles.${u.role_code}`, { defaultValue: u.role_code }),
                   tone: 'brand',
                 },
-                { label: t('common:factory'), value: u.factory_name || '—' },
+                {
+                  label: t('common:factory'),
+                  value: (u.factory_names && u.factory_names.length > 0 ? u.factory_names.join(', ') : u.factory_name) || '—',
+                },
               ];
               if (u.phone) {
                 fields.push({ label: t('production:phoneLabel'), value: u.phone, mono: true });
@@ -572,13 +627,55 @@ export default function UserManagementScreen() {
                           );
                         })}
                       </View>
+                      {user?.role === 'md' && authorizedFactories.length > 1 && (
+                        <>
+                          <AppText variant="caption" color="secondary" bold>
+                            {t('common:factory')}
+                          </AppText>
+                          <View style={styles.roleChipRow}>
+                            {authorizedFactories.map((fac) => {
+                              const selected = chosenFactories.includes(fac.id);
+                              return (
+                                <TouchableOpacity
+                                  key={fac.id}
+                                  onPress={() => toggleFactorySelection(fac.id)}
+                                  style={[
+                                    styles.roleChip,
+                                    {
+                                      minHeight: 44,
+                                      backgroundColor: selected ? tokens.brand : tokens.surfaceSecondary,
+                                      borderColor: selected ? tokens.brand : tokens.border,
+                                    },
+                                  ]}
+                                >
+                                  <AppText
+                                    variant="caption"
+                                    bold={selected}
+                                    style={{ color: selected ? tokens.textInverse : tokens.textPrimary }}
+                                  >
+                                    {fac.code}
+                                  </AppText>
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </View>
+                        </>
+                      )}
                       <View style={{ flexDirection: 'row', gap: spacing[2] }}>
                         <View style={{ flex: 1 }}>
                           <AppButton
                             title={t('production:approveUser')}
                             size="sm"
                             disabled={approveAccount.isPending}
-                            onPress={() => approveAccount.mutate({ id: u.id, decision: 'active', role: chosenRole, targetFactoryId: u.factory_id })}
+                            onPress={() =>
+                              approveAccount.mutate({
+                                id: u.id,
+                                decision: 'active',
+                                role: chosenRole,
+                                targetFactoryId: chosenFactories[0] ?? u.factory_id,
+                                targetFactoryIds: chosenFactories,
+                              })
+                            }
                           />
                         </View>
                         <View style={{ flex: 1 }}>
@@ -602,13 +699,63 @@ export default function UserManagementScreen() {
                     </View>
                   )}
                   {u.account_status === 'active' && u.id !== user?.id && (
-                    <AppButton
-                      title={t('production:suspendUser')}
-                      size="sm"
-                      variant="outline"
-                      disabled={updateAccountStatus.isPending}
-                      onPress={() => updateAccountStatus.mutate({ id: u.id, status: 'suspended' })}
-                    />
+                    <View style={{ gap: spacing[2] }}>
+                      {user?.role === 'md' && authorizedFactories.length > 1 && u.role_code !== 'md' && (
+                        <View style={{ gap: spacing[1.5] }}>
+                          <AppText variant="caption" color="secondary" bold>
+                            {t('common:factory')}
+                          </AppText>
+                          <View style={styles.roleChipRow}>
+                            {authorizedFactories.map((fac) => {
+                              const selected = chosenFactories.includes(fac.id);
+                              return (
+                                <TouchableOpacity
+                                  key={fac.id}
+                                  onPress={() => toggleFactorySelection(fac.id)}
+                                  style={[
+                                    styles.roleChip,
+                                    {
+                                      minHeight: 44,
+                                      backgroundColor: selected ? tokens.brand : tokens.surfaceSecondary,
+                                      borderColor: selected ? tokens.brand : tokens.border,
+                                    },
+                                  ]}
+                                >
+                                  <AppText
+                                    variant="caption"
+                                    bold={selected}
+                                    style={{ color: selected ? tokens.textInverse : tokens.textPrimary }}
+                                  >
+                                    {fac.code}
+                                  </AppText>
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </View>
+                          {factorySelections[u.id] && (
+                            <AppButton
+                              title={`${t('common:save')} ${t('common:factory')}`}
+                              size="sm"
+                              disabled={updateUserFactories.isPending || chosenFactories.length === 0}
+                              onPress={() =>
+                                updateUserFactories.mutate({
+                                  id: u.id,
+                                  factoryIds: chosenFactories,
+                                  primaryFactoryId: chosenFactories.includes(u.factory_id ?? '') ? u.factory_id! : chosenFactories[0],
+                                })
+                              }
+                            />
+                          )}
+                        </View>
+                      )}
+                      <AppButton
+                        title={t('production:suspendUser')}
+                        size="sm"
+                        variant="outline"
+                        disabled={updateAccountStatus.isPending}
+                        onPress={() => updateAccountStatus.mutate({ id: u.id, status: 'suspended' })}
+                      />
+                    </View>
                   )}
                   {u.account_status === 'suspended' && (
                     <AppButton

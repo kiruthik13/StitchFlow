@@ -1,15 +1,15 @@
 # Role-Based Permissions Matrix
 
-**Last Verified:** 2026-11-27  
-**Source of Truth:** [src/core/permissions/index.ts](file:///c:/Users/Kathik/Downloads/StitchFlow-main/src/core/permissions/index.ts) and backend `@RequirePermissions()` guards.
+**Last Verified:** 2026-12-03  
+**Source of Truth:** [src/core/permissions/index.ts](file:///c:/Users/Kathik/Downloads/StitchFlow-main/src/core/permissions/index.ts) and backend `@RequirePermissions()` / `FactoryScopeGuard` guards.
 
-StitchFlow enforces strict operational separation between management, production, quality, warehouse, and packing staff.
+StitchFlow enforces strict operational separation between management, production, quality, warehouse, and packing staff, plus strict per-factory portfolio isolation across multiple Managing Directors.
 
 | Permission Key (Frontend / Backend) | MD | Factory Manager | Supervisor | Operator | QC Inspector | Store / Dispatch | Packing Staff |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **`canLookupBarcode` / `CAN_LOOKUP_BARCODE`** | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **`canScan` / `CAN_SCAN_PRODUCTION`** | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **`canViewMD` / `CAN_VIEW_ALL_FACTORIES`** | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| **`canViewMD` (Assigned Factories Only)** | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | **`canCreateJob` / `canEditJob` / `CAN_MANAGE_JOBS`** | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | **`canCloseJob` / `CAN_CLOSE_JOB`** | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | **`canManageUsers` / `CAN_MANAGE_USERS`** | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
@@ -28,10 +28,11 @@ StitchFlow enforces strict operational separation between management, production
 
 ## Operational & Quality Separation Safeguards
 
-1. **Factory Manager Separation of Duties**:
+1. **Multi-MD & Factory Manager Separation of Duties**:
+   - Multiple Managing Directors can coexist within an organization, each managing one or more individually assigned factories via `public.user_assignments`. One MD cannot view or access factories, dashboards, users, roster, transfers, audit logs, or notifications belonging to another MD (`FactoryScopeGuard` returns HTTP 403 `ERR_FORBIDDEN_CROSS_FACTORY`, peer MD profiles are hidden/protected, and deprecated `CAN_VIEW_ALL_FACTORIES` bypass was removed in `202612030026`).
    - Factory Manager has `canLookupBarcode: true`, `canMonitorDispatch: true`, and `canApproveDispatch: true`, **but `canScan: false`, `canScanProduction: false`, and `canExecuteDispatch: false`**.
    - Store / Dispatch Staff execute physical dispatch transactions (`canExecuteDispatch: true`).
-   - `FactoryScopeGuard` blocks Factory Managers from accessing another factory's endpoints (HTTP 403).
+   - `FactoryScopeGuard` blocks Factory Managers and MDs from accessing any unassigned factory's endpoints (HTTP 403).
 
 2. **Independent QC Release**:
    - Factory Managers and Supervisors can view QC metrics, but **cannot perform or release QC inspections** (`canDoQC: false`, `canReleasePieces: false`).

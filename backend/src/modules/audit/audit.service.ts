@@ -129,29 +129,25 @@ export class AuditService {
     }
   }
 
-  async list(organizationId: string, factoryId?: string, limit = 50) {
+  async list(organizationId: string, factoryScope: string | string[] | undefined, limit = 50) {
     const safeLimit = Math.min(Math.max(limit, 1), 200);
-    if (factoryId) {
-      const res = await this.db.query(
-        `SELECT id, organization_id, factory_id, actor_employee_id, actor_name, actor_role,
-                action, entity_type, entity_id, previous_values, new_values, reason, result, created_at
-         FROM public.audit_logs
-         WHERE organization_id = $1 AND factory_id = $2
-         ORDER BY created_at DESC
-         LIMIT $3`,
-        [organizationId, factoryId, safeLimit],
-      );
-      return res.rows;
+    const factoryIds = Array.isArray(factoryScope)
+      ? factoryScope
+      : factoryScope
+        ? [factoryScope]
+        : [];
+    if (factoryIds.length === 0) {
+      return [];
     }
 
     const res = await this.db.query(
       `SELECT id, organization_id, factory_id, actor_employee_id, actor_name, actor_role,
               action, entity_type, entity_id, previous_values, new_values, reason, result, created_at
        FROM public.audit_logs
-       WHERE organization_id = $1
+       WHERE organization_id = $1 AND factory_id = ANY($2::uuid[])
        ORDER BY created_at DESC
-       LIMIT $2`,
-      [organizationId, safeLimit],
+       LIMIT $3`,
+      [organizationId, factoryIds, safeLimit],
     );
     return res.rows;
   }

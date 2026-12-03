@@ -14,11 +14,13 @@ import {
   Patch,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsDateString, IsIn, IsNumber, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min } from 'class-validator';
 import { CurrentUser, RequirePermissions } from '../../common/decorators/auth.decorators';
+import { FactoryScopeGuard } from '../../common/guards/factory-scope.guard';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
 import { roundDecimal, sumCurrencyAmounts } from '../../common/utilities/production-math';
 import { DatabaseService } from '../../database/database.service';
@@ -778,8 +780,8 @@ export class Phase10IntelligenceService {
   }
 
   async getProductionReplay(user: AuthenticatedUser, jobId: string) {
-    const { rows: [job] } = await this.db.query<{ id: string; jobCode: string; status: string }>(
-      `SELECT j.id, j.job_code AS "jobCode", j.status
+    const { rows: [job] } = await this.db.query<{ id: string; factoryId: string; jobCode: string; status: string }>(
+      `SELECT j.id, j.factory_id AS "factoryId", j.job_code AS "jobCode", j.status
        FROM public.jobs j JOIN public.factories f ON f.id = j.factory_id
        WHERE ${jobReadScope} AND j.id = $4`,
       [...jobScopeParams(user), jobId],
@@ -801,10 +803,11 @@ export class Phase10IntelligenceService {
               new_values AS "newValues", created_at::text AS "recordedAt"
        FROM public.audit_logs
        WHERE organization_id = $1
+         AND (factory_id IS NULL OR factory_id = $3)
          AND (entity_id = $2 OR new_values->>'jobId' = $2)
        ORDER BY created_at ASC, id ASC
        LIMIT 500`,
-      [user.organizationId, jobId],
+      [user.organizationId, jobId, job.factoryId],
     );
 
     return {
@@ -819,6 +822,7 @@ export class Phase10IntelligenceService {
 @ApiTags('Production Intelligence')
 @ApiBearerAuth()
 @Controller()
+@UseGuards(FactoryScopeGuard)
 export class Phase10IntelligenceController {
   constructor(private readonly p10: Phase10IntelligenceService) { }
 

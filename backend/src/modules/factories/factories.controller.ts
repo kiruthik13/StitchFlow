@@ -22,8 +22,7 @@ export class FactoriesController {
 
   @Get()
   async list(@CurrentUser() user: AuthenticatedUser) {
-    const canViewAll = user.role === 'md' && user.permissions.includes('CAN_VIEW_ALL_FACTORIES');
-    if (!canViewAll && user.assignedFactoryIds.length === 0) return [];
+    if (user.assignedFactoryIds.length === 0) return [];
 
     const res = await this.db.query(
       `SELECT f.id,
@@ -43,9 +42,9 @@ export class FactoriesController {
        FROM public.factories f
        WHERE f.organization_id = $1
          AND f.is_active = TRUE
-         AND ($2::boolean OR f.id = ANY($3::uuid[]))
+         AND f.id = ANY($2::uuid[])
        ORDER BY f.name ASC`,
-      [user.organizationId, canViewAll, user.assignedFactoryIds],
+      [user.organizationId, user.assignedFactoryIds],
     );
     return res.rows;
   }
@@ -53,7 +52,6 @@ export class FactoriesController {
   @Get(':id/hierarchy')
   async getHierarchy(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
     this.assertUuid(id, 'factoryId');
-    const canViewAll = user.role === 'md' && user.permissions.includes('CAN_VIEW_ALL_FACTORIES');
 
     const factoryRes = await this.db.query(
       `SELECT f.id,
@@ -66,8 +64,8 @@ export class FactoriesController {
               (SELECT p.name FROM public.user_assignments ua JOIN public.profiles p ON p.id = ua.profile_id
                WHERE ua.factory_id = f.id AND ua.is_active AND p.role_code = 'factory-manager' LIMIT 1) AS "managerName"
        FROM public.factories f
-       WHERE f.id = $1 AND f.organization_id = $2 AND f.is_active AND ($3::boolean OR f.id = ANY($4::uuid[]))`,
-      [id, user.organizationId, canViewAll, user.assignedFactoryIds],
+       WHERE f.id = $1 AND f.organization_id = $2 AND f.is_active AND f.id = ANY($3::uuid[])`,
+      [id, user.organizationId, user.assignedFactoryIds],
     );
     if (factoryRes.rows.length === 0) {
       throw new NotFoundException({ errorCode: 'ERR_NOT_FOUND', message: 'Factory not found' });
@@ -146,7 +144,6 @@ export class FactoriesController {
   ) {
     this.assertUuid(id, 'factoryId');
     this.assertUuid(lineId, 'lineId');
-    const canViewAll = user.role === 'md' && user.permissions.includes('CAN_VIEW_ALL_FACTORIES');
 
     const lineRes = await this.db.query(
       `SELECT l.id, l.factory_id AS "factoryId", l.department_id AS "departmentId",
@@ -156,8 +153,8 @@ export class FactoriesController {
        JOIN public.factories f ON f.id = l.factory_id
        LEFT JOIN public.departments d ON d.id = l.department_id
        WHERE l.id = $1 AND l.factory_id = $2 AND f.organization_id = $3
-         AND ($4::boolean OR f.id = ANY($5::uuid[]))`,
-      [lineId, id, user.organizationId, canViewAll, user.assignedFactoryIds],
+         AND f.id = ANY($4::uuid[])`,
+      [lineId, id, user.organizationId, user.assignedFactoryIds],
     );
     if (lineRes.rows.length === 0) {
       throw new NotFoundException({ errorCode: 'ERR_NOT_FOUND', message: 'Production line not found' });

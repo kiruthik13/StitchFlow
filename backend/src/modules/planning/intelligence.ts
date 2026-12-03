@@ -7,11 +7,13 @@ import {
   Injectable,
   Put,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsInt, IsNumber, IsObject, IsOptional, IsUUID, Max, Min, Matches } from 'class-validator';
 import { CurrentUser, RequirePermissions } from '../../common/decorators/auth.decorators';
+import { FactoryScopeGuard } from '../../common/guards/factory-scope.guard';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
 import { computeSamTargetPcsPerHour } from '../../common/utilities/production-math';
 import { DatabaseService } from '../../database/database.service';
@@ -437,6 +439,7 @@ export class PlanningIntelligenceService {
 @ApiTags('Planning & Intelligence')
 @ApiBearerAuth()
 @Controller('planning')
+@UseGuards(FactoryScopeGuard)
 export class PlanningIntelligenceController {
   constructor(private readonly intel: PlanningIntelligenceService) {}
 

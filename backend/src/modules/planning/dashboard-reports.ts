@@ -1,7 +1,8 @@
-import { BadRequestException, Controller, Get, Header, Injectable, Query, StreamableFile } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Header, Injectable, Query, StreamableFile, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { IsDateString, IsOptional, Matches } from 'class-validator';
 import { CurrentUser } from '../../common/decorators/auth.decorators';
+import { FactoryScopeGuard } from '../../common/guards/factory-scope.guard';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
 import { buildExcelXml, buildPdfBuffer } from '../../common/utilities/document-export';
 import { buildXlsxBuffer } from '../../common/utilities/xlsx-builder';
@@ -276,6 +277,7 @@ export class DashboardService {
 @ApiTags('Dashboards and reports')
 @ApiBearerAuth()
 @Controller()
+@UseGuards(FactoryScopeGuard)
 export class DashboardController {
   constructor(private readonly dashboard: DashboardService) {}
 

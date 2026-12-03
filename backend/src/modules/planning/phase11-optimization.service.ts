@@ -11,6 +11,7 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
@@ -33,6 +34,7 @@ import {
 } from 'class-validator';
 import { randomUUID } from 'crypto';
 import { CurrentUser, RequirePermissions } from '../../common/decorators/auth.decorators';
+import { FactoryScopeGuard } from '../../common/guards/factory-scope.guard';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
 import { assertMaxDecimalPrecision, convertToBaseUnit, toMicroBaseUnits } from '../../common/utilities/production-math';
 import { DatabaseService } from '../../database/database.service';
@@ -1421,7 +1423,8 @@ export class Phase11OptimizationService {
     if (!['md', 'factory-manager', 'supervisor'].includes(user.role)) {
       throw new ForbiddenException('Daily digest is restricted to MD, Factory Manager, and Supervisor');
     }
-    const targetFactory = factoryId ?? user.primaryFactoryId ?? user.assignedFactoryIds[0] ?? null;
+    const targetFactory =
+      factoryId ?? (user.role === 'md' ? null : (user.primaryFactoryId ?? user.assignedFactoryIds[0] ?? null));
     const { rows: [stats] } = await this.db.query<{
       activeJobs: string;
       completedJobs: string;
@@ -1470,7 +1473,7 @@ export class Phase11OptimizationService {
 
     return {
       reportDate: new Date().toISOString().slice(0, 10),
-      scope: user.role === 'md' && !factoryId ? 'organization' : 'factory',
+      scope: user.role === 'md' && !factoryId ? 'assigned_factories' : 'factory',
       factoryId: targetFactory,
       activeJobs: Number(stats?.activeJobs ?? 0),
       completedJobs: Number(stats?.completedJobs ?? 0),
@@ -1493,6 +1496,7 @@ export class Phase11OptimizationService {
 @ApiTags('Enterprise Optimization')
 @ApiBearerAuth()
 @Controller()
+@UseGuards(FactoryScopeGuard)
 export class Phase11OptimizationController {
   constructor(private readonly p11: Phase11OptimizationService) {}
 
