@@ -2,7 +2,7 @@
 
 **Last Verified:** 2026-12-03  
 **Build:** 1.0.0 (Expo SDK 58 + NestJS 10)  
-**Latest Verified Audit Baseline:** `0faa0f3` -> current working tree (`26/26` live DB migrations applied; proposed migration `202612030027` staged in [docs/migrations/202612030027_exclusive_md_portfolio_ownership.sql](file:///c:/Users/Kathik/Downloads/StitchFlow-main/docs/migrations/202612030027_exclusive_md_portfolio_ownership.sql) and verified in isolated staging DB `stitchflow_staging_md27`; `28/28` Jest suites / `169/169` tests + `npm run ts-check` + `npm run verify:e2e`)
+**Latest Verified Audit Baseline:** `ec54ec8` -> current working tree (`27/27` live production DB migrations applied including exclusive multi-MD portfolio ownership `202612030027`, verified on live Railway API & PostgreSQL; `28/28` Jest suites / `169/169` tests + `npm run ts-check` + `npm run verify:e2e`)
 
 ---
 
@@ -22,7 +22,7 @@
 | **Frontend Mobile App** | **IMPLEMENTED AND VERIFIED** | Expo SDK 58, Expo Router v3, TypeScript (`npm run ts-check` → 0 errors). Portrait industrial UI with Light/Dark Industrial Royal Blue tokens. |
 | **Backend REST API** | **IMPLEMENTED AND VERIFIED** | NestJS 10 (`/api/v1/`), `nest build` → 0 errors, `28/28` Jest suites pass. Live `/health`, multi-MD isolation, and PostgreSQL conservation audit verified. |
 | **Notification & Push System** | **IMPLEMENTED BUT NOT VERIFIED (Device Push)** | Transactional outbox (`0023`), factory-scoped `RecipientResolverService` (including multi-MD factory isolation), `/notifications/*` API, Notification Center UI, Realtime inbox, and `expo-notifications` Android channels/FCM token registration. Physical Android push delivery pending EAS build + device test. |
-| **Database Migrations** | **IMPLEMENTED AND VERIFIED (26/26 Applied)** | All 26 SQL migrations (`202611260001`–`202612030026`) exist in `supabase/migrations/` and are recorded in `public.stitchflow_schema_migrations` (`26/26` via `npm run migrate:up` & `npm run verify:e2e`). |
+| **Database Migrations** | **IMPLEMENTED AND VERIFIED (27/27 Applied)** | All 27 SQL migrations (`202611260001`–`202612030027`) exist in `supabase/migrations/` and are recorded in `public.stitchflow_schema_migrations` (`27/27` via `npm run migrate:up` & `npm run verify:e2e`). |
 | **Seven Role Dashboards** | **IMPLEMENTED AND VERIFIED** | `MDDashboard`, `FMDashboard`, `SupervisorDashboard`, `OperatorDashboard`, `QCDashboard`, `StoreDashboard`, `PackingDashboard` redesigned using `src/design-system/components/dashboard/` and `useLiveDashboardData.ts`. |
 | **Multi-Factory Hierarchy** | **IMPLEMENTED AND VERIFIED** | Canonical `app/(app)/md/factory/[id].tsx` (6-tab drilldown), `app/(app)/md/line/[id].tsx`, `GET /factories`, `GET /factories/:id/hierarchy`, `GET /factories/:id/lines/:lineId`. |
 | **Security & RBAC** | **IMPLEMENTED AND VERIFIED** | `JwtAuthGuard`, `PermissionsGuard`, `FactoryScopeGuard` (blocks cross-factory FM access with HTTP 403), immutable `audit_logs`, private QC photo bucket. |

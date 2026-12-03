@@ -1,8 +1,8 @@
 # StitchFlow — Strict Multi-MD Exclusive Factory Portfolio Architecture
 
 **Last Verified:** 2026-12-03  
-**Baseline Migration State:** `26/26` applied (`supabase/migrations/`)  
-**Staged Migration Proposal (Awaiting Approval):** [docs/migrations/202612030027_exclusive_md_portfolio_ownership.sql](file:///c:/Users/Kathik/Downloads/StitchFlow-main/docs/migrations/202612030027_exclusive_md_portfolio_ownership.sql)
+**Baseline Migration State:** `27/27` applied in production (`supabase/migrations/`)  
+**Applied Exclusive Multi-MD Portfolio Migration (`27/27`):** [supabase/migrations/202612030027_exclusive_md_portfolio_ownership.sql](file:///c:/Users/Kathik/Downloads/StitchFlow-main/supabase/migrations/202612030027_exclusive_md_portfolio_ownership.sql) (byte-for-byte match with approved proposal [docs/migrations/202612030027_exclusive_md_portfolio_ownership.sql](file:///c:/Users/Kathik/Downloads/StitchFlow-main/docs/migrations/202612030027_exclusive_md_portfolio_ownership.sql))
 
 ---
 
