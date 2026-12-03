@@ -80,7 +80,26 @@ describe('Phase 1.5 Security, FM Permissions, Duplicate Prevention & Redis Fallb
 
   it('rejects duplicate employeeId registration within an organization', async () => {
     const mockDb = {
-      query: jest.fn().mockResolvedValue({ rows: [{ id: 'existing-id' }] }),
+      query: jest.fn()
+        .mockResolvedValueOnce({
+          rows: [{
+            organization_id: '11111111-1111-1111-1111-111111111111',
+            factory_id: '22222222-2222-2222-2222-222222222201',
+            organization_code: 'ORG-STITCH',
+            factory_code: 'FAC-1',
+            factory_name: 'Plant 1',
+            employee_id: 'EMP-100',
+            email: 'dup@stitchflow.com',
+            intended_role: 'operator',
+            reporting_supervisor_id: null,
+            unit_id: null,
+            department_id: null,
+            line_id: null,
+            workstation_id: null,
+          }],
+        })
+        .mockResolvedValueOnce({ rows: [] }) // MD owner lookup
+        .mockResolvedValueOnce({ rows: [{ id: 'existing-id' }] }), // duplicate profile check
     } as any;
     const redis = new RedisService();
     const audit = new AuditService({ isDatabaseConfigured: () => false } as any);

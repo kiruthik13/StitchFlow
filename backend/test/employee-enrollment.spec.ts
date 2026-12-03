@@ -75,24 +75,39 @@ describe('Employee enrollment and session gates', () => {
     expect(db.getSupabaseAdmin).not.toHaveBeenCalled();
   });
 
-  it('normalizes employeeId case-insensitively and preserves null requestedRole for management registrations', async () => {
+  it('normalizes employeeId case-insensitively and submits approval-first pending request without creating Auth user', async () => {
     const clientQuery = jest.fn()
-      .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: 'new-user-id' }] })
-      .mockResolvedValueOnce({ rowCount: 1, rows: [] })
-      .mockResolvedValueOnce({ rowCount: 1, rows: [] });
+      .mockResolvedValueOnce({ rows: [{ id: '22222222-2222-2222-2222-222222222201' }] }) // factory lock
+      .mockResolvedValueOnce({ rows: [{ id: 'req-md02', created_at: '2026-12-03T00:00:00Z' }] }); // insert request
+    const audit = { record: jest.fn().mockResolvedValue(undefined) } as unknown as AuditService;
     const db = {
       query: jest.fn()
-        .mockResolvedValueOnce({ rows: [{ employee_id: 'EMP-MD02' }] })
-        .mockResolvedValueOnce({ rows: [] }),
+        .mockResolvedValueOnce({
+          rows: [{
+            organization_id: '11111111-1111-1111-1111-111111111111',
+            factory_id: '22222222-2222-2222-2222-222222222201',
+            organization_code: 'ORG-STITCH',
+            factory_code: 'FAC-TPR-1',
+            factory_name: 'Tirupur 1',
+            employee_id: 'EMP-MD02',
+            email: 'karthik.md@example.test',
+            intended_role: null,
+            reporting_supervisor_id: null,
+            unit_id: null,
+            department_id: null,
+            line_id: null,
+            workstation_id: null,
+          }],
+        })
+        .mockResolvedValueOnce({ rows: [{ profile_id: 'md-owner-1' }] }) // MD owner
+        .mockResolvedValueOnce({ rows: [] }) // duplicate profile check
+        .mockResolvedValueOnce({ rows: [] }) // duplicate request check
+        .mockResolvedValueOnce({ rows: [{ id: 'fm-1' }] }), // FM approver lookup
       withTransaction: jest.fn(async (cb: (client: { query: jest.Mock }) => Promise<unknown>) => cb({ query: clientQuery })),
-      getSupabaseAdmin: () => ({
-        auth: { admin: { createUser: jest.fn().mockResolvedValue({ data: { user: { id: 'new-user-id' } }, error: null }) } },
-      }),
-      getSupabasePublic: () => ({
-        auth: { resend: jest.fn().mockResolvedValue({ error: null }) },
-      }),
+      getSupabaseAdmin: jest.fn(),
+      getSupabasePublic: jest.fn(),
     };
-    const service = new AuthService(db as unknown as DatabaseService, new RedisService(), {} as AuditService);
+    const service = new AuthService(db as unknown as DatabaseService, new RedisService(), audit);
     const result = await service.register({
       employeeId: ' emp-md02 ',
       name: 'Karthik Subramanian',
@@ -104,36 +119,58 @@ describe('Employee enrollment and session gates', () => {
     });
 
     expect(result.employeeId).toBe('EMP-MD02');
-    expect(result.verificationEmailSent).toBe(true);
+    expect(result.requestStatus).toBe('PENDING_APPROVAL');
+    expect(result.requiresApproval).toBe(true);
+    expect(result.verificationEmailSent).toBe(false);
+    expect(db.getSupabaseAdmin).not.toHaveBeenCalled();
     expect(db.query).toHaveBeenNthCalledWith(
       1,
-      expect.stringContaining('UPPER(btrim(e.employee_id)) = $2'),
-      ['11111111-1111-1111-1111-111111111111', 'EMP-MD02', '22222222-2222-2222-2222-222222222201', 'karthik.md@example.test'],
+      expect.stringContaining('UPPER(btrim(e.employee_id)) = $1'),
+      ['EMP-MD02', 'karthik.md@example.test'],
     );
-    const auditPayload = JSON.parse(clientQuery.mock.calls[2][1][6] as string);
-    expect(auditPayload.requestedRole).toBeNull();
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'ACCOUNT_CREATION_REQUESTED',
+        newValues: expect.objectContaining({ requestedRole: null, resolvedRole: null }),
+      }),
+      expect.anything(),
+    );
   });
 
-  it('resolves multi-factory registration securely using organizationCode and factoryCode without hardcoded UUIDs', async () => {
+  it('resolves multi-factory registration automatically and validates optional organizationCode and factoryCode when supplied', async () => {
     const clientQuery = jest.fn()
-      .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: 'blr-user-id' }] })
-      .mockResolvedValueOnce({ rowCount: 1, rows: [] })
-      .mockResolvedValueOnce({ rowCount: 1, rows: [] });
+      .mockResolvedValueOnce({ rows: [{ id: 'fac-uuid-2' }] }) // factory lock
+      .mockResolvedValueOnce({ rows: [{ id: 'req-blr09', created_at: '2026-12-03T00:00:00Z' }] }); // insert request
+    const audit = { record: jest.fn().mockResolvedValue(undefined) } as unknown as AuditService;
     const db = {
       query: jest.fn()
-        .mockResolvedValueOnce({ rows: [{ organization_id: 'org-uuid-1', factory_id: 'fac-uuid-2' }] })
-        .mockResolvedValueOnce({ rows: [{ employee_id: 'EMP-BLR09' }] })
-        .mockResolvedValueOnce({ rows: [] }),
+        .mockResolvedValueOnce({
+          rows: [{
+            organization_id: 'org-uuid-1',
+            factory_id: 'fac-uuid-2',
+            organization_code: 'ORG-STITCH-DEMO',
+            factory_code: 'FAC-BLR-2',
+            factory_name: 'Bengaluru 2',
+            employee_id: 'EMP-BLR09',
+            email: 'divya.blr@example.test',
+            intended_role: 'operator',
+            reporting_supervisor_id: null,
+            unit_id: null,
+            department_id: null,
+            line_id: null,
+            workstation_id: null,
+          }],
+        })
+        .mockResolvedValueOnce({ rows: [] }) // MD owner
+        .mockResolvedValueOnce({ rows: [] }) // duplicate profile
+        .mockResolvedValueOnce({ rows: [] }) // duplicate request
+        .mockResolvedValueOnce({ rows: [{ id: 'sup-blr-1' }] }) // supervisor lookup
+        .mockResolvedValueOnce({ rows: [{ id: 'fm-blr-1' }] }), // FM lookup
       withTransaction: jest.fn(async (cb: (client: { query: jest.Mock }) => Promise<unknown>) => cb({ query: clientQuery })),
-      getSupabaseAdmin: () => ({
-        auth: { admin: { createUser: jest.fn().mockResolvedValue({ data: { user: { id: 'blr-user-id' } }, error: null }) } },
-      }),
-      getSupabasePublic: () => ({
-        auth: { resend: jest.fn().mockResolvedValue({ error: null }) },
-      }),
+      getSupabaseAdmin: jest.fn(),
     };
 
-    const service = new AuthService(db as unknown as DatabaseService, new RedisService(), {} as AuditService);
+    const service = new AuthService(db as unknown as DatabaseService, new RedisService(), audit);
     const result = await service.register({
       organizationCode: ' org-stitch-demo ',
       factoryCode: ' fac-blr-2 ',
@@ -145,19 +182,15 @@ describe('Employee enrollment and session gates', () => {
     });
 
     expect(result.employeeId).toBe('EMP-BLR09');
+    expect(result.requestStatus).toBe('PENDING_APPROVAL');
     expect(db.query).toHaveBeenNthCalledWith(
       1,
-      expect.stringContaining('FROM public.organizations o'),
-      ['ORG-STITCH-DEMO', 'FAC-BLR-2'],
-    );
-    expect(db.query).toHaveBeenNthCalledWith(
-      2,
-      expect.stringContaining('WHERE e.organization_id = $1'),
-      ['org-uuid-1', 'EMP-BLR09', 'fac-uuid-2', 'divya.blr@example.test'],
+      expect.stringContaining('FROM public.employee_enrollment e'),
+      ['EMP-BLR09', 'divya.blr@example.test'],
     );
   });
 
-  it('validates HMAC-signed enrollment invite tokens and rejects tampered or mismatched invites', async () => {
+  it('validates HMAC-signed enrollment invite tokens, rejects tampered invites, and auto-resolves without org/factory codes', async () => {
     const prevEnv = process.env.NODE_ENV;
     process.env.NODE_ENV = 'test';
     try {
@@ -183,8 +216,36 @@ describe('Employee enrollment and session gates', () => {
       }, -10);
       expect(verifyEnrollmentInvite(expired!)).toBeNull();
 
-      const db = { query: jest.fn(), getSupabaseAdmin: jest.fn() };
-      const service = new AuthService(db as unknown as DatabaseService, new RedisService(), {} as AuditService);
+      const clientQuery = jest.fn()
+        .mockResolvedValueOnce({ rows: [{ id: '22222222-2222-2222-2222-222222222202' }] })
+        .mockResolvedValueOnce({ rows: [{ id: 'req-qc09', created_at: '2026-12-03T00:00:00Z' }] });
+      const db = {
+        query: jest.fn()
+          .mockResolvedValueOnce({
+            rows: [{
+              organization_id: '11111111-1111-1111-1111-111111111111',
+              factory_id: '22222222-2222-2222-2222-222222222202',
+              organization_code: 'ORG-STITCH-DEMO',
+              factory_code: 'FAC-BLR-2',
+              factory_name: 'Bengaluru 2',
+              employee_id: 'EMP-QC09',
+              email: 'qc09@example.test',
+              intended_role: 'qc-inspector',
+              reporting_supervisor_id: null,
+              unit_id: null,
+              department_id: null,
+              line_id: null,
+              workstation_id: null,
+            }],
+          })
+          .mockResolvedValueOnce({ rows: [] })
+          .mockResolvedValueOnce({ rows: [] })
+          .mockResolvedValueOnce({ rows: [] })
+          .mockResolvedValueOnce({ rows: [{ id: 'fm-blr-1' }] }),
+        withTransaction: jest.fn(async (cb: (client: { query: jest.Mock }) => Promise<unknown>) => cb({ query: clientQuery })),
+        getSupabaseAdmin: jest.fn(),
+      };
+      const service = new AuthService(db as unknown as DatabaseService, new RedisService(), { record: jest.fn() } as unknown as AuditService);
 
       await expect(service.register({
         enrollmentToken: token!,
@@ -194,36 +255,50 @@ describe('Employee enrollment and session gates', () => {
         password: 'FixtureOnly99!',
       })).rejects.toThrow(ForbiddenException);
 
-      await expect(service.register({
+      // Omitting org/factory/password/token succeeds via automatic trusted enrollment resolution
+      const autoResolved = await service.register({
         employeeId: 'EMP-QC09',
-        name: 'Missing Org Factory',
+        name: 'Auto Resolved QC',
         email: 'qc09@example.test',
-        password: 'FixtureOnly99!',
-      })).rejects.toThrow(BadRequestException);
+      });
+      expect(autoResolved.requestStatus).toBe('PENDING_APPROVAL');
+      expect(autoResolved.resolvedRole).toBe('qc-inspector');
     } finally {
       process.env.NODE_ENV = prevEnv;
     }
   });
 
-  it('cleans up Auth identity on transaction failure and maps concurrent profile conflicts cleanly', async () => {
+  it('cleans up unlinked Auth identity on provisioning DB failure and prevents duplicate pending requests', async () => {
     const deleteUser = jest.fn().mockResolvedValue({ error: null });
-    const dbRollback = {
+    const dbDup = {
       query: jest.fn()
-        .mockResolvedValueOnce({ rows: [{ employee_id: 'EMP-OP09' }] })
-        .mockResolvedValueOnce({ rows: [] })
-        .mockResolvedValueOnce({ rows: [] }), // committed check -> 0 rows => rollback Auth user
+        .mockResolvedValueOnce({
+          rows: [{
+            organization_id: '11111111-1111-1111-1111-111111111111',
+            factory_id: '22222222-2222-2222-2222-222222222201',
+            organization_code: 'ORG-STITCH',
+            factory_code: 'FAC-TPR-1',
+            factory_name: 'Tirupur 1',
+            employee_id: 'EMP-OP09',
+            email: 'concurrent@example.test',
+            intended_role: 'operator',
+            reporting_supervisor_id: null,
+            unit_id: null,
+            department_id: null,
+            line_id: null,
+            workstation_id: null,
+          }],
+        })
+        .mockResolvedValueOnce({ rows: [] }) // MD owner
+        .mockResolvedValueOnce({ rows: [] }) // profile dup
+        .mockResolvedValueOnce({ rows: [] }) // request dup
+        .mockResolvedValueOnce({ rows: [{ id: 'sup-1' }] })
+        .mockResolvedValueOnce({ rows: [] }),
       withTransaction: jest.fn().mockRejectedValue({ code: '23505' }),
-      getSupabaseAdmin: () => ({
-        auth: {
-          admin: {
-            createUser: jest.fn().mockResolvedValue({ data: { user: { id: 'orphan-id' } }, error: null }),
-            deleteUser,
-          },
-        },
-      }),
+      getSupabaseAdmin: () => ({ auth: { admin: { deleteUser } } }),
     };
 
-    const service = new AuthService(dbRollback as unknown as DatabaseService, new RedisService(), {} as AuditService);
+    const service = new AuthService(dbDup as unknown as DatabaseService, new RedisService(), { record: jest.fn() } as unknown as AuditService);
     await expect(service.register({
       employeeId: 'EMP-OP09',
       name: 'Concurrent Worker',
@@ -232,28 +307,17 @@ describe('Employee enrollment and session gates', () => {
       organizationId: '11111111-1111-1111-1111-111111111111',
       factoryId: '22222222-2222-2222-2222-222222222201',
     })).rejects.toThrow(ConflictException);
-    expect(deleteUser).toHaveBeenCalledWith('orphan-id');
+    expect(deleteUser).not.toHaveBeenCalled();
   });
 
-  it('surfaces verification email delivery warnings and supports rate-limited resend verification', async () => {
-    const clientQuery = jest.fn()
-      .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: 'pending-user-1' }] })
-      .mockResolvedValueOnce({ rowCount: 1, rows: [] })
-      .mockResolvedValueOnce({ rowCount: 1, rows: [] });
-    const resendMock = jest.fn()
-      .mockResolvedValueOnce({ error: { message: 'Email rate limit exceeded' } })
-      .mockResolvedValueOnce({ error: null });
+  it('supports rate-limited resend verification for pending approved profiles without revealing account existence', async () => {
+    const resendMock = jest.fn().mockResolvedValueOnce({ error: null });
 
     const db = {
-      query: jest.fn()
-        .mockResolvedValueOnce({ rows: [{ employee_id: 'EMP-PCK02' }] })
-        .mockResolvedValueOnce({ rows: [] })
-        .mockResolvedValueOnce({ rows: [{ id: 'pending-user-1', account_status: 'pending' }] }),
-      withTransaction: jest.fn(async (cb: (client: { query: jest.Mock }) => Promise<unknown>) => cb({ query: clientQuery })),
+      query: jest.fn().mockResolvedValueOnce({ rows: [{ id: 'pending-user-1', account_status: 'pending' }] }),
       getSupabaseAdmin: () => ({
         auth: {
           admin: {
-            createUser: jest.fn().mockResolvedValue({ data: { user: { id: 'pending-user-1' } }, error: null }),
             getUserById: jest.fn().mockResolvedValue({ data: { user: { id: 'pending-user-1', email_confirmed_at: null } }, error: null }),
           },
         },
@@ -264,20 +328,9 @@ describe('Employee enrollment and session gates', () => {
     };
 
     const service = new AuthService(db as unknown as DatabaseService, new RedisService(), {} as AuditService);
-    const reg = await service.register({
-      employeeId: 'EMP-PCK02',
-      name: 'Packing Candidate',
-      email: 'packing02@example.test',
-      password: 'FixtureOnly99!',
-      organizationId: '11111111-1111-1111-1111-111111111111',
-      factoryId: '22222222-2222-2222-2222-222222222201',
-    });
-    expect(reg.verificationEmailSent).toBe(false);
-    expect(reg.verificationWarning).toBeTruthy();
-
     const resent = await service.resendVerification({ email: ' Packing02@Example.Test ' });
     expect(resent.sent).toBe(true);
-    expect(resendMock).toHaveBeenCalledTimes(2);
+    expect(resendMock).toHaveBeenCalledTimes(1);
   });
 
   it('enforces verified email, cross-factory isolation, and RBAC across all 7 roles during management approval', async () => {

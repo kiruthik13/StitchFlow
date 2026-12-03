@@ -161,12 +161,42 @@ export class UsersService {
       }
 
       try {
-        const { rows: [row] } = await client.query(
-          `INSERT INTO public.employee_enrollment (organization_id, employee_id, factory_id, email, is_active)
-           VALUES ($1, $2, $3, $4, true)
-           RETURNING employee_id AS "employeeId", email, factory_id AS "factoryId", is_active AS "isActive"`,
-          [actor.organizationId, employeeId, dto.factoryId, email],
+        const hasExtendedRosterFields = Boolean(
+          dto.intendedRole ||
+          dto.reportingSupervisorId ||
+          dto.unitId ||
+          dto.departmentId ||
+          dto.lineId ||
+          dto.workstationId,
         );
+        const { rows: [row] } = hasExtendedRosterFields
+          ? await client.query(
+              `INSERT INTO public.employee_enrollment (
+                 organization_id, employee_id, factory_id, email, is_active,
+                 intended_role, reporting_supervisor_id, unit_id, department_id, line_id, workstation_id
+               )
+               VALUES ($1, $2, $3, $4, true, $5, $6, $7, $8, $9, $10)
+               RETURNING employee_id AS "employeeId", email, factory_id AS "factoryId", is_active AS "isActive",
+                         intended_role AS "intendedRole", reporting_supervisor_id AS "reportingSupervisorId"`,
+              [
+                actor.organizationId,
+                employeeId,
+                dto.factoryId,
+                email,
+                dto.intendedRole ?? null,
+                dto.reportingSupervisorId ?? null,
+                dto.unitId ?? null,
+                dto.departmentId ?? null,
+                dto.lineId ?? null,
+                dto.workstationId ?? null,
+              ],
+            )
+          : await client.query(
+              `INSERT INTO public.employee_enrollment (organization_id, employee_id, factory_id, email, is_active)
+               VALUES ($1, $2, $3, $4, true)
+               RETURNING employee_id AS "employeeId", email, factory_id AS "factoryId", is_active AS "isActive"`,
+              [actor.organizationId, employeeId, dto.factoryId, email],
+            );
         await this.audit.record({
           organizationId: actor.organizationId,
           factoryId: dto.factoryId,

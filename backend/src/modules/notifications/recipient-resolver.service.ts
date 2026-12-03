@@ -300,6 +300,123 @@ export class RecipientResolverService {
         break;
       }
 
+      case 'ACCOUNT_CREATION_REQUESTED': {
+        const eligibleIds = Array.isArray(event.event_payload?.eligibleApproverIds)
+          ? event.event_payload.eligibleApproverIds.filter((v): v is string => typeof v === 'string')
+          : [];
+        const assignedApproverId =
+          typeof event.event_payload?.assignedApproverId === 'string'
+            ? event.event_payload.assignedApproverId
+            : null;
+        const candidateIds = Array.from(
+          new Set([
+            ...(assignedApproverId ? [assignedApproverId] : []),
+            ...eligibleIds,
+          ]),
+        );
+
+        if (candidateIds.length > 0 && factoryId) {
+          for (const uid of await this.filterVerifiedFactorySuperiors(orgId, factoryId, candidateIds)) {
+            add(uid, {
+              actionRoute: '/(app)/management/users',
+              actionParameters: { requestId: event.entity_id },
+            });
+          }
+        } else if (factoryId) {
+          const tier = event.event_payload?.approverRoleTier;
+          const roles =
+            tier === 'md'
+              ? ['md']
+              : tier === 'supervisor'
+                ? ['supervisor']
+                : ['factory-manager'];
+          for (const uid of await this.findActiveByRole(orgId, factoryId, roles, event.production_line_id)) {
+            add(uid, {
+              actionRoute: '/(app)/management/users',
+              actionParameters: { requestId: event.entity_id },
+            });
+          }
+        }
+        break;
+      }
+
+      case 'ACCOUNT_CREATION_APPROVED': {
+        const provisionedProfileId =
+          typeof event.event_payload?.provisionedProfileId === 'string'
+            ? event.event_payload.provisionedProfileId
+            : null;
+        if (provisionedProfileId) {
+          add(provisionedProfileId, { actionRoute: '/(app)/(tabs)' });
+        }
+        if (factoryId) {
+          const ownerIds = await this.findActiveByRole(orgId, factoryId, ['factory-manager']);
+          for (const uid of ownerIds) {
+            add(uid, {
+              actionRoute: '/(app)/management/users',
+              actionParameters: { requestId: event.entity_id },
+            });
+          }
+        }
+        break;
+      }
+
+      case 'ACCOUNT_CREATION_REJECTED': {
+        const oversightIds = Array.isArray(event.event_payload?.oversightUserIds)
+          ? event.event_payload.oversightUserIds.filter((v): v is string => typeof v === 'string')
+          : [];
+        if (factoryId && oversightIds.length > 0) {
+          for (const uid of await this.filterVerifiedFactorySuperiors(orgId, factoryId, oversightIds)) {
+            add(uid, {
+              actionRoute: '/(app)/management/users',
+              actionParameters: { requestId: event.entity_id },
+            });
+          }
+        }
+        break;
+      }
+
+      case 'ACCOUNT_PROVISIONING_FAILED': {
+        const retryTargets = Array.isArray(event.event_payload?.eligibleApproverIds)
+          ? event.event_payload.eligibleApproverIds.filter((v): v is string => typeof v === 'string')
+          : [];
+        if (factoryId && retryTargets.length > 0) {
+          for (const uid of await this.filterVerifiedFactorySuperiors(orgId, factoryId, retryTargets)) {
+            add(uid, {
+              actionRoute: '/(app)/management/users',
+              actionParameters: { requestId: event.entity_id },
+            });
+          }
+        } else if (factoryId) {
+          for (const uid of await this.findActiveByRole(orgId, factoryId, ['factory-manager', 'md'])) {
+            add(uid, {
+              actionRoute: '/(app)/management/users',
+              actionParameters: { requestId: event.entity_id },
+            });
+          }
+        }
+        break;
+      }
+
+      case 'ACCOUNT_ACTIVATED': {
+        const profileId =
+          typeof event.event_payload?.provisionedProfileId === 'string'
+            ? event.event_payload.provisionedProfileId
+            : null;
+        if (profileId) {
+          add(profileId, { actionRoute: '/(app)/(tabs)' });
+        }
+        const approvedBy =
+          typeof event.event_payload?.approvedBy === 'string'
+            ? event.event_payload.approvedBy
+            : null;
+        if (approvedBy && factoryId) {
+          for (const uid of await this.filterVerifiedFactorySuperiors(orgId, factoryId, [approvedBy])) {
+            add(uid, { actionRoute: '/(app)/management/users' });
+          }
+        }
+        break;
+      }
+
       case 'USER_ASSIGNED_TO_FACTORY':
       case 'USER_ASSIGNED_TO_LINE':
       case 'SHIFT_ASSIGNMENT_UPDATED': {
@@ -341,8 +458,35 @@ export class RecipientResolverService {
          AND p.account_status = 'active'
          AND p.role_code = ANY($2::text[])
          AND ua.factory_id = $3
+         AND (p.role_code <> 'md' OR ua.is_md_owner = TRUE)
          AND ($4::uuid IS NULL OR ua.line_id IS NULL OR ua.line_id = $4)`,
       [organizationId, roles, factoryId, lineId ?? null],
+    );
+    return rows.map((r) => r.id);
+  }
+
+  private async filterVerifiedFactorySuperiors(
+    organizationId: string,
+    factoryId: string,
+    candidateUserIds: string[],
+  ): Promise<string[]> {
+    if (!candidateUserIds.length) return [];
+    const { rows } = await this.db.query<{ id: string }>(
+      `SELECT DISTINCT p.id
+       FROM public.profiles p
+       INNER JOIN public.user_assignments ua
+         ON ua.profile_id = p.id
+        AND ua.factory_id = $2
+        AND ua.is_active = true
+       JOIN public.factories f
+         ON f.id = ua.factory_id
+        AND f.organization_id = $1
+        AND f.is_active = true
+       WHERE p.organization_id = $1
+         AND p.account_status = 'active'
+         AND p.id = ANY($3::uuid[])
+         AND (p.role_code <> 'md' OR ua.is_md_owner = TRUE)`,
+      [organizationId, factoryId, candidateUserIds],
     );
     return rows.map((r) => r.id);
   }

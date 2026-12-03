@@ -23,14 +23,20 @@ All endpoints return structured JSON and stable `errorCode` keys for frontend `i
 |---|---|---|---|
 | `GET` | `/api/v1/health` | `@Public()` | Database & Redis readiness probe |
 | `POST` | `/api/v1/auth/login` | `@Public()` (Rate-limited) | Supabase Auth email/password login + active profile check |
-| `POST` | `/api/v1/auth/register` | `@Public()` (Rate-limited) | Roster-matched employee registration via org/factory code, UUIDs, or signed invite (`account_status = 'pending'`) |
-| `POST` | `/api/v1/auth/resend-verification` | `@Public()` (Rate-limited) | Resend email confirmation link for pending unverified employees |
+| `POST` | `/api/v1/auth/register` | `@Public()` (Rate-limited) | Approval-first employee registration request using normalized roster resolution (`PENDING_APPROVAL`; zero Auth/profile created pre-approval) |
+| `POST` | `/api/v1/auth/registration-status` | `@Public()` | Check submitted registration request lifecycle status using `{ requestId, statusToken }` |
+| `POST` | `/api/v1/auth/resend-verification` | `@Public()` (Rate-limited) | Resend email confirmation link for approved unverified employees |
 | `POST` | `/api/v1/auth/refresh` | `@Public()` | Refresh access token via Supabase Auth |
-| `POST` | `/api/v1/auth/forgot-password` | `@Public()` | Trigger Supabase password recovery email |
+| `POST` | `/api/v1/auth/forgot-password` | `@Public()` (Rate-limited + cooldown) | Non-enumerable password recovery email dispatch for active, approved, email-verified accounts |
 | `POST` | `/api/v1/auth/logout` | Authenticated | Revoke session & clear cached profile |
 | `GET` | `/api/v1/auth/me` | Authenticated | Return current profile, assignments, and server-verified permissions |
 | `GET` | `/api/v1/users` | `CAN_MANAGE_USERS` | List organization/factory-scoped employees |
 | `GET/POST/PATCH` | `/api/v1/users/roster`, `/roster/:employeeId` | `CAN_MANAGE_USERS` | Provision and update pre-enrolled employee roster entries |
+| `GET` | `/api/v1/users/registration-requests` | `CAN_APPROVE_SUBORDINATE_ACCOUNTS` / `CAN_MANAGE_USERS` | List paginated scoped account creation requests (`status`, `factoryId`, `role`, `search`, `page`, `limit`) |
+| `GET` | `/api/v1/users/registration-requests/pending-count` | `CAN_APPROVE_SUBORDINATE_ACCOUNTS` / `CAN_MANAGE_USERS` | Pending, failed-provisioning, and awaiting-verification request counts within actor scope |
+| `GET` | `/api/v1/users/registration-requests/:id`, `/:id/status` | `CAN_APPROVE_SUBORDINATE_ACCOUNTS` / `CAN_MANAGE_USERS` | Retrieve scoped request details and status |
+| `POST` | `/api/v1/users/registration-requests/:id/approve`, `/:id/reject` | `CAN_APPROVE_SUBORDINATE_ACCOUNTS` / `CAN_MANAGE_USERS` | Approve (idempotent Auth+profile provisioning + setup email) or reject request strictly within superior hierarchy |
+| `POST` | `/api/v1/users/registration-requests/:id/retry-provisioning`, `/:id/resend-setup` | `CAN_APPROVE_SUBORDINATE_ACCOUNTS` / `CAN_MANAGE_USERS` | Recover `PROVISIONING_FAILED` requests and resend approved setup instructions |
 | `PATCH` | `/api/v1/users/:id/approval` | `CAN_MANAGE_USERS` | Approve/reject pending employee & assign role/factory/line (blocks peer `md` escalation) |
 | `PATCH` | `/api/v1/users/:id/status` | `CAN_MANAGE_USERS` | Activate/suspend account |
 | `PATCH` | `/api/v1/users/:id/factories` | `CAN_MANAGE_USERS` (MD only) | Assign multi-factory (`factory-manager` only) or switch single-factory assignment within acting MD's portfolio |

@@ -1,25 +1,30 @@
 import {
-  BadRequestException,
-  ConflictException,
   ForbiddenException,
   HttpException,
   HttpStatus,
   Injectable,
   Logger,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
+import * as crypto from 'crypto';
 import { loadEnv } from '../../config/env.config';
 import { DatabaseService } from '../../database/database.service';
-import { RedisService } from '../redis/redis.service';
 import { AuditService } from '../audit/audit.service';
+import { NotificationOutboxService } from '../notifications/notification-outbox.service';
+import { RedisService } from '../redis/redis.service';
+import { AccountRequestsService } from '../users/account-requests.service';
 import {
   ForgotPasswordDto,
   LoginDto,
   RefreshTokenDto,
   RegisterEmployeeDto,
+  RegistrationStatusLookupDto,
   ResendVerificationDto,
 } from './auth.dto';
-import { verifyEnrollmentInvite } from './enrollment-invite';
+
+const GENERIC_FORGOT_PASSWORD_MESSAGE =
+  'If an eligible account exists for this email address, password reset instructions will be sent.';
 
 @Injectable()
 export class AuthService {
@@ -28,7 +33,16 @@ export class AuthService {
     private readonly db: DatabaseService,
     private readonly redis: RedisService,
     private readonly audit: AuditService,
+    @Optional() private readonly outbox?: NotificationOutboxService,
+    @Optional() private readonly accountRequests?: AccountRequestsService,
   ) {}
+
+  private get requestsService(): AccountRequestsService {
+    return (
+      this.accountRequests ??
+      new AccountRequestsService(this.db, this.redis, this.audit, this.outbox)
+    );
+  }
 
   async login(dto: LoginDto) {
     const email = dto.email.trim().toLowerCase();
@@ -78,6 +92,13 @@ export class AuthService {
       });
     }
 
+    if (profile.account_status === 'pending') {
+      const activated = await this.tryFinalizeApprovedAccountOnVerifiedLogin(profile);
+      if (activated) {
+        profile.account_status = 'active';
+      }
+    }
+
     if (profile.account_status !== 'active') {
       throw new ForbiddenException({
         errorCode: 'ERR_ACCOUNT_INACTIVE',
@@ -112,137 +133,11 @@ export class AuthService {
   }
 
   async register(dto: RegisterEmployeeDto) {
-    const employeeId = dto.employeeId.trim().toUpperCase();
-    const email = dto.email.trim().toLowerCase();
+    return this.requestsService.submitRegistrationRequest(dto);
+  }
 
-    const allowed = await this.redis.checkRateLimit(`sf:rl:reg:${email}`, 5, 300);
-    if (!allowed) {
-      throw new HttpException(
-        { errorCode: 'ERR_RATE_LIMITED', message: 'Too many registration attempts.' },
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-
-    const { organizationId, factoryId } = await this.resolveEnrollmentScope(dto, employeeId, email);
-
-    // Verify pre-enrolled active roster + active factory/org BEFORE checking profile duplicates
-    // to prevent unauthenticated employee ID enumeration.
-    const enrollment = await this.db.query<{ employee_id: string }>(
-      `SELECT e.employee_id FROM public.employee_enrollment e
-       JOIN public.factories f ON f.id = e.factory_id AND f.organization_id = e.organization_id AND f.is_active
-       JOIN public.organizations o ON o.id = e.organization_id AND o.is_active
-       WHERE e.organization_id = $1 AND UPPER(btrim(e.employee_id)) = $2 AND e.factory_id = $3 AND LOWER(btrim(e.email)) = $4 AND e.is_active`,
-      [organizationId, employeeId, factoryId, email],
-    );
-    if (!enrollment.rows.length) {
-      throw new ForbiddenException({ errorCode: 'ERR_ENROLLMENT_REQUIRED', message: 'Employee enrollment could not be verified' });
-    }
-    const enrolledEmployeeId = enrollment.rows[0].employee_id;
-
-    // Prevent duplicate employeeId in the same organization or duplicate email before creating auth user
-    const existing = await this.db.query(
-      `SELECT id FROM public.profiles
-       WHERE (organization_id = $1 AND UPPER(btrim(employee_id)) = $2)
-          OR LOWER(btrim(email)) = $3`,
-      [organizationId, employeeId, email],
-    );
-    if (existing.rows.length > 0) {
-      throw new ConflictException({
-        errorCode: 'ERR_DUPLICATE_EMPLOYEE_ID',
-        message: 'An employee with this ID or email is already registered',
-      });
-    }
-
-    const admin = this.db.getSupabaseAdmin();
-    const { data: created, error } = await admin.auth.admin.createUser({
-      email,
-      password: dto.password,
-      email_confirm: false,
-    });
-    if (error || !created.user) {
-      const concurrentProfile = await this.db.query(
-        `SELECT id FROM public.profiles WHERE LOWER(btrim(email)) = $1`,
-        [email],
-      );
-      if (concurrentProfile.rows.length > 0) {
-        throw new ConflictException({
-          errorCode: 'ERR_DUPLICATE_EMPLOYEE_ID',
-          message: 'Employee enrollment is already registered',
-        });
-      }
-      throw new BadRequestException({ errorCode: 'ERR_REGISTRATION_FAILED', message: 'Unable to register employee' });
-    }
-    const userId = created.user.id;
-    const roleCode = 'operator';
-
-    try {
-      await this.db.withTransaction(async client => {
-        const profile = await client.query(
-          `INSERT INTO public.profiles (
-             id, organization_id, employee_id, name, email, phone, designation, role_code, account_status
-           )
-           SELECT $1, e.organization_id, e.employee_id, $5, e.email, $6, $7, 'operator', 'pending'
-           FROM public.employee_enrollment e
-           JOIN public.factories f ON f.id = e.factory_id AND f.organization_id = e.organization_id AND f.is_active
-           JOIN public.organizations o ON o.id = e.organization_id AND o.is_active
-           WHERE e.organization_id = $2 AND UPPER(btrim(e.employee_id)) = $3 AND e.factory_id = $4 AND LOWER(btrim(e.email)) = $8 AND e.is_active
-           FOR SHARE OF e, f, o RETURNING id`,
-          [userId, organizationId, employeeId, factoryId, dto.name.trim(), dto.phone?.trim() || null, dto.designation?.trim() || null, email],
-        );
-        if (!profile.rowCount) {
-          throw new ForbiddenException({ errorCode: 'ERR_ENROLLMENT_REQUIRED', message: 'Employee enrollment could not be verified' });
-        }
-        await client.query(
-          `INSERT INTO public.user_assignments (profile_id, factory_id, is_primary, is_active)
-           VALUES ($1, $2, TRUE, TRUE)`,
-          [userId, factoryId],
-        );
-        await client.query(
-          `INSERT INTO public.audit_logs (organization_id, factory_id, actor_id, actor_employee_id,
-             actor_name, actor_role, action, entity_type, entity_id, new_values)
-           VALUES ($1, $2, $3, $4, $5, $6, 'AUTH_REGISTER_PENDING', 'profile', $3::uuid::text, $7)`,
-          [organizationId, factoryId, userId, enrolledEmployeeId, dto.name.trim(), roleCode,
-            JSON.stringify({
-              accountStatus: 'pending',
-              requestedRole: dto.requestedRole ?? null,
-              designation: dto.designation?.trim() || null,
-            })],
-        );
-      });
-    } catch (error) {
-      // Auth and PostgreSQL are separate operations. Never delete an identity that has a committed profile.
-      let hasCommittedProfile = false;
-      try {
-        const committed = await this.db.query('SELECT 1 FROM public.profiles WHERE id = $1', [userId]);
-        hasCommittedProfile = committed.rows.length > 0;
-        if (!hasCommittedProfile) {
-          const cleanup = await admin.auth.admin.deleteUser(userId);
-          if (cleanup.error) this.logger.error('Could not roll back an unlinked employee authentication identity');
-        }
-      } catch {
-        this.logger.error('Employee registration outcome requires reconciliation');
-      }
-      if (hasCommittedProfile && (error as { code?: string }).code !== '23505') {
-        throw error;
-      }
-      if ((error as { code?: string }).code === '23505') {
-        throw new ConflictException({ errorCode: 'ERR_DUPLICATE_EMPLOYEE_ID', message: 'Employee enrollment is already registered' });
-      }
-      throw error;
-    }
-
-    const { sent: verificationEmailSent, warning: verificationWarning } = await this.sendSignupVerificationEmail(email);
-
-    return {
-      id: created.user.id,
-      employeeId: enrolledEmployeeId,
-      accountStatus: 'pending',
-      verificationEmailSent,
-      verificationWarning,
-      message: verificationEmailSent
-        ? 'Registration submitted. Verify your email and wait for management approval.'
-        : 'Registration submitted for management approval. Please resend your verification email before activation.',
-    };
+  async lookupRegistrationStatus(dto: RegistrationStatusLookupDto) {
+    return this.requestsService.lookupRequestStatusByToken(dto.requestId, dto.statusToken);
   }
 
   async resendVerification(dto: ResendVerificationDto) {
@@ -282,61 +177,116 @@ export class AuthService {
     };
   }
 
-  private async resolveEnrollmentScope(
-    dto: RegisterEmployeeDto,
-    employeeId: string,
-    email: string,
-  ): Promise<{ organizationId: string; factoryId: string }> {
-    if (dto.enrollmentToken) {
-      const invite = verifyEnrollmentInvite(dto.enrollmentToken);
-      if (
-        !invite ||
-        invite.employeeId !== employeeId ||
-        invite.email !== email ||
-        (dto.organizationId && dto.organizationId !== invite.orgId) ||
-        (dto.factoryId && dto.factoryId !== invite.factoryId) ||
-        (dto.organizationCode && dto.organizationCode.trim().toUpperCase() !== invite.orgCode) ||
-        (dto.factoryCode && dto.factoryCode.trim().toUpperCase() !== invite.factoryCode)
-      ) {
-        throw new ForbiddenException({
-          errorCode: 'ERR_ENROLLMENT_REQUIRED',
-          message: 'Employee enrollment could not be verified',
-        });
-      }
-      return { organizationId: invite.orgId, factoryId: invite.factoryId };
-    }
-
-    if (dto.organizationId && dto.factoryId) {
-      return { organizationId: dto.organizationId, factoryId: dto.factoryId };
-    }
-
-    if (dto.organizationCode && dto.factoryCode) {
-      const orgCode = dto.organizationCode.trim().toUpperCase();
-      const factoryCode = dto.factoryCode.trim().toUpperCase();
-      const resolved = await this.db.query<{ organization_id: string; factory_id: string }>(
-        `SELECT o.id AS organization_id, f.id AS factory_id
-         FROM public.organizations o
-         JOIN public.factories f ON f.organization_id = o.id
-         WHERE UPPER(btrim(o.code)) = $1 AND o.is_active
-           AND UPPER(btrim(f.code)) = $2 AND f.is_active`,
-        [orgCode, factoryCode],
+  private async tryFinalizeApprovedAccountOnVerifiedLogin(profile: {
+    id: string;
+    organization_id: string;
+    employee_id: string;
+    name: string;
+    role_code: string;
+  }): Promise<boolean> {
+    try {
+      const reqCheck = await this.db.query<{ id: string; factory_id: string; approved_by: string | null }>(
+        `SELECT id, factory_id, approved_by
+         FROM public.account_creation_requests
+         WHERE provisioned_profile_id = $1
+           AND status = 'AWAITING_VERIFICATION'
+           AND approved_by IS NOT NULL
+         LIMIT 1`,
+        [profile.id],
       );
-      if (!resolved.rows.length) {
-        throw new ForbiddenException({
-          errorCode: 'ERR_ENROLLMENT_REQUIRED',
-          message: 'Employee enrollment could not be verified',
-        });
+      if (!reqCheck?.rows?.length) {
+        return false;
       }
-      return {
-        organizationId: resolved.rows[0].organization_id,
-        factoryId: resolved.rows[0].factory_id,
-      };
-    }
 
-    throw new BadRequestException({
-      errorCode: 'ERR_VALIDATION_FAILED',
-      message: 'Organization and factory codes or an enrollment invite are required',
-    });
+      const finalized = await this.db.withTransaction(async (client) => {
+        const lockedReq = await client.query<{
+          id: string;
+          factory_id: string;
+          approved_by: string | null;
+          status: string;
+        }>(
+          `SELECT id, factory_id, approved_by, status
+           FROM public.account_creation_requests
+           WHERE provisioned_profile_id = $1
+           FOR UPDATE`,
+          [profile.id],
+        );
+        const reqRow = lockedReq.rows[0];
+        if (!reqRow || reqRow.status !== 'AWAITING_VERIFICATION' || !reqRow.approved_by) {
+          return false;
+        }
+
+        const lockedProf = await client.query<{ account_status: string }>(
+          `SELECT account_status FROM public.profiles WHERE id = $1 FOR UPDATE`,
+          [profile.id],
+        );
+        if (lockedProf.rows[0]?.account_status !== 'pending') {
+          return false;
+        }
+
+        await client.query(
+          `UPDATE public.profiles
+           SET account_status = 'active', updated_by = $2, updated_at = NOW()
+           WHERE id = $1`,
+          [profile.id, profile.id],
+        );
+        await client.query(
+          `UPDATE public.account_creation_requests
+           SET status = 'ACTIVE', activated_at = NOW()
+           WHERE id = $1`,
+          [reqRow.id],
+        );
+
+        await this.audit.record(
+          {
+            organizationId: profile.organization_id,
+            factoryId: reqRow.factory_id,
+            actorId: profile.id,
+            actorEmployeeId: profile.employee_id,
+            actorName: profile.name,
+            actorRole: profile.role_code,
+            action: 'ACCOUNT_ACTIVATED',
+            entityType: 'account_creation_request',
+            entityId: reqRow.id,
+            previousValues: { accountStatus: 'pending', requestStatus: 'AWAITING_VERIFICATION' },
+            newValues: { accountStatus: 'active', requestStatus: 'ACTIVE', provisionedProfileId: profile.id },
+            result: 'success',
+          },
+          client,
+        );
+
+        if (this.outbox) {
+          await this.outbox.enqueueInTransaction(client, {
+            organizationId: profile.organization_id,
+            factoryId: reqRow.factory_id,
+            eventType: 'ACCOUNT_ACTIVATED',
+            actorUserId: null,
+            entityType: 'account_creation_request',
+            entityId: reqRow.id,
+            idempotencyKey: `ACCOUNT_ACTIVATED:${reqRow.id}`,
+            payload: {
+              requestId: reqRow.id,
+              provisionedProfileId: profile.id,
+              employeeId: profile.employee_id,
+              approvedBy: reqRow.approved_by,
+            },
+          });
+        }
+        return true;
+      });
+
+      if (finalized) {
+        await this.redis.invalidateUserAuthCache(profile.id);
+        this.outbox?.scheduleDrain();
+      }
+      return finalized;
+    } catch (err) {
+      // Pre-0028 database or mock without account_creation_requests keeps strict pending block
+      if ((err as { code?: string })?.code === '42P01') {
+        return false;
+      }
+      return false;
+    }
   }
 
   private async sendSignupVerificationEmail(email: string): Promise<{ sent: boolean; warning: string | null }> {
@@ -384,7 +334,8 @@ export class AuthService {
       });
     }
     const profile = await this.db.query(
-      `SELECT 1 FROM public.profiles WHERE id = $1 AND account_status = 'active'`, [data.user.id],
+      `SELECT 1 FROM public.profiles WHERE id = $1 AND account_status = 'active'`,
+      [data.user.id],
     );
     if (profile.rows.length === 0) {
       throw new ForbiddenException({ errorCode: 'ERR_ACCOUNT_INACTIVE', message: 'Account approval is required' });
@@ -397,9 +348,118 @@ export class AuthService {
   }
 
   async forgotPassword(dto: ForgotPasswordDto) {
-    const supabase = this.db.getSupabasePublic();
-    await supabase.auth.resetPasswordForEmail(dto.email);
-    return { message: 'If an account exists for this email, a password reset link has been sent.' };
+    const email = dto.email.trim().toLowerCase();
+    const startedAt = Date.now();
+
+    // Unconditional rate limiting on normalized email prevents burst probing without leaking existence
+    const burstAllowed = await this.redis.checkRateLimit(`sf:rl:forgot:burst:${email}`, 5, 300);
+    if (!burstAllowed) {
+      throw new HttpException(
+        { errorCode: 'ERR_RATE_LIMITED', message: 'Too many password recovery requests. Please try again later.' },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    try {
+      const profileRes = await this.db.query<{
+        id: string;
+        organization_id: string;
+        employee_id: string;
+        name: string;
+        role_code: string;
+        account_status: string;
+      }>(
+        `SELECT id, organization_id, employee_id, name, role_code, account_status
+         FROM public.profiles
+         WHERE LOWER(btrim(email)) = $1
+         LIMIT 1`,
+        [email],
+      );
+      const profile = profileRes.rows[0];
+
+      // Must exist and hold strictly active profile status (blocks pending, rejected, suspended)
+      if (!profile || profile.account_status !== 'active') {
+        return { message: GENERIC_FORGOT_PASSWORD_MESSAGE };
+      }
+
+      // Check account_creation_requests when migration 0028 is applied: latest request for user/email must be ACTIVE if present
+      let hasBlockingRequest = false;
+      try {
+        const reqCheck = await this.db.query<{ status: string }>(
+          `SELECT status
+           FROM public.account_creation_requests
+           WHERE provisioned_profile_id = $1 OR LOWER(btrim(email)) = $2
+           ORDER BY created_at DESC
+           LIMIT 1`,
+          [profile.id, email],
+        );
+        const latestStatus = reqCheck?.rows?.[0]?.status;
+        hasBlockingRequest = Boolean(latestStatus && latestStatus !== 'ACTIVE');
+      } catch (err) {
+        if ((err as { code?: string })?.code !== '42P01') {
+          hasBlockingRequest = true;
+        }
+      }
+      if (hasBlockingRequest) {
+        return { message: GENERIC_FORGOT_PASSWORD_MESSAGE };
+      }
+
+      // Verify corresponding Supabase Auth identity exists, email matches, confirmed, and not banned
+      const { data: authData, error: authErr } = await this.db.getSupabaseAdmin().auth.admin.getUserById(profile.id);
+      const authUser = authData?.user as
+        | { id?: string; email?: string; email_confirmed_at?: string | null; banned_until?: string | null }
+        | undefined;
+      const isBanned = Boolean(authUser?.banned_until && new Date(authUser.banned_until).getTime() > Date.now());
+      if (
+        authErr ||
+        !authUser ||
+        authUser.email?.trim().toLowerCase() !== email ||
+        !authUser.email_confirmed_at ||
+        isBanned
+      ) {
+        return { message: GENERIC_FORGOT_PASSWORD_MESSAGE };
+      }
+
+      // Cooldown protection against duplicate email floods for an eligible user (returns identical generic response)
+      const cooldownOk = await this.redis.checkRateLimit(`sf:rl:forgot:dispatch:${email}`, 1, 60);
+      if (!cooldownOk) {
+        return { message: GENERIC_FORGOT_PASSWORD_MESSAGE };
+      }
+
+      const env = loadEnv();
+      const { error: resetError } = await this.db.getSupabasePublic().auth.resetPasswordForEmail(email, {
+        redirectTo: env.passwordResetRedirectUrl,
+      });
+
+      await this.audit.record({
+        organizationId: profile.organization_id,
+        actorId: profile.id,
+        actorEmployeeId: profile.employee_id,
+        actorName: profile.name,
+        actorRole: profile.role_code,
+        action: 'AUTH_PASSWORD_RECOVERY_REQUESTED',
+        entityType: 'profile',
+        entityId: profile.id,
+        newValues: { redirectConfigured: Boolean(env.passwordResetRedirectUrl) },
+        result: resetError ? 'failed' : 'success',
+      });
+
+      if (resetError) {
+        this.logger.warn(`Password recovery dispatch requires attention for profile ${profile.id}: ${resetError.message}`);
+      }
+    } catch {
+      // Never leak existence, DB failures, or Auth errors to unauthenticated callers
+    } finally {
+      if (process.env.NODE_ENV !== 'test') {
+        const targetFloorMs = 220 + crypto.randomInt(0, 41);
+        const remaining = targetFloorMs - (Date.now() - startedAt);
+        if (remaining > 0) {
+          await new Promise((resolve) => setTimeout(resolve, remaining));
+        }
+      }
+    }
+
+    return { message: GENERIC_FORGOT_PASSWORD_MESSAGE };
   }
 
   async logout(userId: string, accessToken: string) {

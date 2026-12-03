@@ -3,11 +3,12 @@ import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
 import { MdGovernanceController } from './md-governance.controller';
 import { MdGovernanceService } from './md-governance.service';
+import { AccountRequestsService } from './account-requests.service';
 import { PlatformAdminGuard } from '../../common/guards/platform-admin.guard';
 
 @Module({
   controllers: [UsersController, MdGovernanceController],
-  providers: [UsersService, MdGovernanceService, PlatformAdminGuard],
-  exports: [MdGovernanceService],
+  providers: [UsersService, AccountRequestsService, MdGovernanceService, PlatformAdminGuard],
+  exports: [MdGovernanceService, AccountRequestsService],
 })
 export class UsersModule {}
