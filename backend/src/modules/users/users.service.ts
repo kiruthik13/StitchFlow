@@ -356,7 +356,7 @@ export class UsersService {
         ...(dto.factoryIds ?? []),
         ...(dto.factoryId ? [dto.factoryId] : []),
       ]),
-    );
+    ).sort();
     if (dto.lineId && requestedFactoryIds.length === 0) {
       throw new ForbiddenException('A factory is required when assigning a line');
     }
@@ -544,7 +544,7 @@ export class UsersService {
     }
     this.rejectSelfManagement(actor, targetId);
 
-    const uniqueFactoryIds = Array.from(new Set(dto.factoryIds));
+    const uniqueFactoryIds = Array.from(new Set(dto.factoryIds)).sort();
     if (uniqueFactoryIds.some((fid) => !actor.assignedFactoryIds.includes(fid))) {
       throw new ForbiddenException({
         errorCode: 'ERR_FORBIDDEN_CROSS_FACTORY',

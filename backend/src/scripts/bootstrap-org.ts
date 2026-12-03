@@ -92,6 +92,8 @@ async function main() {
       throw new Error(error?.message || 'Failed to create initial administrator in Supabase Auth');
     }
 
+    await client.query(`SELECT set_config('stitchflow.md_governance_authorized', 'true', true)`);
+
     await client.query(
       `INSERT INTO public.profiles (
         id, organization_id, employee_id, name, email, role_code, account_status, approved_at

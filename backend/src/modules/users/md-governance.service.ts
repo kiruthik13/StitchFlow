@@ -110,6 +110,7 @@ export class MdGovernanceService {
     try {
       await this.db.withTransaction(async (client) => {
         await this.lockAndValidateUnownedFactories(client, input.organizationId, factoryIds);
+        await client.query(`SELECT set_config('stitchflow.md_governance_authorized', 'true', true)`);
 
         await client.query(
           `INSERT INTO public.employee_enrollment (organization_id, employee_id, factory_id, email, is_active)
@@ -297,6 +298,16 @@ export class MdGovernanceService {
     }
 
     const result = await this.db.withTransaction(async (client) => {
+      // Follow global lock order: factories (ORDER BY id) -> profiles (ORDER BY id)
+      const { rows: preOrg } = await client.query<{ organization_id: string }>(
+        `SELECT organization_id FROM public.profiles WHERE id = $1`,
+        [mdId],
+      );
+      if (!preOrg[0]) {
+        throw new NotFoundException('Managing Director profile not found');
+      }
+      await this.lockAndValidateUnownedFactories(client, preOrg[0].organization_id, requestedIds, mdId);
+
       const { rows: [md] } = await client.query<{
         id: string;
         organization_id: string;
@@ -313,8 +324,6 @@ export class MdGovernanceService {
       if (md.account_status === 'rejected') {
         throw new ConflictException('Rejected MD cannot receive factory ownership');
       }
-
-      await this.lockAndValidateUnownedFactories(client, md.organization_id, requestedIds, mdId);
 
       const existingPrimaryRes = await client.query<{ factory_id: string }>(
         `SELECT factory_id FROM public.user_assignments
@@ -452,6 +461,22 @@ export class MdGovernanceService {
     const affectedUserIds = new Set<string>([input.fromMdId, input.toMdId]);
 
     const result = await this.db.withTransaction(async (client) => {
+      // Follow global lock order: 1. factories (ORDER BY id FOR UPDATE) -> 2. profiles (ORDER BY id FOR UPDATE)
+      const { rows: lockedFactories } = await client.query<{ id: string; organization_id: string }>(
+        `SELECT id, organization_id FROM public.factories
+         WHERE id = ANY($1::uuid[]) AND is_active = TRUE
+         ORDER BY id
+         FOR UPDATE`,
+        [factoryIds],
+      );
+      if (lockedFactories.length !== factoryIds.length) {
+        throw new ForbiddenException('All transferred factories must be active and exist');
+      }
+      const targetOrgId = lockedFactories[0].organization_id;
+      if (lockedFactories.some((f) => f.organization_id !== targetOrgId)) {
+        throw new ForbiddenException('Transferred factories must belong to the same organization');
+      }
+
       const { rows: mds } = await client.query<{
         id: string;
         organization_id: string;
@@ -473,22 +498,11 @@ export class MdGovernanceService {
       if (!toMd || toMd.role_code !== 'md') {
         throw new NotFoundException('Destination Managing Director profile not found');
       }
-      if (fromMd.organization_id !== toMd.organization_id) {
+      if (fromMd.organization_id !== targetOrgId || toMd.organization_id !== targetOrgId) {
         throw new ForbiddenException('Cross-organization ownership transfer is prohibited');
       }
       if (toMd.account_status === 'rejected') {
         throw new ConflictException('Rejected MD cannot receive factory ownership');
-      }
-
-      const { rows: lockedFactories } = await client.query<{ id: string }>(
-        `SELECT id FROM public.factories
-         WHERE id = ANY($1::uuid[]) AND organization_id = $2 AND is_active = TRUE
-         ORDER BY id
-         FOR UPDATE`,
-        [factoryIds, fromMd.organization_id],
-      );
-      if (lockedFactories.length !== factoryIds.length) {
-        throw new ForbiddenException('All transferred factories must be active and in the organization');
       }
 
       const { rows: ownedByFrom } = await client.query<{ factory_id: string }>(
@@ -552,9 +566,16 @@ export class MdGovernanceService {
              WHERE ua_other.profile_id = ua.profile_id
                AND ua_other.is_active = TRUE
                AND ua_other.factory_id <> ALL($1::uuid[])
-           )`,
+           )
+         ORDER BY ua.profile_id`,
         [factoryIds],
       );
+      if (spanningEmployees.length > 0) {
+        await client.query(
+          `SELECT id FROM public.profiles WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`,
+          [spanningEmployees.map((e) => e.profile_id)],
+        );
+      }
       for (const emp of spanningEmployees) {
         affectedUserIds.add(emp.profile_id);
         await client.query(

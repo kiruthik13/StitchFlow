@@ -112,16 +112,10 @@ DECLARE
   v_other_count INTEGER;
   v_cross_portfolio_count INTEGER;
 BEGIN
-  SELECT id, organization_id, role_code, account_status
-  INTO v_profile
-  FROM public.profiles
-  WHERE id = NEW.profile_id
-  FOR SHARE;
-
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'Profile % does not exist', NEW.profile_id USING ERRCODE = '23503';
-  END IF;
-
+  -- Canonical deterministic lock order across all modules & triggers:
+  --   1. public.factories (locked first, ascending by factory UUID in multi-factory txns)
+  --   2. public.profiles FOR UPDATE (exclusive profile lock serializes concurrent
+  --      assignments for the same employee across different factories)
   SELECT id, organization_id, is_active
   INTO v_factory
   FROM public.factories
@@ -130,6 +124,16 @@ BEGIN
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Factory % does not exist', NEW.factory_id USING ERRCODE = '23503';
+  END IF;
+
+  SELECT id, organization_id, role_code, account_status
+  INTO v_profile
+  FROM public.profiles
+  WHERE id = NEW.profile_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Profile % does not exist', NEW.profile_id USING ERRCODE = '23503';
   END IF;
 
   IF v_profile.organization_id <> v_factory.organization_id THEN
@@ -219,7 +223,24 @@ SET search_path = ''
 AS $$
 DECLARE
   v_active_assignments INTEGER;
+  v_active_factories INTEGER;
+  v_gov_authorized TEXT;
 BEGIN
+  v_gov_authorized := current_setting('stitchflow.md_governance_authorized', true);
+
+  -- Block unauthorized direct SQL creation or promotion into the 'md' role
+  IF (TG_OP = 'INSERT' AND NEW.role_code = 'md')
+     OR (TG_OP = 'UPDATE' AND OLD.role_code IS DISTINCT FROM 'md' AND NEW.role_code = 'md') THEN
+    IF v_gov_authorized IS DISTINCT FROM 'true' THEN
+      RAISE EXCEPTION 'Direct database creation or promotion to MD role requires authorized platform governance'
+        USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    RETURN NEW;
+  END IF;
+
   IF NEW.organization_id IS DISTINCT FROM OLD.organization_id THEN
     SELECT COUNT(*) INTO v_active_assignments
     FROM public.user_assignments
@@ -231,14 +252,18 @@ BEGIN
   END IF;
 
   IF NEW.role_code IS DISTINCT FROM OLD.role_code THEN
+    SELECT COUNT(DISTINCT factory_id) INTO v_active_factories
+    FROM public.user_assignments
+    WHERE profile_id = NEW.id AND is_active = TRUE;
+
     IF OLD.role_code = 'md' AND NEW.role_code <> 'md' THEN
-      SELECT COUNT(*) INTO v_active_assignments
-      FROM public.user_assignments
-      WHERE profile_id = NEW.id AND is_active = TRUE;
-      IF v_active_assignments > 0 THEN
+      IF v_active_factories > 0 THEN
         RAISE EXCEPTION 'Transfer MD factory ownership before changing MD role'
           USING ERRCODE = 'P0001';
       END IF;
+    ELSIF NEW.role_code NOT IN ('md', 'factory-manager') AND v_active_factories > 1 THEN
+      RAISE EXCEPTION 'Resolve multi-factory assignments before changing role to single-factory role %', NEW.role_code
+        USING ERRCODE = 'P0001';
     ELSIF NEW.role_code = 'md' THEN
       UPDATE public.user_assignments
       SET is_md_owner = TRUE,
@@ -257,7 +282,7 @@ $$;
 
 DROP TRIGGER IF EXISTS trg_guard_profile_md_role_and_org ON public.profiles;
 CREATE TRIGGER trg_guard_profile_md_role_and_org
-  BEFORE UPDATE OF role_code, organization_id ON public.profiles
+  BEFORE INSERT OR UPDATE OF role_code, organization_id ON public.profiles
   FOR EACH ROW
   EXECUTE FUNCTION stitchflow_internal.guard_profile_md_role_and_org();
 

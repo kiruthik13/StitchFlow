@@ -11,10 +11,10 @@
 1. **One Organization -> Multiple Independent MD Portfolios**: Multiple `role_code = 'md'` accounts may belong to the same `organizations.id`.
 2. **Exclusive Ownership (`1 Factory <= 1 Active MD Owner`)**:
    - Enforced in PostgreSQL via partial unique index `user_assignments_exclusive_md_owner_uidx` on `public.user_assignments (factory_id) WHERE is_active = TRUE AND is_md_owner = TRUE`.
-   - Protected by `BEFORE INSERT OR UPDATE` trigger `stitchflow_internal.guard_user_assignment_portfolio()` locking `public.factories FOR UPDATE` and `public.profiles FOR SHARE`.
-   - Protected on `public.profiles` role/organization changes via `stitchflow_internal.guard_profile_md_role_and_org()`.
+   - Protected by `BEFORE INSERT OR UPDATE` trigger `stitchflow_internal.guard_user_assignment_portfolio()` following deterministic global lock order (`public.factories` ascending -> `public.profiles FOR UPDATE` exclusive lock to serialize concurrent employee assignments across factories).
+   - Protected on `public.profiles` role/organization changes via `stitchflow_internal.guard_profile_md_role_and_org()`, which blocks unauthorized direct SQL creation/promotion to `md` (requires transaction-scoped `stitchflow.md_governance_authorized = 'true'`) and blocks changing multi-factory `factory-manager` profiles into single-factory roles until assignments are resolved.
 3. **No Auto-Assignment of Unowned Factories**: New MDs and existing MDs only own factories explicitly assigned via trusted Platform Governance (`MdGovernanceService` / `manage-md-portfolio.ts`).
-4. **No New Application Role**: The existing 7 roles (`md`, `factory-manager`, `supervisor`, `operator`, `qc-inspector`, `store-dispatch`, `packing-staff`) remain unchanged. Platform MD lifecycle operations authenticate via timing-safe `X-Platform-Admin-Key` (`PlatformAdminGuard`) or out-of-band server CLI, explicitly rejecting any end-user Bearer JWT.
+4. **No New Application Role & CLI Governance Preference**: The existing 7 roles (`md`, `factory-manager`, `supervisor`, `operator`, `qc-inspector`, `store-dispatch`, `packing-staff`) remain unchanged. Initial MD provisioning should use the trusted administration CLI ([manage-md-portfolio.ts](file:///c:/Users/Kathik/Downloads/StitchFlow-main/backend/src/scripts/manage-md-portfolio.ts) / [bootstrap-org.ts](file:///c:/Users/Kathik/Downloads/StitchFlow-main/backend/src/scripts/bootstrap-org.ts)). HTTP `/api/v1/governance/mds/*` endpoints remain disabled (`503 ERR_PLATFORM_GOVERNANCE_DISABLED`) unless an authorized administrator explicitly sets `PLATFORM_ADMIN_KEY` (>= 32 chars) in server-only environment variables (`PLATFORM_ADMIN_KEY` must never be placed in `EXPO_PUBLIC_*`, frontend code, logs, or version control).
 
 ---
 

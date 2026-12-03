@@ -29,6 +29,8 @@ const SENSITIVE_KEYS = new Set([
   'refreshToken',
   'secret',
   'serviceRoleKey',
+  'platformAdminKey',
+  'x-platform-admin-key',
 ]);
 
 @Injectable()
