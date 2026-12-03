@@ -228,11 +228,14 @@ DECLARE
 BEGIN
   v_gov_authorized := current_setting('stitchflow.md_governance_authorized', true);
 
-  -- Block unauthorized direct SQL creation or promotion into the 'md' role
+  -- Block unauthorized direct SQL or Supabase PostgREST creation/promotion into the 'md' role.
+  -- Requires BOTH a privileged DB session (not authenticated/anon JWT) AND transaction-local governance context.
   IF (TG_OP = 'INSERT' AND NEW.role_code = 'md')
      OR (TG_OP = 'UPDATE' AND OLD.role_code IS DISTINCT FROM 'md' AND NEW.role_code = 'md') THEN
-    IF v_gov_authorized IS DISTINCT FROM 'true' THEN
-      RAISE EXCEPTION 'Direct database creation or promotion to MD role requires authorized platform governance'
+    IF v_gov_authorized IS DISTINCT FROM 'true'
+       OR COALESCE(current_setting('role', true), '') IN ('authenticated', 'anon')
+       OR NULLIF(current_setting('request.jwt.claim.sub', true), '') IS NOT NULL THEN
+      RAISE EXCEPTION 'Direct database creation or promotion to MD role requires authorized privileged platform governance'
         USING ERRCODE = '42501';
     END IF;
   END IF;
@@ -332,6 +335,16 @@ CREATE POLICY notifications_update_own ON public.notifications
 
 REVOKE UPDATE ON public.notifications FROM authenticated;
 GRANT UPDATE (read_at) ON public.notifications TO authenticated;
+
+-- Defense-in-depth table privilege lock: authenticated/anon sessions can never INSERT/UPDATE/DELETE
+-- core tenancy, role, or portfolio ownership tables even if PostgREST routes are probed directly.
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON
+  public.organizations,
+  public.factories,
+  public.profiles,
+  public.user_assignments
+FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.employee_enrollment FROM PUBLIC, anon, authenticated;
 
 -- Suspended / inactive users cannot modify device tokens or preferences directly
 DROP POLICY IF EXISTS device_tokens_own ON public.user_device_tokens;

@@ -217,6 +217,21 @@ export class MdGovernanceService {
     await this.requireVerifiedEmail(md.id, md.email);
 
     const assignedFactoryIds = await this.db.withTransaction(async (client) => {
+      // Deterministic global lock order: 1. all affected factories (ORDER BY id) -> 2. profile FOR UPDATE
+      const { rows: owned } = await client.query<{ factory_id: string }>(
+        `SELECT ua.factory_id
+         FROM public.user_assignments ua
+         JOIN public.factories f ON f.id = ua.factory_id
+         WHERE ua.profile_id = $1 AND ua.is_active = TRUE AND f.is_active = TRUE
+         ORDER BY f.id
+         FOR UPDATE OF f`,
+        [mdId],
+      );
+      const factoryIds = owned.map((r) => r.factory_id);
+      if (factoryIds.length === 0) {
+        throw new ConflictException('MD must be assigned at least one active factory before activation');
+      }
+
       const { rows: [locked] } = await client.query<{ account_status: string }>(
         `SELECT account_status FROM public.profiles WHERE id = $1 AND role_code = 'md' FOR UPDATE`,
         [mdId],
@@ -224,20 +239,6 @@ export class MdGovernanceService {
       if (!locked) throw new NotFoundException('Managing Director profile not found');
       if (locked.account_status === 'rejected') {
         throw new ConflictException('Rejected MD account cannot be activated');
-      }
-
-      const { rows: owned } = await client.query<{ factory_id: string }>(
-        `SELECT ua.factory_id
-         FROM public.user_assignments ua
-         JOIN public.factories f ON f.id = ua.factory_id
-         WHERE ua.profile_id = $1 AND ua.is_active = TRUE AND f.is_active = TRUE
-         ORDER BY ua.factory_id
-         FOR UPDATE OF f`,
-        [mdId],
-      );
-      const factoryIds = owned.map((r) => r.factory_id);
-      if (factoryIds.length === 0) {
-        throw new ConflictException('MD must be assigned at least one active factory before activation');
       }
 
       const { rows: conflicting } = await client.query<{ factory_id: string }>(
@@ -298,7 +299,9 @@ export class MdGovernanceService {
     }
 
     const result = await this.db.withTransaction(async (client) => {
-      // Follow global lock order: factories (ORDER BY id) -> profiles (ORDER BY id)
+      // Follow deterministic global lock order:
+      // 1. Lock union of all currently assigned factories for this MD + requested factories (ORDER BY f.id)
+      // 2. Lock profile FOR UPDATE
       const { rows: preOrg } = await client.query<{ organization_id: string }>(
         `SELECT organization_id FROM public.profiles WHERE id = $1`,
         [mdId],
@@ -306,6 +309,7 @@ export class MdGovernanceService {
       if (!preOrg[0]) {
         throw new NotFoundException('Managing Director profile not found');
       }
+      await this.lockAffectedFactories(client, preOrg[0].organization_id, requestedIds, [mdId]);
       await this.lockAndValidateUnownedFactories(client, preOrg[0].organization_id, requestedIds, mdId);
 
       const { rows: [md] } = await client.query<{
@@ -461,20 +465,34 @@ export class MdGovernanceService {
     const affectedUserIds = new Set<string>([input.fromMdId, input.toMdId]);
 
     const result = await this.db.withTransaction(async (client) => {
-      // Follow global lock order: 1. factories (ORDER BY id FOR UPDATE) -> 2. profiles (ORDER BY id FOR UPDATE)
-      const { rows: lockedFactories } = await client.query<{ id: string; organization_id: string }>(
-        `SELECT id, organization_id FROM public.factories
-         WHERE id = ANY($1::uuid[]) AND is_active = TRUE
-         ORDER BY id
-         FOR UPDATE`,
+      // Follow global lock order:
+      // 1. Lock ALL affected factories (transferred, remaining MD portfolios, and spanning employees) ORDER BY id
+      // 2. Lock MD profiles (and later spanning employee profiles) ORDER BY id
+      const { rows: preTransferFacs } = await client.query<{ id: string; organization_id: string }>(
+        `SELECT f.id, f.organization_id
+         FROM public.factories f
+         WHERE f.id = ANY($1::uuid[]) AND f.is_active = TRUE
+         ORDER BY f.id`,
         [factoryIds],
       );
-      if (lockedFactories.length !== factoryIds.length) {
+      if (preTransferFacs.length !== factoryIds.length) {
         throw new ForbiddenException('All transferred factories must be active and exist');
       }
-      const targetOrgId = lockedFactories[0].organization_id;
-      if (lockedFactories.some((f) => f.organization_id !== targetOrgId)) {
+      const targetOrgId = preTransferFacs[0].organization_id;
+      if (preTransferFacs.some((f) => f.organization_id !== targetOrgId)) {
         throw new ForbiddenException('Transferred factories must belong to the same organization');
+      }
+      await this.lockAffectedFactories(client, targetOrgId, factoryIds, sortedMdIds);
+
+      const { rows: lockedFactories } = await client.query<{ id: string; organization_id: string }>(
+        `SELECT id, organization_id FROM public.factories
+         WHERE id = ANY($1::uuid[]) AND organization_id = $2 AND is_active = TRUE
+         ORDER BY id
+         FOR UPDATE`,
+        [factoryIds, targetOrgId],
+      );
+      if (lockedFactories.length !== factoryIds.length) {
+        throw new ForbiddenException('All transferred factories must be active and in the organization');
       }
 
       const { rows: mds } = await client.query<{
@@ -631,6 +649,38 @@ export class MdGovernanceService {
 
     await Promise.all(Array.from(affectedUserIds).map((uid) => this.redis.invalidateUserAuthCache(uid)));
     return result;
+  }
+
+  private async lockAffectedFactories(
+    client: PoolClient,
+    organizationId: string,
+    requestedFactoryIds: string[],
+    profileIds: string[],
+  ) {
+    await client.query(
+      `SELECT f.id
+       FROM public.factories f
+       WHERE f.organization_id = $1
+         AND (
+           f.id = ANY($2::uuid[])
+           OR f.id IN (
+             SELECT ua.factory_id FROM public.user_assignments ua
+             WHERE ua.profile_id = ANY($3::uuid[]) AND ua.is_active = TRUE
+           )
+           OR f.id IN (
+             SELECT ua2.factory_id
+             FROM public.user_assignments ua1
+             JOIN public.user_assignments ua2
+               ON ua2.profile_id = ua1.profile_id
+              AND ua2.is_active = TRUE
+             WHERE ua1.factory_id = ANY($2::uuid[])
+               AND ua1.is_active = TRUE
+           )
+         )
+       ORDER BY f.id
+       FOR UPDATE OF f`,
+      [organizationId, requestedFactoryIds, profileIds],
+    );
   }
 
   private async lockAndValidateUnownedFactories(

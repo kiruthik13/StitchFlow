@@ -368,6 +368,9 @@ export class UsersService {
     }
 
     const nextRole = await this.db.withTransaction(async client => {
+      // Deterministic lock order: lock ALL affected existing + requested factories BEFORE locking profile
+      await this.lockTargetScopeFactories(client, actor.organizationId, requestedFactoryIds, targetId);
+
       const existing = await client.query<{ role_code: RoleCode; account_status: string; email: string }>(
         `SELECT p.role_code, p.account_status, p.email FROM public.profiles p
          WHERE ${this.managedProfileScope} AND p.id = $5 FOR UPDATE OF p`,
@@ -556,6 +559,9 @@ export class UsersService {
       : uniqueFactoryIds[0];
 
     await this.db.withTransaction(async (client) => {
+      // Deterministic lock order: lock ALL affected existing + requested factories BEFORE locking profile
+      await this.lockTargetScopeFactories(client, actor.organizationId, uniqueFactoryIds, targetId);
+
       const targetRes = await client.query<{ role_code: RoleCode; account_status: string }>(
         `SELECT p.role_code, p.account_status
          FROM public.profiles p
@@ -640,6 +646,29 @@ export class UsersService {
 
     await this.redis.invalidateUserAuthCache(targetId);
     return { id: targetId, factoryIds: uniqueFactoryIds, primaryFactoryId };
+  }
+
+  private async lockTargetScopeFactories(
+    client: { query: DatabaseService['query'] },
+    organizationId: string,
+    requestedFactoryIds: string[],
+    targetProfileId: string,
+  ) {
+    await client.query(
+      `SELECT f.id
+       FROM public.factories f
+       WHERE f.organization_id = $1
+         AND (
+           f.id = ANY($2::uuid[])
+           OR f.id IN (
+             SELECT ua.factory_id FROM public.user_assignments ua
+             WHERE ua.profile_id = $3 AND ua.is_active = TRUE
+           )
+         )
+       ORDER BY f.id
+       FOR UPDATE OF f`,
+      [organizationId, requestedFactoryIds, targetProfileId],
+    );
   }
 
   private async requireVerifiedEmail(id: string, expectedEmail?: string) {

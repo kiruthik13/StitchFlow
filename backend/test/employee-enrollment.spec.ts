@@ -330,7 +330,9 @@ describe('Employee enrollment and session gates', () => {
 
     // 3. Approval blocked before email verification
     const unverifiedClient = {
-      query: jest.fn().mockResolvedValueOnce({ rows: [{ role_code: 'operator', account_status: 'pending', email: 'u@example.test' }] }),
+      query: jest.fn()
+        .mockResolvedValueOnce({ rows: [] }) // lockTargetScopeFactories
+        .mockResolvedValueOnce({ rows: [{ role_code: 'operator', account_status: 'pending', email: 'u@example.test' }] }),
     };
     const unverifiedDb = {
       withTransaction: jest.fn(async (cb: (c: typeof unverifiedClient) => Promise<unknown>) => cb(unverifiedClient)),
@@ -352,6 +354,7 @@ describe('Employee enrollment and session gates', () => {
     for (const role of nonMdRoles) {
       const okClient = {
         query: jest.fn()
+          .mockResolvedValueOnce({ rows: [] }) // lockTargetScopeFactories
           .mockResolvedValueOnce({ rows: [{ role_code: 'operator', account_status: 'pending', email: 'verified@example.test' }] })
           .mockResolvedValueOnce({ rowCount: 1, rows: [] }),
       };

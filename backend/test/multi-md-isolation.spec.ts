@@ -158,7 +158,9 @@ describe('Multi-MD & Multi-Factory Portfolio Isolation', () => {
       }),
     ).rejects.toThrow(ForbiddenException);
 
-    const singleRoleClient = jest.fn().mockResolvedValueOnce({ rows: [{ role_code: 'operator', account_status: 'active' }] });
+    const singleRoleClient = jest.fn()
+      .mockResolvedValueOnce({ rows: [] }) // lockTargetScopeFactories
+      .mockResolvedValueOnce({ rows: [{ role_code: 'operator', account_status: 'active' }] });
     await expect(
       new UsersService(
         { withTransaction: async (fn: any) => fn({ query: singleRoleClient }) } as unknown as DatabaseService,
@@ -188,6 +190,7 @@ describe('Multi-MD & Multi-Factory Portfolio Isolation', () => {
 
     // 4. Multi-factory assignment within MD-1's own portfolio ([FAC_1, FAC_2]) succeeds
     const okClientQuery = jest.fn()
+      .mockResolvedValueOnce({ rows: [] }) // lockTargetScopeFactories
       .mockResolvedValueOnce({ rows: [{ role_code: 'factory-manager', account_status: 'active' }] }) // target lock
       .mockResolvedValueOnce({ rowCount: 2, rows: [{ id: FAC_1 }, { id: FAC_2 }] }) // valid factories
       .mockResolvedValue({ rows: [], rowCount: 1 });
@@ -267,14 +270,23 @@ describe('Multi-MD & Multi-Factory Portfolio Isolation', () => {
     await expect(cutStock.setLocationActive(mdOne, 'loc-md2', FAC_1, false)).rejects.toThrow(NotFoundException);
     expect(csClientQuery).toHaveBeenCalledTimes(1);
 
-    // 2. PlatformAdminGuard rejects missing key, bearer session tokens, and invalid keys
+    // 2. PlatformAdminGuard remains disabled unless BOTH PLATFORM_GOVERNANCE_HTTP_ENABLED=true and PLATFORM_ADMIN_KEY are configured,
+    // and blocks ordinary user Bearer sessions and invalid keys.
     const oldKey = process.env.PLATFORM_ADMIN_KEY;
+    const oldEnabled = process.env.PLATFORM_GOVERNANCE_HTTP_ENABLED;
     try {
+      delete process.env.PLATFORM_GOVERNANCE_HTTP_ENABLED;
       delete process.env.PLATFORM_ADMIN_KEY;
       const pGuard = new PlatformAdminGuard();
       expect(() => pGuard.canActivate(mockCtx(mdOne, { headers: {} }))).toThrow(ServiceUnavailableException);
 
+      // Even if key is configured, HTTP endpoints stay disabled without explicit PLATFORM_GOVERNANCE_HTTP_ENABLED=true
       process.env.PLATFORM_ADMIN_KEY = 'super-secret-platform-governance-key-0001';
+      expect(() =>
+        pGuard.canActivate({ switchToHttp: () => ({ getRequest: () => ({ headers: { 'x-platform-admin-key': 'super-secret-platform-governance-key-0001' } }) }) } as unknown as ExecutionContext),
+      ).toThrow(ServiceUnavailableException);
+
+      process.env.PLATFORM_GOVERNANCE_HTTP_ENABLED = 'true';
       expect(() =>
         pGuard.canActivate(mockCtx(mdOne, { headers: { authorization: 'Bearer user-jwt', 'x-platform-admin-key': 'super-secret-platform-governance-key-0001' } })),
       ).toThrow(ForbiddenException);
@@ -287,6 +299,8 @@ describe('Multi-MD & Multi-Factory Portfolio Isolation', () => {
     } finally {
       if (oldKey === undefined) delete process.env.PLATFORM_ADMIN_KEY;
       else process.env.PLATFORM_ADMIN_KEY = oldKey;
+      if (oldEnabled === undefined) delete process.env.PLATFORM_GOVERNANCE_HTTP_ENABLED;
+      else process.env.PLATFORM_GOVERNANCE_HTTP_ENABLED = oldEnabled;
     }
 
     // 3. MdGovernanceService blocks enrolling an MD onto a factory already owned by another MD

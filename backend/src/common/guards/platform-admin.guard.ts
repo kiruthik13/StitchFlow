@@ -8,14 +8,22 @@ import {
 import { timingSafeEqual } from 'crypto';
 
 /**
- * Protects out-of-band Platform Governance endpoints (MD enrollment, initial portfolio
+ * Protects out-of-band Platform Governance HTTP endpoints (MD enrollment, initial portfolio
  * provisioning, MD suspension, and controlled ownership transfers) without introducing an
- * extra application user role. Requires explicit server-configured PLATFORM_ADMIN_KEY (>= 32 chars)
- * sent via X-Platform-Admin-Key, and explicitly rejects ordinary end-user Bearer tokens.
+ * extra application user role. HTTP governance endpoints stay disabled (503) by default unless
+ * PLATFORM_GOVERNANCE_HTTP_ENABLED=true AND PLATFORM_ADMIN_KEY (>= 32 chars) are configured.
+ * Prefer backend/src/scripts/manage-md-portfolio.ts CLI for MD provisioning.
  */
 @Injectable()
 export class PlatformAdminGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
+    if ((process.env.PLATFORM_GOVERNANCE_HTTP_ENABLED || '').trim().toLowerCase() !== 'true') {
+      throw new ServiceUnavailableException({
+        errorCode: 'ERR_PLATFORM_GOVERNANCE_DISABLED',
+        message: 'Platform governance HTTP endpoints are disabled; use trusted administration CLI',
+      });
+    }
+
     const configuredKey = (process.env.PLATFORM_ADMIN_KEY || '').trim();
     if (configuredKey.length < 32) {
       throw new ServiceUnavailableException({
