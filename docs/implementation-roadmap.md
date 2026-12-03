@@ -32,6 +32,13 @@
 - **Offline SQLite & XLSX**: Installed `expo-sqlite` + upgraded `offlineQueueService.ts` with AsyncStorage migration bridge; added OOXML `.xlsx` import (`preview-xlsx` / `commit-xlsx`) and independent ZIP parser check.
 - **Verification**: `25 suites, 132 tests` passing (`57.98%` Stmts / `59.98%` Lines), `0` TypeScript errors, isolated PG18 controller E2E passing.
 
+## Subsequent Production Hardening Increments (2026-12-02 – 2026-12-03)
+
+- **Mathematical Integrity Hardening (`202612020025`, Applied Live)**: Inline QC `request_id` idempotency & `defect_occurrences`, consistent 6-decimal micro-base unit precision (`numeric(18,6)` / conversion rules), transfer return validation, and conservation triggers (`mathematical-integrity.spec.ts`).
+- **Exclusive Multi-MD Portfolio Ownership (`202612030026`–`202612030027`, Applied Live)**: Single active MD owner per factory, deterministic factory-before-profile transaction locking (`guard_user_assignment_portfolio()`), role transition checks, governance authorization boundaries, and cross-portfolio isolation (`multi-md-isolation.spec.ts`).
+- **Approval-First Registration & Password Recovery Backend (`202612030028` Staged)**: Account creation request queue, subordinate approval/rejection workflows, non-enumerable recovery, and security tests (`approval-registration-recovery.spec.ts`; migration staged in `docs/migrations/` and frontend UI scheduled separately).
+- **P0 Barcode Scanner Pipeline Hardening (`7a2d82a`)**: Removed destructive 2.2s camera capture polling, preserved ML Kit `raw` GS1 `\x1d` payloads, fixed variable-length ITF reclassification (`ITF` vs `ITF_14`), filtered HID modifier keys (`Shift`/`Alt`/`Control`/`CapsLock`) and double submissions, fixed non-packing carton `403` routing, added 10-state scanner state & 13-code redacted diagnostics (`scanDiagnostics.ts`), added exact-case lookup precedence on `POST /barcodes/resolve`, and verified `TC-22..TC-26` PNG decoding (`30/30` suites, `188/188` tests, `0` frontend `ts-check` errors, `npm run verify:e2e` passing).
+
 ## Current local rollout
 
 Phase 1 enrollment, JWT claim checks and current authorization reads are implemented locally. Review and apply the enrollment and scope migration only in an approved environment. Phase 2 includes buyer, style and job foundation endpoints. Approvals, bundles and other masters remain pending. Live authentication, database migration verification, device benchmarking, realtime and offline sync are pending.

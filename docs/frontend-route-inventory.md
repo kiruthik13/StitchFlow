@@ -1,6 +1,6 @@
 # Frontend Route Inventory
 
-**Last Verified:** 2026-11-27  
+**Last Verified:** 2026-12-03  
 **Source of Truth:** [app/](file:///c:/Users/Kathik/Downloads/StitchFlow-main/app)
 
 All routes use Expo Router v3 file-based routing (`typedRoutes: true` in `app.json`).
@@ -37,7 +37,6 @@ All routes use Expo Router v3 file-based routing (`typedRoutes: true` in `app.js
 |---|---|---|---|---|---|---|---|
 | `/(app)/md/factory/[id]` | `app/(app)/md/factory/[id].tsx` | MD | **Canonical** 6-tab Factory Dashboard (Overview, Units, Lines, Orders, Workforce, Store) | `id` | `GET /factories/:id/hierarchy`, `GET /jobs`, `useDemoStore` | Verified | Verified |
 | `/(app)/md/line/[id]` | `app/(app)/md/line/[id].tsx` | MD, FM | Production Line detail (occupancy, active jobs, output) | `id`, `factoryId` | `GET /factories/:factoryId/lines/:id`, `useDemoStore` | Verified | Verified |
-| `/(app)/md/factory-[id]` | `app/(app)/md/factory-[id].tsx` | MD | **Legacy redirect** to `/(app)/md/factory/[id]` | `id` | Redirect only | Verified | Verified |
 | `/(app)/md/bottlenecks` | `app/(app)/md/bottlenecks.tsx` | MD | Rework-aware bottleneck analytics & rebalancing | — | `GET /planning/bottlenecks`, `POST /simulations/what-if` | Verified | Implemented |
 | `/(app)/md/sam-efficiency` | `app/(app)/md/sam-efficiency.tsx` | MD | SAM efficiency comparative benchmarks | — | `GET /planning/sam`, `GET /analytics/dashboard` | Verified | Implemented |
 
@@ -82,3 +81,27 @@ All routes use Expo Router v3 file-based routing (`typedRoutes: true` in `app.js
 | `/(app)/management/tags` | `app/(app)/management/tags.tsx` | FM, Sup | Tag print queue & ZPL/TSPL reprint | — | `GET /bundles/print-queue`, `GET /bundles/:id/tag-payload`, `POST /bundles/:id/reprint` | Verified | Implemented (HW pending) |
 | `/(app)/notifications` | `app/(app)/notifications/index.tsx` | All 7 roles | Notification Center (All / Unread / Action Required, categories, deep-links) | — | `GET /notifications`, `PATCH /notifications/:id/read`, `/read-all` | Verified | Implemented |
 | `/(app)/notifications/preferences` | `app/(app)/notifications/preferences.tsx` | All 7 roles | Per-category In-App & Mobile Push toggles | — | `GET/PATCH /notifications/preferences` | Verified | Implemented |
+
+---
+
+## 6. Enterprise Intelligence, Import & Remediation Routes (Phases 9–11)
+
+| Route Path | Source File | Authorized Roles | Purpose | Params | API / Data Dependencies | Status |
+|---|---|---|---|---|---|---|
+| `/(app)/bundles/passport` | `app/(app)/bundles/passport.tsx` | All barcode-read roles | Digital Garment Passport lifecycle viewer | `bundleId` | `GET /bundles/:id/passport` | Implemented |
+| `/(app)/bundles/split-merge` | `app/(app)/bundles/split-merge.tsx` | FM, Sup | Bundle lineage split & merge (feature-flagged mid-route lineage) | `bundleId` | `POST /bundles/:id/split-lineage`, `/merge-lineage`, `GET /lineage` | Implemented |
+| `/(app)/exceptions` | `app/(app)/exceptions/index.tsx` | MD, FM, Sup | Production Exception Center (acknowledge/escalate/resolve) | — | `GET /analytics/exceptions`, `POST /transitions` | Implemented |
+| `/(app)/inspections/defect-heatmap` | `app/(app)/inspections/defect-heatmap.tsx` | MD, FM, QC | Rework/defect heatmap (`react-native-svg` matrix) | — | `GET /analytics/defect-heatmap` | Implemented |
+| `/(app)/jobs/import` | `app/(app)/jobs/import.tsx` | FM | Bulk CSV / OOXML XLSX job import | — | `GET /jobs/import/template`, `POST /preview`, `/commit`, `/preview-xlsx`, `/commit-xlsx` | Implemented |
+| `/(app)/masters/style-image` | `app/(app)/masters/style-image.tsx` | FM, MD, QC | Dress style image upload & signed-URL viewer | `styleId` | `POST /masters/styles/:id/image`, `GET /image-url` | Implemented |
+| `/(app)/operations/machine-maintenance` | `app/(app)/operations/machine-maintenance.tsx` | MD, FM, Sup | Machine schedules, maintenance logs & readiness checks | — | `GET /analytics/machines`, `POST /schedules`, `/service-logs`, `/confirm-readiness` | Implemented |
+| `/(app)/operations/shift-handover` | `app/(app)/operations/shift-handover.tsx` | Op, Sup, FM, MD | Shift handover summary & acknowledgement | — | `GET/POST /workflow/shift-handover`, `/acknowledge` | Implemented |
+| `/(app)/packing/optimize` | `app/(app)/packing/optimize.tsx` | Pack, FM | Smart carton optimization & buyer packing rules | — | `POST /packing/optimize-cartons`, `GET/POST /packing/rules` | Implemented |
+| `/(app)/planning/line-balancing` | `app/(app)/planning/line-balancing.tsx` | MD, FM, Sup | Intelligent line capacity & skill-based balancing | — | `GET /planning/line-balancing`, `POST /simulate` | Implemented |
+| `/(app)/planning/replay` | `app/(app)/planning/replay.tsx` | MD, FM, Sup | Chronological audit replay & scrubber per job | `jobId` | `GET /analytics/jobs/:id/replay` | Implemented |
+| `/(app)/planning/rework-cost` | `app/(app)/planning/rework-cost.tsx` | MD, FM, Sup, QC | Rework cost analytics & factory cost rate config | — | `GET /analytics/rework-cost`, `GET/POST /analytics/cost-rates` | Implemented |
+| `/(app)/planning/skills` | `app/(app)/planning/skills.tsx` | MD, FM, Sup | Employee skill qualification matrix & updates | — | `GET/POST/PATCH /planning/skills` | Implemented |
+| `/(app)/planning/wip-aging` | `app/(app)/planning/wip-aging.tsx` | MD, FM, Sup | Stage-entry WIP aging buckets | — | `GET /analytics/wip-aging` | Implemented |
+| `/(app)/reports/daily-digest` | `app/(app)/reports/daily-digest.tsx` | MD, FM, Sup | Consolidated production daily digest + PDF/XLSX export | — | `GET /analytics/daily-digest` | Implemented |
+| `/(app)/store/fabric-traceability` | `app/(app)/store/fabric-traceability.tsx` | Store, FM, MD | Raw fabric lot traceability & bundle allocation | — | `GET /analytics/fabric-traceability`, `POST /allocate` | Implemented |
+| `/(app)/tasks/inbox` | `app/(app)/tasks/inbox.tsx` | All floor roles | Smart priority Task Inbox | — | `GET /workflow/task-inbox` | Implemented |

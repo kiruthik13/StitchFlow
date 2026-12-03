@@ -1,6 +1,6 @@
 # StitchFlow — Production Workflow
 
-**Last Verified:** 2026-11-27  
+**Last Verified:** 2026-12-03  
 **Source of Truth:** `backend/src/modules/jobs/`, `backend/src/modules/workflow/`, `backend/src/modules/inventory/`, and `app/(app)/`.
 
 ---
@@ -24,11 +24,11 @@
 7. Routed Production Stages (Operator / Supervisor)
    └── Partial or whole-bundle step completion (capped by prior step confirmed output)
    └── Machine/production issue reporting (`POST /production/issues`)
-8. Quality Inspection, Rework & Release (Independent QC Inspector + Rework Operator)
-   └── Enforces: Inspected = Passed + Rework + Rejected + Held
+8. **Quality Inspection, Rework & Release (Independent QC Inspector + Rework Operator)**
+   └── Enforces: `Inspected = Passed + Rework + Rejected + Held` (with Inline QC `request_id` idempotency & `defect_occurrences` from migration `0025`)
    └── Rework completion (`POST /rework/complete`) & Reinspection (`POST /quality/reinspections`)
    └── Optional millimeter POM measurements & private photo evidence
-   └── QC Release (`POST /quality/releases`) strictly capped by Passed quantity
+   └── QC Release (`POST /quality/releases`) strictly capped by Passed quantity (database triggers enforce quantity conservation & Multi-MD portfolio boundaries)
 9. Packing & Carton Allocation (Packing Staff)
    └── Allocates unpacked QC-released pieces into export cartons
 10. Store Receipt, Shipment Manifest & Dispatch (Store + FM)

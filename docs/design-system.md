@@ -1,6 +1,6 @@
 # StitchFlow Design System
 
-**Last Verified:** 2026-11-27  
+**Last Verified:** 2026-12-03  
 **Source of Truth:** [src/design-system/tokens/](file:///c:/Users/Kathik/Downloads/StitchFlow-main/src/design-system/tokens) and [src/design-system/components/](file:///c:/Users/Kathik/Downloads/StitchFlow-main/src/design-system/components)
 
 ---

@@ -1,6 +1,6 @@
 # Screens Catalogue — StitchFlow
 
-**Last Verified:** 2026-11-27  
+**Last Verified:** 2026-12-03  
 **Source of Truth:** [app/](file:///c:/Users/Kathik/Downloads/StitchFlow-main/app) and [src/roles/](file:///c:/Users/Kathik/Downloads/StitchFlow-main/src/roles)
 
 Complete catalog of implemented mobile screens, navigation flows, role access, and hardware/pending notes.
@@ -18,7 +18,7 @@ Complete catalog of implemented mobile screens, navigation flows, role access, a
 ## 2. Managing Director (MD) Screens
 - **Executive Dashboard** (`/(app)/(tabs)/`) — Factory selector, date-range filter, executive KPIs, stage pipeline, factory comparison, high-risk orders.
 - **Multi-Factory Comparison** (`/(app)/(tabs)/work`) — Factory list with search, capacity, efficiency, active orders; tapping any factory card navigates to `/(app)/md/factory/[id]`.
-- **Factory Detail Drilldown** (`/(app)/md/factory/[id]`) — 6-tab factory dashboard (**Overview · Units · Lines · Orders · Workforce · Store**); tapping a line navigates to `/(app)/md/line/[id]`. *(Legacy `factory-[id]` redirects here.)*
+- **Factory Detail Drilldown** (`/(app)/md/factory/[id]`) — 6-tab factory dashboard (**Overview · Units · Lines · Orders · Workforce · Store**); tapping a line navigates to `/(app)/md/line/[id]` (scoped exclusively to the owning MD's assigned factory portfolio).
 - **Production Line Detail** (`/(app)/md/line/[id]`) — Line capacity, active jobs, occupancy, and output metrics.
 - **Bottleneck Analytics & What-If** (`/(app)/md/bottlenecks`) — Rework-aware bottleneck detection and cutting capacity simulation.
 - **SAM Efficiency Benchmarks** (`/(app)/md/sam-efficiency`) — Cross-factory SAM efficiency comparison.
@@ -28,9 +28,9 @@ Complete catalog of implemented mobile screens, navigation flows, role access, a
 
 ## 3. Factory Manager (FM) Screens
 - **FM Dashboard** (`/(app)/(tabs)/`) — Factory-scoped shift progress, active work orders, pending approvals alert, quick operations.
-- **Orders & Jobs** (`/(app)/(tabs)/work`, `/(app)/jobs/`, `/(app)/jobs/create`, `/(app)/jobs/[id]`) — Create draft jobs (with size/color items), view details, configure production routes (`POST /jobs/:id/route`), hold/resume, set draft close policy, and execute reconciled job close (`POST /jobs/:id/close`).
+- **Orders & Jobs** (`/(app)/(tabs)/work`, `/(app)/jobs/`, `/(app)/jobs/create`, `/(app)/jobs/import`, `/(app)/jobs/[id]`) — Create draft jobs (or bulk CSV/XLSX import), view details, configure production routes (`POST /jobs/:id/route`), hold/resume, set draft close policy, and execute reconciled job close (`POST /jobs/:id/close`).
 - **Draft Approvals** (`/(app)/approvals/`) — Approve or reject draft jobs with audit reason.
-- **Masters Hub** (`/(app)/masters/`) — Manage Buyers, Styles (with measurement specs), Lines, Stages, and Storage Locations *(location deactivation toggle pending)*.
+- **Masters Hub** (`/(app)/masters/`, `/(app)/masters/style-image`) — Manage Buyers, Styles (including style image upload/viewer & measurement specs), Lines, Stages, and Storage Locations (with active/inactive status toggle).
 - **SAM & Workforce Planning** (`/(app)/planning/sam-entry`, `/(app)/planning/workforce`).
 - **User & Role Management** (`/(app)/management/users`) — Provision employee roster, approve pending users, suspend/activate accounts.
 - **Tag Print & Reprint Queue** (`/(app)/management/tags`) — View print queue and dispatch ZPL/TSPL payloads *(physical thermal printer verification pending)*.
@@ -48,7 +48,7 @@ Complete catalog of implemented mobile screens, navigation flows, role access, a
 ## 5. Operator Screens
 - **Operator Dashboard** (`/(app)/(tabs)/`) — Personal output target vs actual, current bundle ticket, station entry shortcuts.
 - **Assigned Worklist** (`/(app)/(tabs)/work`) & **Bundle Detail** (`/(app)/bundles/[id]`).
-- **Universal Scanner** (`/(app)/(tabs)/scan`) — Camera barcode/QR scan, manual entry, HID wedge input *(physical scanner verification pending)*, offline `AsyncStorage` queue fallback.
+- **Universal Scanner** (`/(app)/(tabs)/scan`) — 10-state camera (`expo-camera` ML Kit + ZXing-C++ / `stitchflow-1d-cv` fallback), manual entry, and HID keyboard-wedge scanner *(physical device camera/HID verification pending EAS APK build)*, offline `expo-sqlite` WAL queue + `AsyncStorage` fallback.
 - **Station Entries** (`/(app)/operations/cutting-entry`, `sewing-entry`, `kaja-entry`, `ironing-entry`, `report-issue`).
 
 ---
@@ -76,4 +76,12 @@ Complete catalog of implemented mobile screens, navigation flows, role access, a
 - **Bundle Hang-Tag Ticket** (`/(app)/bundles/[id]`).
 - **Create Export Carton** (`/(app)/cartons/create`) — Strictly bounded by QC-released unpacked quantity.
 - **Carton Label & Seal** (`/(app)/cartons/[id]`).
-- **Store Handover & History** (`/(app)/packing/handover`, `/(app)/packing/history`).
+- **Store Handover & History** (`/(app)/packing/handover`, `/(app)/packing/history`, `/(app)/packing/optimize`).
+
+---
+
+## 9. Phase 9–11 Intelligence, Maintenance & Traceability Screens
+- **Digital Garment Passport & Bundle Lineage** (`/(app)/bundles/passport`, `/(app)/bundles/split-merge`).
+- **Smart Task Inbox, Exceptions & Shift Handover** (`/(app)/tasks/inbox`, `/(app)/exceptions`, `/(app)/operations/shift-handover`).
+- **Planning Intelligence & Replay** (`/(app)/planning/line-balancing`, `/(app)/planning/rework-cost`, `/(app)/planning/skills`, `/(app)/planning/wip-aging`, `/(app)/planning/replay`).
+- **Quality Heatmap, Maintenance, Traceability & Daily Digest** (`/(app)/inspections/defect-heatmap`, `/(app)/operations/machine-maintenance`, `/(app)/store/fabric-traceability`, `/(app)/reports/daily-digest`).

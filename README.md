@@ -106,7 +106,7 @@ StitchFlow is a **mobile-only** React Native + Expo application designed for gar
 | API Docs | Swagger / OpenAPI (`@nestjs/swagger`) |
 | Security | Helmet, UUID validation, DTO class-validator |
 | Hosting | Railway (auto-deploy from `main` branch) |
-| Testing | Jest 29, 25 suites, 132 tests |
+| Testing | Jest 29, 30 suites, 188 tests |
 
 ---
 
@@ -123,24 +123,26 @@ StitchFlow-main/
 │       ├── (tabs)/               # Bottom tab navigator
 │       │   ├── _layout.tsx       # Tab config with scanner FAB
 │       │   ├── index.tsx         # Role-dispatched dashboard
-│       │   ├── jobs.tsx          # Job list
-│       │   ├── scan.tsx          # Universal barcode scanner
+│       │   ├── work.tsx          # Role-scoped worklist
+│       │   ├── scan.tsx          # Universal 10-state barcode scanner
+│       │   ├── reports.tsx       # Role-scoped reports & exports
 │       │   └── settings.tsx      # Profile / theme / language
 │       ├── approvals/            # Job approval workflow
-│       ├── bundles/              # Bundle management
+│       ├── bundles/              # Bundle detail, passport, split/merge
 │       ├── cartons/              # Carton packing
-│       ├── inspections/          # QC inspection screens
-│       ├── jobs/                 # Job detail + create
-│       ├── management/           # Admin master data
-│       ├── masters/              # Buyers, styles, locations
-│       ├── md/                   # Managing Director screens
-│       │   ├── factory/[id].tsx  # 6-tab factory dashboard
-│       │   ├── line/[id].tsx     # Production line detail
-│       │   └── factories.tsx     # Factory listing
-│       ├── operations/           # Cutting, sewing, production events
-│       ├── packing/              # Packing staff screens
-│       ├── planning/             # SAM, workforce, what-if
-│       └── store/                # Inventory & dispatch
+│       ├── exceptions/           # Production Exception Center
+│       ├── inspections/          # Inline, endline, measurement, photo, defect-heatmap
+│       ├── jobs/                 # Job list, create, bulk CSV/XLSX import, detail
+│       ├── management/           # Roster approvals & tag print queue
+│       ├── masters/              # Buyers, styles, style-image, locations
+│       ├── md/                   # Managing Director screens (factory/[id], line/[id], bottlenecks, sam-efficiency)
+│       ├── notifications/        # Notification Center & push preferences
+│       ├── operations/           # Cutting, sewing, kaja, ironing, handovers, machine-maintenance, shift-handover
+│       ├── packing/              # Store handover, history, carton optimization
+│       ├── planning/             # SAM, workforce, line-balancing, wip-aging, rework-cost, skills, replay
+│       ├── reports/              # Daily digest report
+│       ├── store/                # Inventory, transfers, locations, fabric-traceability, dispatch
+│       └── tasks/                # Smart Task Inbox
 │
 ├── src/
 │   ├── core/
@@ -166,9 +168,11 @@ StitchFlow-main/
 │   ├── fixtures/                 # Demo mock data
 │   ├── hooks/                    # useThemeStore, useDemoStore, useAuthStore …
 │   ├── i18n/
-│   │   ├── en.json               # English translations
-│   │   ├── ta.json               # Tamil translations
-│   │   └── hi.json               # Hindi translations
+│   │   ├── index.ts              # i18next setup & resource bundle loader
+│   │   └── locales/
+│   │       ├── en/               # English modular JSON namespaces
+│   │       ├── ta/               # Tamil modular JSON namespaces
+│   │       └── hi/               # Hindi modular JSON namespaces
 │   ├── roles/                    # Role dashboard components
 │   │   ├── MDDashboard.tsx
 │   │   ├── FMDashboard.tsx
@@ -178,9 +182,10 @@ StitchFlow-main/
 │   │   ├── StoreDashboard.tsx
 │   │   └── PackingDashboard.tsx
 │   ├── services/
-│   │   ├── barcode/              # 3-tier hybrid decoder & GS1/payload processor
+│   │   ├── adapters/             # USB/BT HID keyboard-wedge adapter
+│   │   ├── barcode/              # 3-tier hybrid decoder, GS1 processor, 10-state diagnostics
 │   │   ├── notifications/        # Real-time notification handlers
-│   │   ├── offline/              # Durable AsyncStorage outbox replay
+│   │   ├── offline/              # expo-sqlite + AsyncStorage durable outbox replay
 │   │   ├── printer/              # ZPL/TSPL tag & label printing
 │   │   └── repositories/
 │   │       ├── masterRepository.ts    # Factories, buyers, styles, lines
@@ -205,25 +210,25 @@ StitchFlow-main/
 │   │   │   ├── decorators/       # @Roles(), @CurrentUser()
 │   │   │   └── dto/              # Shared DTOs with class-validator
 │   │   ├── config/               # Env validation, Redis config
-│   │   ├── database/
-│   │   │   └── migrations/       # 0001–0022 SQL migration files
+│   │   ├── database/             # pg pool, Supabase client wrapper, transaction helper
 │   │   └── modules/
-│   │       ├── auth/             # Login, JWT issue, Supabase verify
+│   │       ├── auth/             # Login, approval-first registration, recovery, JWT verify
 │   │       ├── audit/            # Audit log entries
-│   │       ├── factories/        # Factory CRUD + hierarchy + lines
+│   │       ├── factories/        # Multi-MD exclusive portfolio factories + hierarchy + lines
 │   │       ├── health/           # /health endpoint
 │   │       ├── inventory/        # Ledger, cartons, dispatch
-│   │       ├── jobs/             # Jobs, approvals, bundles, barcodes
-│   │       ├── notifications/    # Role-scoped notifications & WebSocket sync
+│   │       ├── jobs/             # Jobs, approvals, bulk import, bundles, universal /barcodes/resolve
+│   │       ├── notifications/    # Role-scoped transactional outbox & WebSocket sync
 │   │       ├── organizations/    # Org bootstrap, buyers, styles
-│   │       ├── planning/         # SAM, workforce, what-if
+│   │       ├── planning/         # SAM, workforce, what-if, Phase 10–11 intelligence
 │   │       ├── redis/            # Cache service, rate-limit guard
-│   │       ├── users/            # User management, roles
-│   │       └── workflow/         # Cutting, production, QC, packing, rework
-│   └── test/                     # Jest spec files (20 suites)
+│   │       ├── users/            # Employee enrollment, approval queue, roles
+│   │       └── workflow/         # Cutting, production, QC, packing, rework, offline sync
+│   └── test/                     # Jest spec files (30 suites)
 │
-├── docs/
-│   └── implementation-roadmap.md # Phase-by-phase delivery status
+├── supabase/migrations/          # 27 applied SQL migrations (0001–0027)
+├── docs/                         # Architecture, API contracts, audit & migration docs
+│   └── migrations/               # Staged/reviewed migration proposals (incl. 0028)
 ├── assets/
 │   ├── icons/                    # App icon, adaptive icon
 │   └── splash/                   # Splash screen (light + dark)
@@ -571,25 +576,19 @@ JWT is issued on successful `/auth/login` and contains `userId`, `role`, `orgId`
 
 ### Database Migrations
 
-Sequential SQL migrations in `backend/src/database/migrations/`:
+Sequential SQL migrations live in `supabase/migrations/` (`27/27` applied live):
 
 | Migration | Scope |
 |-----------|-------|
-| `0001` | Foundation schema (orgs, factories, users) |
-| `0002` | Buyers, styles, locations master data |
-| `0003` | Jobs, job approvals |
-| `0004` | Contacts, cutting masters, rank, tailor mappings |
-| `0005` | Production lines, departments |
-| `0006` | Inventory ledger |
-| `0007` | QC inspections, rework |
-| `0008–0011` | Bundle management, barcodes, production events |
-| `0012` | Reinspection and release |
-| `0013–0017` | Cartons, partial loss, dispatch, gate-pass |
-| `0018` | Employee roster and shift configuration |
-| `0019` | Cutting entry, issues |
-| `0020` | Inline / intermediate QC audit |
-| `0021` | Store receipt, two-party handover |
-| `0022` | SAM, workforce planning, what-if simulation |
+| `0001`–`0004` | Foundation org/auth/audit, job foundation, employee enrollment, approval & bundle identity |
+| `0005`–`0012` | Cutting output, cut-stock handovers, routed production/QC/packing, realtime updates, close policy, allocations, QC measurements & evidence |
+| `0013`–`0017` | Raw material inventory ledger, partial stage output, shipment manifests, physical stock counts, transfer discrepancies |
+| `0018`–`0022` | Specialized masters, issues & work assignments, inline QC, partial loss & gate-pass, SAM/workforce planning intelligence |
+| `0023` | Transactional notifications outbox & device push tokens |
+| `0024` | Enterprise schema hardening (OOXML import, style images, exception lifecycle, skill matrix, maintenance, fabric lots, bundle lineage) |
+| `0025` | Mathematical integrity hardening (Inline QC idempotency, unit conversion precision, quantity conservation triggers) |
+| `0026`–`0027` | Strict Multi-MD exclusive factory portfolio ownership, deterministic lock ordering & RLS isolation |
+| `0028` *(staged)* | `docs/migrations/202612030028_approval_first_registration_and_recovery.sql` (staged for explicit production approval; backend logic live on `main`) |
 
 ---
 
@@ -616,7 +615,7 @@ const { t } = useTranslation();
 
 **Never localise**: barcodes, job IDs (`JOB-1001`), bundle IDs (`BND-00521`), or numeric values.
 
-Translation files are located at `src/i18n/{en,ta,hi}.json`.
+Translation files are located at `src/i18n/locales/{en,ta,hi}/*.json`.
 
 ---
 
@@ -654,8 +653,8 @@ npm run ts-check
 
 ```bash
 cd backend
-npm test
-# Expected: 25 suites, 132 tests PASS
+npm test -- --runInBand
+# Expected: 30 suites, 188 tests PASS
 ```
 
 ### Backend Test Coverage
@@ -670,8 +669,8 @@ npm run test:cov
 ```bash
 cd backend
 npm run build
-node dist/scripts/verify-live-e2e.js
-# Runs live smoke checks against Railway + Supabase
+npm run verify:e2e
+# Verifies PostgreSQL (27 migrations), Redis PING/PONG, and Supabase Auth Admin
 ```
 
 ---
@@ -715,7 +714,8 @@ The backend auto-deploys on every push to the `main` branch of the GitHub reposi
 ### Deployment Checklist
 
 - [ ] `npm run ts-check` → 0 errors
-- [ ] `cd backend && npm test` → 126/126 pass
+- [ ] `cd backend && npm run build && npm test -- --runInBand` → 30/30 suites (188/188 tests) pass
+- [ ] `cd backend && npm run verify:e2e` → PostgreSQL (`27/27`), Redis, Supabase Auth Admin pass
 - [ ] No secrets in staged files (`git diff --staged`)
 - [ ] `git push origin main`
 - [ ] Railway build completes (check Railway dashboard)

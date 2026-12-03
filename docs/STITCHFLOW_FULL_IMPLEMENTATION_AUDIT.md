@@ -1,9 +1,9 @@
 # StitchFlow — Complete Project Implementation, Requirement Traceability & Production Readiness Audit
 
-**Audit Date:** 2026-11-30  
-**Audit Mode:** Read-Only Evidence-Driven Engineering Audit (No source/DB/deployment mutations performed)  
+**Original Baseline Audit Date:** 2026-11-30 (Updated Delta Section `§13` added 2026-12-03 @ `7a2d82a`)  
+**Audit Mode:** Evidence-Driven Engineering Audit  
 **Repository:** `c:\Users\Kathik\Downloads\StitchFlow-main`  
-**Audited Commit:** `main` @ `80965d2`  
+**Latest Verified Commit:** `main` @ **`7a2d82a`** (`§1`–`§12` preserve the `2026-11-30` baseline; see `§13` for `2026-12-02` – `2026-12-03` applied production migrations & fixes)  
 
 ---
 
@@ -174,3 +174,21 @@ Following the remediation, Migration `0024` hardening, and live database migrati
   - **BLOCKED**: `1` -> **`1`** (`1.7%` — EAS Android ARM64 APK quota / physical device QA)
   - **DEFECTIVE (Critical)**: `0` -> **`0`**
 - **Automated Verification**: `25 suites, 132 tests` passing (`57.98%` Stmts / `31.60%` Branch / `40.12%` Funcs / `59.98%` Lines), `0` frontend `ts-check` errors, `0` backend `tsc` / `nest build` errors, `24/24` live Supabase migrations applied & verified.
+
+---
+
+## 13. Subsequent Production & Security Increments (2026-12-02 – 2026-12-03, `7a2d82a`)
+
+- **Applied Live Database Migrations (`27/27` Verified via `npm run verify:e2e`)**:
+  - **`202612020025_mathematical_integrity_hardening.sql`**: Inline QC `request_id` idempotency (`inline_qc_audits_actor_request_uidx`) and `defect_occurrences`, 6-decimal micro-base unit precision consistency, transfer return bounds, and quantity conservation triggers (`mathematical-integrity.spec.ts`).
+  - **`202612030026_multi_md_factory_isolation.sql` & `202612030027_exclusive_md_portfolio_ownership.sql`**: Exclusive single-MD ownership per active factory, deterministic factory-before-profile lock ordering across `guard_user_assignment_portfolio()` and service mutations, role transition checks, governance boundaries, and strict cross-portfolio isolation (`multi-md-isolation.spec.ts`).
+- **Staged Migration (`202612030028`) & Backend Registration/Recovery**:
+  - `docs/migrations/202612030028_approval_first_registration_and_recovery.sql` staged in `docs/migrations/` (not applied to prod yet); backend `account_creation_requests`, subordinate approval workflows, and non-enumerable recovery tested locally in `approval-registration-recovery.spec.ts`. Frontend UI remains deferred.
+- **P0 Barcode Scanner Pipeline Hardening (`7a2d82a`)**:
+  - Eliminated the destructive 2.2s camera polling capture loop in `app/(app)/(tabs)/scan.tsx`, preserved ML Kit `raw` GS1 `\x1d` payloads, reclassified variable-length ITF (`itf14` -> `ITF`) cleanly, filtered HID modifier keys (`Shift`, `Alt`, `Control`, `CapsLock`) and double submits, blocked non-packing carton 403 auto-navigation, added 10-state diagnostics (`scanDiagnostics.ts`), added exact-case lookup precedence on `POST /api/v1/barcodes/resolve`, and verified pixel-level decoding of `TC-22_code11.png`–`TC-26_industrial2of5.png` via `pngjs` (`barcode-pipeline-hardening.spec.ts`). See [barcode-scanner-fix-report.md](file:///c:/Users/Kathik/Downloads/StitchFlow-main/docs/barcode-scanner-fix-report.md).
+- **Latest Verification Results (`2026-12-03`)**:
+  - `npm run ts-check` (`tsc --noEmit`): **0 errors**.
+  - `cd backend && npm run build`: **0 errors**.
+  - `cd backend && npm test -- --runInBand`: **30/30 suites passed, 188/188 tests passed**.
+  - `cd backend && npm run verify:e2e`: **PostgreSQL OK (27 migrations verified)**, **Redis OK (`PING -> PONG`)**, **Supabase Auth Admin OK**.
+  - **Atomic Requirements (`STITCHFLOW_REQUIREMENT_TRACEABILITY.csv`)**: `62` total rows (`REQ-54` Math Integrity `0025`, `REQ-55` Exclusive Multi-MD Portfolio `0026–0027`, `REQ-56` Approval-First Registration & Recovery Backend `0028`). Physical Android APK & hardware verification remains pending manual EAS build.
