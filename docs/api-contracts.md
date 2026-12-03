@@ -70,7 +70,7 @@ All endpoints return structured JSON and stable `errorCode` keys for frontend `i
 | `GET` | `/api/v1/bundles`, `/bundles/:id` | Scoped bundle list and detail |
 | `GET` | `/api/v1/bundles/print-queue`, `/bundles/:id/tag-payload` | Tag print queue and ZPL/TSPL payload generation |
 | `POST / GET` | `/api/v1/bundles/:id/reprint`, `/bundles/:id/print-logs` | Audited tag reprint request and print log history |
-| `POST` | `/api/v1/barcodes/resolve` | Read-only universal barcode lookup |
+| `POST` | `/api/v1/barcodes/resolve` | Read-only universal barcode lookup (`bundle`, `carton`, `job`, `location`; supports AIM prefix stripping, GS1 AIs, `clientRequestId`, exact-case match precedence, strict Multi-MD/factory scoping, returns `matchedBarcode`, `inputSource`, `404` on unknown/out-of-scope) |
 | `GET / POST / PATCH` | `/api/v1/masters/:kind`, `/masters/:kind/:id` | Buyers, styles, lines, and specialized masters (`cutting-masters`, `contacts`, `ranks`, `tailor-mappings`, `configs`) |
 | `GET / POST / PATCH` | `/api/v1/masters/locations`, `/masters/locations/:id` | Storage locations (code/name edit; deactivation toggle pending) |
 | `POST` | `/api/v1/masters/styles/:id/measurement-specs` | Configure POM millimeter limits by style and size |

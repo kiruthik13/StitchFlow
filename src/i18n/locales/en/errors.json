@@ -12,5 +12,18 @@
   "permissionDenied": "Permission denied for this action.",
   "duplicateScan": "Duplicate scan. This bundle was already processed.",
   "cameraPermissionRequired": "StitchFlow needs camera permission to scan barcodes.",
-  "invalidBarcodeFormat": "Invalid barcode format. Expected JOB-xxxx or BND-xxxxx."
+  "invalidBarcodeFormat": "Invalid barcode format. Expected JOB-xxxx or BND-xxxxx.",
+  "cameraPermissionDenied": "Camera permission is required. Enable camera access or enter the barcode manually.",
+  "cameraNotReady": "Camera is initializing. Hold steady and try again.",
+  "cameraCaptureFailed": "Camera frame capture failed. Check lighting and retry.",
+  "decoderUnavailable": "On-device extended barcode decoder is unavailable in this build.",
+  "barcodeNotDetected": "No barcode detected in the camera frame. Center the barcode and retry.",
+  "invalidBarcodePayload": "Decoded barcode payload is empty or invalid.",
+  "invalidBarcodeChecksum": "Barcode checksum verification failed. Rescan the label carefully.",
+  "barcodeNotResolved": "Barcode decoded successfully, but no matching record was found in this workspace.",
+  "networkUnavailable": "Network unavailable or request timed out. Check connection and retry.",
+  "sessionExpired": "Your session expired. Sign in again to continue scanning.",
+  "accessDenied": "Your role or factory assignment cannot access this barcode.",
+  "serverUnavailable": "Server error while resolving barcode. Please try again shortly.",
+  "productionUpdateFailed": "Barcode resolved, but stage completion failed. Check stage permissions and quantities."
 }

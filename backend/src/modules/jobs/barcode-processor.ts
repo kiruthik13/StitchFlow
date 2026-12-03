@@ -96,16 +96,21 @@ export function extractLookupCandidates(rawBarcode: string): {
   gs1?: Gs1ParsedData;
 } {
   let cleaned = rawBarcode.replace(/[\r\n\t]+$/g, '').trim();
-  if (/^\][A-Za-z][0-9]/.test(cleaned)) {
+  if (/^\][A-Za-z][0-9A-Za-z]/.test(cleaned)) {
     cleaned = cleaned.slice(3);
   }
   const gs1 = parseGs1Payload(rawBarcode);
   const candidates = new Set<string>([cleaned]);
 
+  // Preserve exact-case value first; add StitchFlow prefix normalization only for BND/JOB/CTN/LOC IDs
   if (/^BND-/i.test(cleaned)) {
     candidates.add('BND-' + cleaned.slice(4).toLowerCase());
     candidates.add('BND-' + cleaned.slice(4).toUpperCase());
+  } else if (/^(JOB|CTN|LOC)-/i.test(cleaned)) {
+    const dash = cleaned.indexOf('-');
+    candidates.add(cleaned.slice(0, dash).toUpperCase() + cleaned.slice(dash));
   }
+
   if (gs1?.serialNumber) candidates.add(gs1.serialNumber);
   if (gs1?.sscc) candidates.add(gs1.sscc);
   if (gs1?.gtin) candidates.add(gs1.gtin);

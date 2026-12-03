@@ -54,6 +54,7 @@ export interface ProcessedBarcode {
   symbology: KnownSymbology;
   inputSource: ScannerInputSource;
   timestamp: string;
+  errorCode?: 'INVALID_BARCODE_PAYLOAD' | 'INVALID_CHECKSUM';
   gs1?: Gs1ParsedData;
   checksumValid?: boolean;
   reason?: string;
@@ -239,7 +240,10 @@ export function processBarcodePayload(
     };
   }
 
-  let working = rawInput.replace(/[\r\n\t]+$/g, '').trim();
+  let working = rawInput.replace(/[\r\n\t]+$/g, '');
+  if (inputSource === 'manual') {
+    working = working.trim();
+  }
   if (options?.prefixStrip && working.startsWith(options.prefixStrip)) {
     working = working.slice(options.prefixStrip.length);
   }
@@ -247,7 +251,7 @@ export function processBarcodePayload(
     working = working.slice(0, -options.suffixStrip.length);
   }
 
-  if (!working || working.length > 512) {
+  if (!working || !working.trim() || working.length > 512) {
     return {
       valid: false,
       rawValue: rawInput,
@@ -255,20 +259,8 @@ export function processBarcodePayload(
       symbology: inputSource === 'manual' ? 'MANUAL' : 'UNKNOWN_HID',
       inputSource,
       timestamp,
-      reason: working ? 'Barcode exceeds 512 characters' : 'Empty barcode',
-    };
-  }
-
-  // Reject unsafe non-printable control characters (allow GS1 \x1d)
-  if (/[\x00-\x1c\x1e-\x1f\x7f]/.test(working)) {
-    return {
-      valid: false,
-      rawValue: rawInput,
-      normalizedValue: '',
-      symbology: inputSource === 'manual' ? 'MANUAL' : 'UNKNOWN_HID',
-      inputSource,
-      timestamp,
-      reason: 'Unsupported control characters in barcode',
+      errorCode: 'INVALID_BARCODE_PAYLOAD',
+      reason: working.length > 512 ? 'Barcode exceeds 512 characters' : 'Empty barcode',
     };
   }
 
@@ -279,10 +271,43 @@ export function processBarcodePayload(
         ? 'MANUAL'
         : 'UNKNOWN_HID';
 
+  const is2dSymbology =
+    symbology === 'QR_CODE' ||
+    symbology === 'GS1_QR' ||
+    symbology === 'MICRO_QR' ||
+    symbology === 'DATA_MATRIX' ||
+    symbology === 'GS1_DATA_MATRIX' ||
+    symbology === 'PDF417' ||
+    symbology === 'AZTEC' ||
+    symbology === 'ZXING_EXTENDED' ||
+    symbology === 'MANUAL';
+
+  // Reject unsafe non-printable C0/DEL control characters (allow GS1 \x1d, and allow \r/\n/\t inside 2D/manual payloads)
+  const badControlPattern = is2dSymbology
+    ? /[\x00-\x08\x0b-\x0c\x0e-\x1c\x1e-\x1f\x7f]/
+    : /[\x00-\x1c\x1e-\x1f\x7f]/;
+  if (badControlPattern.test(working)) {
+    return {
+      valid: false,
+      rawValue: rawInput,
+      normalizedValue: '',
+      symbology: inputSource === 'manual' ? 'MANUAL' : 'UNKNOWN_HID',
+      inputSource,
+      timestamp,
+      errorCode: 'INVALID_BARCODE_PAYLOAD',
+      reason: 'Unsupported control characters in barcode',
+    };
+  }
+
   const aimPrefix = working.slice(0, 3);
   if (AIM_PREFIX_MAP[aimPrefix]) {
     symbology = AIM_PREFIX_MAP[aimPrefix];
     working = working.slice(3);
+  }
+
+  // Android ML Kit maps ALL Barcode.FORMAT_ITF payloads (both 14-digit ITF-14 and variable-length ITF) to 'itf14'
+  if (symbology === 'ITF_14' && /^\d+$/.test(working) && working.length !== 14) {
+    symbology = 'ITF';
   }
 
   const gs1 = parseGs1Payload(rawInput.trim());
@@ -304,14 +329,15 @@ export function processBarcodePayload(
         symbology,
         inputSource,
         timestamp,
+        errorCode: 'INVALID_CHECKSUM',
         checksumValid: false,
         reason: `Invalid ${symbology} check digit`,
       };
     }
   }
 
-  // Preserve leading zeros & Full ASCII case; only normalize StitchFlow BND-/CTN-/JOB- prefixes
-  const normalizedValue = /^(BND|CTN|JOB)-/i.test(working)
+  // Preserve leading zeros & Full ASCII case; only normalize StitchFlow BND-/CTN-/JOB-/LOC- prefixes
+  const normalizedValue = /^(BND|CTN|JOB|LOC)-/i.test(working)
     ? working.slice(0, 4).toUpperCase() + working.slice(4)
     : working;
 

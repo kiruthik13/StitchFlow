@@ -29,7 +29,9 @@ export class GenerateBundleInput {
 }
 
 export class BarcodeInput {
-  @Matches(/^[\x20-\x7E\x1D]{1,512}$/, { message: 'Barcode must be 1 to 512 printable ASCII or GS1 characters' })
+  @Matches(/^[\x20-\x7E\x1D\r\n\t]{1,512}$/, {
+    message: 'Barcode must be 1 to 512 printable ASCII, GS1, or multiline 2D characters',
+  })
   barcode!: string;
 
   @IsOptional()
@@ -43,6 +45,10 @@ export class BarcodeInput {
   @IsOptional()
   @MaxLength(512)
   rawPayload?: string;
+
+  @IsOptional()
+  @MaxLength(128)
+  clientRequestId?: string;
 }
 
 export class ReprintInput {

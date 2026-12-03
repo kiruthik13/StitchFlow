@@ -22,26 +22,28 @@ class StitchFlowBarcodeModule(private val reactContext: ReactApplicationContext)
 
   override fun getName(): String = "StitchFlowBarcode"
 
+  private val supportedFormats = setOf(
+    Format.MICRO_QR_CODE,
+    Format.DATA_BAR,
+    Format.DATA_BAR_EXPANDED,
+    Format.QR_CODE,
+    Format.DATA_MATRIX,
+    Format.AZTEC,
+    Format.PDF_417,
+    Format.CODE_128,
+    Format.CODE_39,
+    Format.CODE_93,
+    Format.ITF,
+    Format.EAN_13,
+    Format.EAN_8,
+    Format.UPC_A,
+    Format.UPC_E,
+    Format.CODABAR
+  )
+
   private val reader: BarcodeReader by lazy {
     BarcodeReader().apply {
-      options.formats = setOf(
-        Format.MICRO_QR_CODE,
-        Format.DATA_BAR,
-        Format.DATA_BAR_EXPANDED,
-        Format.QR_CODE,
-        Format.DATA_MATRIX,
-        Format.AZTEC,
-        Format.PDF_417,
-        Format.CODE_128,
-        Format.CODE_39,
-        Format.CODE_93,
-        Format.ITF,
-        Format.EAN_13,
-        Format.EAN_8,
-        Format.UPC_A,
-        Format.UPC_E,
-        Format.CODABAR
-      )
+      options.formats = supportedFormats
       options.tryHarder = true
       options.tryRotate = true
       options.tryInvert = true
@@ -68,6 +70,7 @@ class StitchFlowBarcodeModule(private val reactContext: ReactApplicationContext)
   }
 
   private fun computeInSampleSize(width: Int, height: Int, maxDim: Int): Int {
+    if (width <= 0 || height <= 0) return 1
     var sample = 1
     var w = width
     var h = height
@@ -80,8 +83,23 @@ class StitchFlowBarcodeModule(private val reactContext: ReactApplicationContext)
   }
 
   @ReactMethod
+  fun getCapabilities(promise: Promise) {
+    val map = Arguments.createMap().apply {
+      putBoolean("available", true)
+      putString("decoder", "zxing-cpp")
+      putString("zxingVersion", "2.2.0")
+      val list = Arguments.createArray()
+      supportedFormats.forEach { list.pushString(it.name) }
+      putArray("formats", list)
+    }
+    promise.resolve(map)
+  }
+
+  @ReactMethod
   fun decodeOrExtractRoi(uriString: String, includeRoi: Boolean, promise: Promise) {
+    val startedNs = System.nanoTime()
     var bitmap: Bitmap? = null
+    var cropBitmap: Bitmap? = null
     var fileToCleanup: File? = null
     try {
       val uri = Uri.parse(uriString)
@@ -93,6 +111,7 @@ class StitchFlowBarcodeModule(private val reactContext: ReactApplicationContext)
       if (!file.exists()) {
         promise.resolve(Arguments.createMap().apply {
           putBoolean("decoded", false)
+          putString("errorCode", "CAMERA_CAPTURE_FAILED")
           putString("reason", "Image file not found")
         })
         return
@@ -100,15 +119,25 @@ class StitchFlowBarcodeModule(private val reactContext: ReactApplicationContext)
 
       val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
       BitmapFactory.decodeFile(file.absolutePath, bounds)
+      if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        promise.resolve(Arguments.createMap().apply {
+          putBoolean("decoded", false)
+          putString("errorCode", "CAMERA_CAPTURE_FAILED")
+          putString("reason", "Invalid captured frame dimensions")
+        })
+        return
+      }
 
+      // Bounded 1280px max dimension keeps small/dense labels sharp while staying well below 4GB RAM heap limits
       val opts = BitmapFactory.Options().apply {
         inPreferredConfig = Bitmap.Config.ARGB_8888
-        inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, 960)
+        inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, 1280)
       }
       val rawBitmap = BitmapFactory.decodeFile(file.absolutePath, opts)
       if (rawBitmap == null) {
         promise.resolve(Arguments.createMap().apply {
           putBoolean("decoded", false)
+          putString("errorCode", "CAMERA_CAPTURE_FAILED")
           putString("reason", "Failed to decode bitmap")
         })
         return
@@ -116,12 +145,26 @@ class StitchFlowBarcodeModule(private val reactContext: ReactApplicationContext)
       bitmap = rotateIfNeeded(rawBitmap, file.absolutePath)
 
       val results = reader.read(bitmap)
-      val first = results.firstOrNull()
+      var match = results.firstOrNull { !it.text.isNullOrEmpty() }
+
+      // Retry central ROI crop for small dense labels missed in full-frame pass
+      if (match == null && bitmap.width >= 64 && bitmap.height >= 64) {
+        val cw = max(32, (bitmap.width * 0.60).toInt())
+        val ch = max(32, (bitmap.height * 0.40).toInt())
+        val cx = max(0, (bitmap.width - cw) / 2)
+        val cy = max(0, (bitmap.height - ch) / 2)
+        cropBitmap = Bitmap.createBitmap(bitmap, cx, cy, cw, ch)
+        match = reader.read(cropBitmap).firstOrNull { !it.text.isNullOrEmpty() }
+      }
+
+      val durationMs = ((System.nanoTime() - startedNs) / 1_000_000L).toInt()
       val map = Arguments.createMap()
-      if (first != null && !first.text.isNullOrEmpty()) {
+      map.putInt("processingDurationMs", durationMs)
+
+      if (match != null && !match.text.isNullOrEmpty()) {
         map.putBoolean("decoded", true)
-        map.putString("text", first.text)
-        map.putString("format", first.format.name)
+        map.putString("text", match.text)
+        map.putString("format", match.format.name)
         map.putString("decoder", "zxing-cpp")
         promise.resolve(map)
         return
@@ -160,6 +203,7 @@ class StitchFlowBarcodeModule(private val reactContext: ReactApplicationContext)
     } catch (e: Exception) {
       promise.reject("E_BARCODE_DECODE", e.message, e)
     } finally {
+      cropBitmap?.recycle()
       bitmap?.recycle()
       fileToCleanup?.let {
         try {

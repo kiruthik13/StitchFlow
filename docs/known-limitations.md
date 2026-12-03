@@ -1,6 +1,6 @@
 # Known Limitations
 
-**Last Verified:** 2026-11-27  
+**Last Verified:** 2026-12-03  
 **Source of Truth:** Codebase audit (`app/`, `src/`, `backend/src/`) and [testing-report.md](file:///c:/Users/Kathik/Downloads/StitchFlow-main/docs/testing-report.md).
 
 ---
@@ -23,4 +23,4 @@
 
 - **Factory card click crash (`md/factory-[id]`)**: Resolved in `e583aab` by creating canonical `app/(app)/md/factory/[id].tsx` and `app/(app)/md/line/[id].tsx` (old route kept as redirect).
 - **FM permission conflicts (`canScan`, `canDispatch`)**: Resolved in `src/core/permissions/index.ts` and `FactoryScopeGuard`.
-- **Phase 1–6 backend & screen wiring**: All 7 role dashboards, jobs, approvals, bundles, cutting, routed stages, QC, packing, raw inventory, manifests, and reports are now wired to live endpoints when `EXPO_PUBLIC_DEMO_MODE=false`.
+- **Barcode scanner pipeline (`"Scan failed. Please try again."` blanket failures)**: Hardened on 2026-12-03 by removing the destructive 2.2s camera polling capture loop, preserving `raw` ML Kit GS1 `\x1d` payloads, fixing `itf14` variable-length classification, filtering HID modifier keys (`Shift`/`Alt`/`Control`/`CapsLock`), fixing non-packing carton 403 routing, adding exact-case lookup precedence on `/barcodes/resolve`, and introducing 10-state diagnostics (`scanDiagnostics.ts`) & `withStitchFlowBarcodeDecoder` manifest/gradle hardening. See [barcode-scanner-fix-report.md](file:///c:/Users/Kathik/Downloads/StitchFlow-main/docs/barcode-scanner-fix-report.md).

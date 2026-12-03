@@ -11,11 +11,13 @@ export interface StoredSession {
 export class ApiError extends Error {
   statusCode: number;
   errorCode: string;
+  requestId?: string;
 
-  constructor(statusCode: number, errorCode: string, message: string) {
+  constructor(statusCode: number, errorCode: string, message: string, requestId?: string) {
     super(message);
     this.statusCode = statusCode;
     this.errorCode = errorCode;
+    this.requestId = requestId;
   }
 }
 
@@ -65,12 +67,23 @@ export async function apiRequest<T>(
   path: string,
   options: RequestInit & { skipAuth?: boolean; timeoutMs?: number } = {},
 ): Promise<T> {
-  const { skipAuth = false, timeoutMs = 15000, headers, ...rest } = options;
+  const { skipAuth = false, timeoutMs = 15000, headers, signal: externalSignal, ...rest } = options;
   const session = skipAuth ? null : await getStoredSession();
 
   const execute = async (token?: string): Promise<Response> => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let timedOut = false;
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        throw new ApiError(0, 'ERR_REQUEST_CANCELLED', 'Request cancelled');
+      }
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
     try {
       return await fetch(`${getApiBaseUrl()}${path}`, {
         ...rest,
@@ -83,11 +96,15 @@ export async function apiRequest<T>(
       });
     } catch (err: any) {
       if (err?.name === 'AbortError') {
+        if (!timedOut && externalSignal?.aborted) {
+          throw new ApiError(0, 'ERR_REQUEST_CANCELLED', 'Request cancelled');
+        }
         throw new ApiError(0, 'ERR_REQUEST_TIMEOUT', 'StitchFlow server took too long to respond. Please try again.');
       }
       throw new ApiError(0, 'ERR_NETWORK_UNAVAILABLE', 'Unable to reach StitchFlow server.');
     } finally {
       clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
     }
   };
 
@@ -114,7 +131,8 @@ export async function apiRequest<T>(
 
   if (!res.ok) {
     const msg = Array.isArray(body?.message) ? body.message.join(', ') : body?.message || 'Request failed';
-    throw new ApiError(res.status, body?.errorCode || 'ERR_REQUEST_FAILED', msg);
+    const requestId = res.headers?.get?.('x-request-id') ?? body?.requestId ?? undefined;
+    throw new ApiError(res.status, body?.errorCode || 'ERR_REQUEST_FAILED', msg, requestId);
   }
 
   return body as T;

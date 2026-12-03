@@ -1,8 +1,8 @@
 # StitchFlow — Testing & Verification Report
 
-**Test Execution Date:** 2026-11-27  
-**Git Commit:** `7b78455` (code unchanged since `e583aab` / `a8d1991`)  
-**Environment:** Windows (local workstation), Node.js, TypeScript 6.0 (frontend), NestJS 10 / Jest 29 (backend)
+**Test Execution Date:** 2026-12-03  
+**Git Commit:** Current working tree (`40d8629` + P0 barcode scanner hardening)  
+**Environment:** Windows (local workstation), Node.js v22.23.5, TypeScript 6.0 (frontend), NestJS 10 / Jest 29 (backend)
 
 ---
 
@@ -12,7 +12,8 @@
 |---|---|---|---|
 | **Frontend TypeScript** | `npm run ts-check` (`tsc --noEmit`) | **PASSED** (exit 0) | 0 type errors across `app/` and `src/` |
 | **Backend Build** | `cd backend && npm run build` (`nest build`) | **PASSED** (exit 0) | Clean NestJS compilation |
-| **Backend Unit & Security Suites** | `cd backend && npm test -- --runInBand` | **PASSED** (exit 0) | **20/20 suites passed, 97/97 tests passed** in `19.595 s` (includes `notifications.spec.ts`, `barcode-scanner.spec.ts`, `specialized-barcode-decoder.spec.ts`) |
+| **Backend Unit & Security Suites** | `cd backend && npm test -- --runInBand` | **PASSED** (exit 0) | **30/30 suites passed, 188/188 tests passed** in `26.844 s` (includes `barcode-scanner.spec.ts`, `specialized-barcode-decoder.spec.ts`, and `barcode-pipeline-hardening.spec.ts`) |
+| **Live Infrastructure Verification** | `cd backend && npm run verify:e2e` | **PASSED** (exit 0) | PostgreSQL OK (`27` migrations verified), Redis OK (`PING -> PONG`), Supabase Auth Admin OK |
 
 ### Executed Backend Jest Suites (17 Suites / 79 Tests)
 1. `test/phase1-security.spec.ts` — Auth guards, RBAC, `FactoryScopeGuard`
@@ -32,6 +33,9 @@
 15. `test/routed-workflow.spec.ts` — Route setup, stage completion, QC, packing, dispatch
 16. `test/employee-enrollment.spec.ts` — Pre-enrolled roster registration & approval
 17. `test/document-export.spec.ts` — CSV/PDF/XLS export & formula escaping
+
+### Executed New Scanner Hardening Suite
+18. `test/barcode-pipeline-hardening.spec.ts` — Variable-length `itf14` -> `ITF` classification, GS1 `\x1d` & exact-case/leading-zero preservation, multiline 2D payloads, HID prefix/suffix stripping & cooldown reset, 13-code diagnostics & redacted ring buffer, missing native module fallback (`DECODER_UNAVAILABLE`), real PNG `TC-22..TC-26` pixel decoding via `pngjs`, and backend exact-case `resolveUniversalBarcode` scope checks.
 
 > **Test Scope Note**: Backend Jest suites use mocked database/Supabase/Redis dependencies to verify business rules, authorization, quantity bounds, and error codes deterministically without mutating live production data.
 

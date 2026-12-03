@@ -9,6 +9,7 @@ import { AppInput } from '../../design-system/components/AppInput';
 import { AppText } from '../../design-system/components/AppText';
 import { spacing } from '../../design-system/tokens/spacing';
 import { apiRequest } from '../../services/api/apiClient';
+import { classifyResolutionError, recordScannerDiagnostic } from '../../services/barcode/scanDiagnostics';
 import { useAuthStore } from '../../store/authStore';
 
 interface Option { id: string; name: string; isActive?: boolean }
@@ -69,7 +70,18 @@ export function CutStockView({ mode }: { mode: 'output-in' | 'output-out' }) {
       method: 'POST', body: JSON.stringify({ barcode: barcode.trim() }),
     }),
     onSuccess: setBundle,
-    onError: () => Alert.alert(t('errors:scanFailed')),
+    onError: (err) => {
+      const classified = classifyResolutionError(err);
+      recordScannerDiagnostic({
+        state: 'SCAN_ERROR',
+        errorCode: classified.errorCode,
+        httpStatus: classified.httpStatus,
+        requestId: classified.requestId,
+        inputSource: 'manual',
+        summary: `CutStockView lookup failed (${classified.errorCode})`,
+      });
+      Alert.alert(t(classified.translationKey));
+    },
   });
   const send = useMutation({
     mutationFn: (selected: BundleLookup) => apiRequest(`/inventory/${mode}`, {

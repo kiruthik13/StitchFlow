@@ -13,7 +13,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { CameraView, useCameraPermissions } from 'expo-camera';
+import { CameraView, useCameraPermissions, Camera as ExpoCamera } from 'expo-camera';
 import { BundleEvidencePanel } from '../../../src/features/operations/BundleEvidencePanel';
 import { BundleDutyPanel } from '../../../src/features/operations/BundleDutyPanel';
 import { ApiError, apiRequest } from '../../../src/services/api/apiClient';
@@ -26,6 +26,14 @@ import {
   ScannerInputSource,
 } from '../../../src/services/barcode/barcodeProcessor';
 import { decodeCapturedCameraFrame } from '../../../src/services/barcode/cameraFrameDecoder';
+import {
+  classifyProductionUpdateError,
+  classifyResolutionError,
+  getScannerErrorTranslationKey,
+  recordScannerDiagnostic,
+  ScannerErrorCode,
+  ScannerState,
+} from '../../../src/services/barcode/scanDiagnostics';
 import { useScanInput } from '../../../src/hooks/useScanInput';
 import * as Haptics from 'expo-haptics';
 import {
@@ -91,6 +99,34 @@ interface LiveStep {
   completed: number;
   available: number;
 }
+interface ResolvedEntitySummary {
+  id: string;
+  entityType: 'carton' | 'job' | 'location';
+  barcode?: string;
+  bundleCode?: string;
+  jobCode?: string;
+  quantity?: number;
+  code?: string;
+  name?: string;
+  status?: string;
+  orderQuantity?: number;
+  factoryId?: string;
+  factoryName?: string | null;
+  matchedBarcode?: string;
+}
+
+const SCANNER_STATE_VARIANT: Record<ScannerState, 'neutral' | 'brand' | 'success' | 'warning' | 'danger'> = {
+  IDLE: 'neutral',
+  CAMERA_PERMISSION_REQUIRED: 'warning',
+  CAMERA_INITIALIZING: 'brand',
+  SCANNING_ACTIVE: 'brand',
+  FRAME_DECODING: 'brand',
+  BARCODE_DECODED: 'brand',
+  RESOLVING_SERVER: 'brand',
+  RESOLVED_ENTITY: 'success',
+  BARCODE_UNREGISTERED: 'warning',
+  SCAN_ERROR: 'danger',
+};
 
 type ScanPhase = 'idle' | 'resolved' | 'quantity-entry' | 'confirmed';
 
@@ -114,7 +150,11 @@ export default function ScanTabScreen() {
 
   const [permission, requestPermission] = useCameraPermissions();
   const [cameraActive, setCameraActive] = useState(false);
+  const [cameraReady, setCameraReady] = useState(false);
+  const [scannerState, setScannerState] = useState<ScannerState>('IDLE');
+  const [scannerError, setScannerError] = useState<{ code: ScannerErrorCode; message: string } | null>(null);
   const [liveBundle, setLiveBundle] = useState<LiveBundle | null>(null);
+  const [resolvedEntity, setResolvedEntity] = useState<ResolvedEntitySummary | null>(null);
   const [unregisteredDecode, setUnregisteredDecode] = useState<ProcessedBarcode | null>(null);
   const [lastProcessed, setLastProcessed] = useState<ProcessedBarcode | null>(null);
   const [reticleMode, setReticleMode] = useState<'2d' | '1d'>('2d');
@@ -123,12 +163,27 @@ export default function ScanTabScreen() {
   const [busy, setBusy] = useState(false);
   const [hidConnected, setHidConnected] = useState(hidScannerAdapter.isHardwareConnected);
   const inFlight = useRef(false);
+  const isMountedRef = useRef(true);
+  const scanGenerationRef = useRef(0);
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const lastHidSubmitAtRef = useRef(0);
   const cameraRef = useRef<CameraView>(null);
 
-  const { handleKeyInput } = useScanInput((scannedCode) => {
-    setHidConnected(true);
-    hidScannerAdapter.emitScan(scannedCode);
+  const { handleKeyInput, resetBuffer } = useScanInput((scannedCode, meta) => {
+    lastHidSubmitAtRef.current = Date.now();
+    setHidConnected(meta.source !== 'manual');
+    hidScannerAdapter.emitScan(scannedCode, meta.source);
   });
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      scanGenerationRef.current += 1;
+      activeAbortRef.current?.abort();
+      activeAbortRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     return hidScannerAdapter.onBarcodeScanned((barcode, processed) => {
@@ -143,64 +198,135 @@ export default function ScanTabScreen() {
   }, [isDemoMode]);
 
   useFocusEffect(useCallback(() => () => {
+    scanGenerationRef.current += 1;
+    activeAbortRef.current?.abort();
+    activeAbortRef.current = null;
+    inFlight.current = false;
+    setBusy(false);
     setCameraActive(false);
+    setCameraReady(false);
     setTorchOn(false);
-  }, []));
+    resetBuffer();
+  }, [resetBuffer]));
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
       if (state !== 'active') {
+        scanGenerationRef.current += 1;
+        activeAbortRef.current?.abort();
+        activeAbortRef.current = null;
+        inFlight.current = false;
+        setBusy(false);
         setCameraActive(false);
+        setCameraReady(false);
         setTorchOn(false);
+      } else if (scannerState === 'CAMERA_PERMISSION_REQUIRED') {
+        void ExpoCamera.getCameraPermissionsAsync().then((perm) => {
+          if (isMountedRef.current && perm.granted) {
+            setScannerState('IDLE');
+            setScannerError(null);
+          }
+        }).catch(() => {});
       }
     });
     return () => sub.remove();
-  }, []);
+  }, [scannerState]);
 
-  const scanExtendedFrame = useCallback(async (silent = false) => {
-    if (!cameraRef.current || busy || inFlight.current) return;
+  const scanExtendedFrame = useCallback(async () => {
+    if (!cameraRef.current || !cameraReady) {
+      const msg = t(getScannerErrorTranslationKey('CAMERA_NOT_READY'));
+      setScannerState('SCAN_ERROR');
+      setScannerError({ code: 'CAMERA_NOT_READY', message: msg });
+      Alert.alert(t('common:scanBarcode'), msg);
+      return;
+    }
+    if (busy || inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
+    setScannerError(null);
+    setScannerState('FRAME_DECODING');
     let handedOffToLookup = false;
     try {
-      const pic = await cameraRef.current.takePictureAsync({ quality: 0.55, skipProcessing: true });
+      const pic = await cameraRef.current.takePictureAsync({
+        quality: 0.85,
+        skipProcessing: false,
+        exif: true,
+        shutterSound: false,
+      });
       if (!pic?.uri) {
-        if (!silent) Alert.alert(t('errors:scanFailed'), 'Could not capture camera frame');
+        const msg = t(getScannerErrorTranslationKey('CAMERA_CAPTURE_FAILED'));
+        recordScannerDiagnostic({
+          state: 'SCAN_ERROR',
+          errorCode: 'CAMERA_CAPTURE_FAILED',
+          inputSource: 'camera',
+          summary: 'takePictureAsync returned empty URI',
+        });
+        setScannerState('SCAN_ERROR');
+        setScannerError({ code: 'CAMERA_CAPTURE_FAILED', message: msg });
+        Alert.alert(t('common:scanBarcode'), msg);
         return;
       }
       const outcome = await decodeCapturedCameraFrame(pic.uri);
+      recordScannerDiagnostic({
+        state: outcome.decoded ? 'BARCODE_DECODED' : 'SCAN_ERROR',
+        decoderTier: outcome.decoderTier,
+        symbology: outcome.symbology,
+        errorCode: outcome.decoded ? undefined : (outcome.errorCode ?? 'BARCODE_NOT_DETECTED'),
+        processingDurationMs: outcome.processingDurationMs,
+        inputSource: 'camera',
+        summary: outcome.decoded
+          ? `Extended decode succeeded (${outcome.decoderTier})`
+          : (outcome.reason ?? 'Extended decode returned no barcode'),
+      });
       if (outcome.decoded && outcome.rawText) {
         inFlight.current = false;
         handedOffToLookup = true;
         await lookupLive(outcome.rawText, { inputSource: 'camera', expoType: outcome.symbology });
-      } else if (!silent) {
-        Alert.alert(t('common:scanBarcode'), outcome.reason ?? 'No barcode detected in frame');
+      } else {
+        const code: ScannerErrorCode = outcome.errorCode ?? 'BARCODE_NOT_DETECTED';
+        const msg = t(getScannerErrorTranslationKey(code));
+        setScannerState('SCAN_ERROR');
+        setScannerError({ code, message: msg });
+        Alert.alert(t('common:scanBarcode'), msg);
       }
     } catch {
-      if (!silent) Alert.alert(t('errors:scanFailed'));
+      const msg = t(getScannerErrorTranslationKey('CAMERA_CAPTURE_FAILED'));
+      recordScannerDiagnostic({
+        state: 'SCAN_ERROR',
+        errorCode: 'CAMERA_CAPTURE_FAILED',
+        inputSource: 'camera',
+        summary: 'Extended capture threw an exception',
+      });
+      setScannerState('SCAN_ERROR');
+      setScannerError({ code: 'CAMERA_CAPTURE_FAILED', message: msg });
+      Alert.alert(t('common:scanBarcode'), msg);
     } finally {
       if (!handedOffToLookup) inFlight.current = false;
-      setBusy(false);
+      if (isMountedRef.current) setBusy(false);
     }
-  }, [busy, t]);
-
-  // Automatic Tier 2 -> Tier 3 fallback probe while camera is active and Tier 1 has not decoded
-  useEffect(() => {
-    if (isDemoMode || !cameraActive || phase !== 'idle') return;
-    const timer = setInterval(() => {
-      if (!busy && !inFlight.current && cameraRef.current) {
-        void scanExtendedFrame(true);
-      }
-    }, 2200);
-    return () => clearInterval(timer);
-  }, [isDemoMode, cameraActive, phase, busy, scanExtendedFrame]);
+  }, [busy, cameraReady, t]);
 
   const openCamera = async () => {
+    setScannerError(null);
     const access = permission?.granted ? permission : await requestPermission();
     if (!access?.granted) {
-      Alert.alert(t('errors:cameraPermissionRequired'));
+      const msg = t(getScannerErrorTranslationKey('CAMERA_PERMISSION_DENIED'));
+      setScannerState('CAMERA_PERMISSION_REQUIRED');
+      setScannerError({ code: 'CAMERA_PERMISSION_DENIED', message: msg });
+      recordScannerDiagnostic({
+        state: 'CAMERA_PERMISSION_REQUIRED',
+        errorCode: 'CAMERA_PERMISSION_DENIED',
+        inputSource: 'camera',
+        summary: 'Camera permission denied by user or policy',
+      });
+      Alert.alert(t('common:scanBarcode'), msg);
       return;
     }
+    setCameraReady(false);
+    setResolvedEntity(null);
+    setUnregisteredDecode(null);
+    setLiveBundle(null);
+    setScannerState('CAMERA_INITIALIZING');
     setCameraActive(true);
   };
 
@@ -211,70 +337,144 @@ export default function ScanTabScreen() {
     if (inFlight.current) return;
     const validation = validateBarcodeFormat(value, opts);
     if (!validation.valid || !validation.processed) {
+      const code: ScannerErrorCode = validation.errorCode ?? 'INVALID_BARCODE_PAYLOAD';
+      const msg = validation.reason ?? t(getScannerErrorTranslationKey(code));
       setCameraActive(false);
+      setCameraReady(false);
       setTorchOn(false);
-      Alert.alert(t('errors:validationError'), validation.reason ?? '');
+      setScannerState('SCAN_ERROR');
+      setScannerError({ code, message: msg });
+      recordScannerDiagnostic({
+        state: 'SCAN_ERROR',
+        errorCode: code,
+        inputSource: opts?.inputSource ?? 'manual',
+        summary: `Local barcode validation failed: ${validation.reason ?? code}`,
+      });
+      Alert.alert(t('errors:validationError'), msg);
       return;
     }
+
     const processed = validation.processed;
     const barcode = processed.normalizedValue;
+    const gen = ++scanGenerationRef.current;
+    activeAbortRef.current?.abort();
+    const abortController = new AbortController();
+    activeAbortRef.current = abortController;
+
     setLastProcessed(processed);
     inFlight.current = true;
     setBusy(true);
     setCameraActive(false);
+    setCameraReady(false);
     setTorchOn(false);
+    setScannerError(null);
+    setScannerState('BARCODE_DECODED');
     setLiveBundle(null);
+    setResolvedEntity(null);
     setUnregisteredDecode(null);
     setSteps([]);
     setStageQuantities({});
+
     try {
-      const resolved = await apiRequest<LiveBundle & { entityType?: string }>('/barcodes/resolve', {
+      setScannerState('RESOLVING_SERVER');
+      const resolved = await apiRequest<
+        (LiveBundle & { entityType?: 'bundle' | 'carton' | 'job' | 'location' })
+        | (ResolvedEntitySummary & { entityType: 'carton' | 'job' | 'location' })
+      >('/barcodes/resolve', {
         method: 'POST',
+        signal: abortController.signal,
         body: JSON.stringify({
           barcode,
           symbology: processed.symbology,
           inputSource: processed.inputSource,
           rawPayload: processed.rawValue,
+          clientRequestId: `scan-${gen}-${Date.now()}`,
         }),
       });
+      if (!isMountedRef.current || gen !== scanGenerationRef.current) return;
+
       if (resolved.entityType && resolved.entityType !== 'bundle') {
+        const entity = resolved as ResolvedEntitySummary;
+        setScannerState('RESOLVED_ENTITY');
+        setResolvedEntity(entity);
+        recordScannerDiagnostic({
+          state: 'RESOLVED_ENTITY',
+          symbology: processed.symbology,
+          inputSource: processed.inputSource,
+          summary: `Resolved ${entity.entityType} (${entity.matchedBarcode ?? barcode})`,
+        });
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-        if (resolved.entityType === 'job' && resolved.id) {
-          router.push(`/(app)/jobs/${resolved.id}` as never);
-        } else if (resolved.entityType === 'carton' && resolved.id) {
-          router.push(`/(app)/cartons/${resolved.id}` as never);
-        } else {
-          Alert.alert(resolved.entityType.toUpperCase(), barcode);
+        if (entity.entityType === 'job' && entity.id) {
+          router.push(`/(app)/jobs/${entity.id}` as never);
+        } else if (entity.entityType === 'carton' && entity.id && serverPermissions.includes('CAN_CREATE_CARTON')) {
+          router.push(`/(app)/cartons/${entity.id}` as never);
         }
         return;
       }
-      setLiveBundle(resolved);
+
+      const bundleResolved = resolved as LiveBundle;
+      setScannerState('RESOLVED_ENTITY');
+      setLiveBundle(bundleResolved);
+      recordScannerDiagnostic({
+        state: 'RESOLVED_ENTITY',
+        symbology: processed.symbology,
+        inputSource: processed.inputSource,
+        summary: `Resolved bundle ${bundleResolved.bundleCode}`,
+      });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       try {
-        setSteps(await apiRequest<LiveStep[]>(`/production/bundles/${resolved.id}/route`));
+        const routeSteps = await apiRequest<LiveStep[]>(`/production/bundles/${bundleResolved.id}/route`, {
+          signal: abortController.signal,
+        });
+        if (isMountedRef.current && gen === scanGenerationRef.current) {
+          setSteps(routeSteps);
+        }
       } catch {
-        setSteps([]);
+        if (isMountedRef.current && gen === scanGenerationRef.current) {
+          setSteps([]);
+        }
       }
     } catch (error) {
-      if (error instanceof ApiError) {
-        if (error.statusCode === 404) {
-          setUnregisteredDecode(processed);
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-        } else if (error.statusCode === 0) {
-          Alert.alert(t('errors:networkError'));
-        } else if (error.statusCode === 401 || error.statusCode === 403) {
-          Alert.alert(t('errors:unauthorized'), error.message);
-        } else if (error.statusCode === 400) {
-          Alert.alert(t('errors:validationError'), error.message);
-        } else {
-          Alert.alert(t('errors:scanFailed'), error.message);
-        }
+      if (!isMountedRef.current || gen !== scanGenerationRef.current) return;
+      if (error instanceof ApiError && error.errorCode === 'ERR_REQUEST_CANCELLED') {
+        setScannerState('IDLE');
+        return;
+      }
+      if (error instanceof ApiError && error.statusCode === 404) {
+        setScannerState('BARCODE_UNREGISTERED');
+        setUnregisteredDecode(processed);
+        recordScannerDiagnostic({
+          state: 'BARCODE_UNREGISTERED',
+          errorCode: 'BARCODE_NOT_RESOLVED',
+          symbology: processed.symbology,
+          inputSource: processed.inputSource,
+          httpStatus: 404,
+          requestId: error.requestId,
+          summary: `Decoded ${processed.symbology} payload not registered in workspace`,
+        });
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       } else {
-        Alert.alert(t('errors:scanFailed'));
+        const classified = classifyResolutionError(error);
+        const localizedMsg = t(classified.translationKey);
+        setScannerState('SCAN_ERROR');
+        setScannerError({ code: classified.errorCode, message: localizedMsg });
+        recordScannerDiagnostic({
+          state: 'SCAN_ERROR',
+          errorCode: classified.errorCode,
+          symbology: processed.symbology,
+          inputSource: processed.inputSource,
+          httpStatus: classified.httpStatus,
+          requestId: classified.requestId,
+          summary: `Server lookup failed (${classified.errorCode})`,
+        });
+        Alert.alert(t('common:scanBarcode'), localizedMsg);
       }
     } finally {
+      if (activeAbortRef.current === abortController) {
+        activeAbortRef.current = null;
+      }
       inFlight.current = false;
-      setBusy(false);
+      if (isMountedRef.current) setBusy(false);
     }
   };
 
@@ -325,11 +525,21 @@ export default function ScanTabScreen() {
           ? { ...item, ready: false, completed: item.completed + quantity } : item));
         Alert.alert(t('common:sync'), `${liveBundle.bundleCode} · ${step.stageCode} · ${quantity} (Pending Sync)`);
       } else {
-        Alert.alert(t(error instanceof ApiError && error.statusCode === 0 ? 'errors:networkError' : 'errors:scanFailed'));
+        const classified = classifyProductionUpdateError(error);
+        const msg = t(classified.translationKey);
+        setScannerError({ code: classified.errorCode, message: msg });
+        recordScannerDiagnostic({
+          state: 'SCAN_ERROR',
+          errorCode: classified.errorCode,
+          httpStatus: classified.httpStatus,
+          requestId: classified.requestId,
+          summary: `Stage completion failed (${classified.errorCode})`,
+        });
+        Alert.alert(t('production:confirmRouteStep'), msg);
       }
     } finally {
       inFlight.current = false;
-      setBusy(false);
+      if (isMountedRef.current) setBusy(false);
     }
   };
 
@@ -370,7 +580,11 @@ export default function ScanTabScreen() {
     resolveCode(code);
   };
 
-  const handleManualLookup = () => { if (isDemoMode) resolveCode(manualCode); else void lookupLive(manualCode); };
+  const handleManualLookup = () => {
+    if (Date.now() - lastHidSubmitAtRef.current < 350) return;
+    if (isDemoMode) resolveCode(manualCode);
+    else void lookupLive(manualCode, { inputSource: 'manual' });
+  };
 
   const handleConfirmQuantity = () => {
     if (!scanResult?.resolvedBundle) return;
@@ -434,7 +648,10 @@ export default function ScanTabScreen() {
               Optical QR / 1D & HID Scanner
             </AppText>
           </View>
-          {isDemoMode && <StatusBadge label={t('common:demoModeBadge')} variant="warning" size="sm" />}
+          {isDemoMode
+            ? <StatusBadge label={t('common:demoModeBadge')} variant="warning" size="sm" />
+            : <StatusBadge label={scannerState.replace(/_/g, ' ')} variant={SCANNER_STATE_VARIANT[scannerState]} size="sm" />
+          }
         </View>
       </View>
 
@@ -459,7 +676,25 @@ export default function ScanTabScreen() {
             ref={cameraRef}
             style={StyleSheet.absoluteFill}
             facing="back"
+            autofocus="on"
             enableTorch={torchOn}
+            onCameraReady={() => {
+              setCameraReady(true);
+              setScannerState('SCANNING_ACTIVE');
+            }}
+            onMountError={(event) => {
+              const msg = t(getScannerErrorTranslationKey('CAMERA_NOT_READY'));
+              setCameraActive(false);
+              setCameraReady(false);
+              setScannerState('SCAN_ERROR');
+              setScannerError({ code: 'CAMERA_NOT_READY', message: `${msg}${event?.message ? ` (${event.message})` : ''}` });
+              recordScannerDiagnostic({
+                state: 'SCAN_ERROR',
+                errorCode: 'CAMERA_NOT_READY',
+                inputSource: 'camera',
+                summary: `Camera mount failed: ${event?.message ?? 'unknown'}`,
+              });
+            }}
             barcodeScannerSettings={{
               barcodeTypes: [
                 'qr', 'code128', 'code39', 'code93', 'itf14',
@@ -467,7 +702,10 @@ export default function ScanTabScreen() {
                 'datamatrix', 'pdf417', 'aztec',
               ],
             }}
-            onBarcodeScanned={busy ? undefined : ({ data, type }) => void lookupLive(data, { expoType: type, inputSource: 'camera' })}
+            onBarcodeScanned={busy ? undefined : (event) => {
+              const rawPayload = (event as { raw?: string; data: string }).raw ?? event.data;
+              void lookupLive(rawPayload, { expoType: event.type, inputSource: 'camera' });
+            }}
           />}
           {/* Laser Corner Reticles */}
           <View style={[styles.bracketTL, { borderColor: tokens.brand }]} />
@@ -586,7 +824,8 @@ export default function ScanTabScreen() {
               onChangeText={setManualCode}
               placeholder={isDemoMode ? "e.g. BND-00521" : t("common:scanBarcode")}
               placeholderTextColor={tokens.textDisabled}
-              autoCapitalize="characters"
+              autoCapitalize="none"
+              autoCorrect={false}
               style={[
                 styles.textInput,
                 {
@@ -625,6 +864,62 @@ export default function ScanTabScreen() {
             </View>
           </View>
         </AppCard>
+
+        {!isDemoMode && scannerError && (
+          <View
+            style={[
+              styles.warningBox,
+              {
+                backgroundColor: tokens.dangerLight,
+                borderColor: tokens.danger,
+                marginBottom: spacing[3],
+              },
+            ]}
+          >
+            <AlertTriangle size={18} color={tokens.danger} />
+            <View style={{ flex: 1, marginLeft: spacing[2.5] }}>
+              <AppText variant="label" bold style={{ color: tokens.danger }}>
+                {scannerError.code}
+              </AppText>
+              <AppText variant="caption" color="secondary">
+                {scannerError.message}
+              </AppText>
+            </View>
+          </View>
+        )}
+
+        {!isDemoMode && resolvedEntity && (
+          <AppCard padding={spacing[3.5]} style={{ marginBottom: spacing[3] }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <StatusBadge label={resolvedEntity.entityType.toUpperCase()} variant="success" size="sm" />
+              {resolvedEntity.factoryName && (
+                <AppText variant="caption" color="secondary">{resolvedEntity.factoryName}</AppText>
+              )}
+            </View>
+            <AppText variant="h4" bold style={{ marginTop: spacing[1.5] }}>
+              {resolvedEntity.barcode ?? resolvedEntity.code ?? resolvedEntity.jobCode ?? resolvedEntity.matchedBarcode}
+            </AppText>
+            <AppText variant="bodySmall" color="secondary">
+              {[
+                resolvedEntity.name,
+                resolvedEntity.bundleCode,
+                resolvedEntity.jobCode,
+                resolvedEntity.quantity !== undefined ? `${resolvedEntity.quantity} pcs` : undefined,
+                resolvedEntity.orderQuantity !== undefined ? `${resolvedEntity.orderQuantity} pcs` : undefined,
+                resolvedEntity.status,
+              ].filter(Boolean).join(' · ')}
+            </AppText>
+            {resolvedEntity.entityType === 'carton' && serverPermissions.includes('CAN_CREATE_CARTON') && (
+              <AppButton
+                title={t('packing:openCarton', { defaultValue: 'Open Carton' })}
+                variant="outline"
+                size="sm"
+                style={{ marginTop: spacing[2] }}
+                onPress={() => router.push(`/(app)/cartons/${resolvedEntity.id}` as never)}
+              />
+            )}
+          </AppCard>
+        )}
 
         {lastProcessed && (
           <AppCard padding={spacing[3]} style={{ marginBottom: spacing[3] }}>
@@ -711,6 +1006,11 @@ export default function ScanTabScreen() {
                 {liveBundle.currentStage ? `Current: ${liveBundle.currentStage}` : ''}
                 {liveBundle.currentStage && liveBundle.nextEligibleStage ? ' · ' : ''}
                 {liveBundle.nextEligibleStage ? `Next: ${liveBundle.nextEligibleStage}` : ''}
+              </AppText>
+            )}
+            {liveBundle.qcBalance && (
+              <AppText variant="caption" color="secondary" style={{ marginTop: 2 }}>
+                {`QC: ${liveBundle.qcBalance.inspected} inspected · ${liveBundle.qcBalance.passed} passed · ${liveBundle.qcBalance.rework} rework · ${liveBundle.qcBalance.rejected} rejected · ${liveBundle.qcBalance.released} released`}
               </AppText>
             )}
             {steps.filter(step => step.ready).map(step => {

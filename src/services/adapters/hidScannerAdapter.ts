@@ -14,6 +14,7 @@ export interface BarcodeValidationResult {
   valid: boolean;
   normalized: string;
   reason?: string;
+  errorCode?: ProcessedBarcode['errorCode'];
   processed?: ProcessedBarcode;
 }
 
@@ -26,6 +27,7 @@ export function validateBarcodeFormat(
     valid: processed.valid,
     normalized: processed.normalizedValue,
     reason: processed.reason,
+    errorCode: processed.errorCode,
     processed,
   };
 }
@@ -38,12 +40,47 @@ export interface IHIDScannerAdapter {
   sendSimulatedScan: (barcode: string) => void;
 }
 
+export interface HIDAdapterConfig {
+  prefixStrip?: string;
+  suffixStrip?: string;
+  cooldownMs?: number;
+  defaultSource?: ScannerInputSource;
+}
+
 export class HIDKeyboardWedgeAdapter implements IHIDScannerAdapter {
   public isHardwareConnected = false;
   public lastScanAt: number | null = null;
   private lastBarcode = '';
   private listeners: ((barcode: string, processed?: ProcessedBarcode) => void)[] = [];
-  private readonly cooldownMs = 1200;
+  private cooldownMs = 1200;
+  private prefixStrip = '';
+  private suffixStrip = '';
+  private defaultSource: ScannerInputSource = 'hid';
+
+  setConfig(config: HIDAdapterConfig): void {
+    if (config.prefixStrip !== undefined) this.prefixStrip = config.prefixStrip;
+    if (config.suffixStrip !== undefined) this.suffixStrip = config.suffixStrip;
+    if (config.cooldownMs !== undefined && config.cooldownMs >= 0) {
+      this.cooldownMs = config.cooldownMs;
+    }
+    if (config.defaultSource !== undefined) this.defaultSource = config.defaultSource;
+  }
+
+  resetCooldown(): void {
+    this.lastBarcode = '';
+    this.lastScanAt = null;
+  }
+
+  private applyStrip(raw: string): string {
+    let cleaned = raw;
+    if (this.prefixStrip && cleaned.startsWith(this.prefixStrip)) {
+      cleaned = cleaned.slice(this.prefixStrip.length);
+    }
+    if (this.suffixStrip && cleaned.endsWith(this.suffixStrip)) {
+      cleaned = cleaned.slice(0, cleaned.length - this.suffixStrip.length);
+    }
+    return cleaned;
+  }
 
   onBarcodeScanned(callback: (barcode: string, processed?: ProcessedBarcode) => void): () => void {
     this.listeners.push(callback);
@@ -52,8 +89,9 @@ export class HIDKeyboardWedgeAdapter implements IHIDScannerAdapter {
     };
   }
 
-  emitScan(barcode: string, source: ScannerInputSource = 'hid'): boolean {
-    const check = validateBarcodeFormat(barcode, { inputSource: source });
+  emitScan(barcode: string, source: ScannerInputSource = this.defaultSource): boolean {
+    const stripped = this.applyStrip(barcode);
+    const check = validateBarcodeFormat(stripped, { inputSource: source });
     if (!check.valid || !check.processed) return false;
     const now = Date.now();
     if (check.normalized === this.lastBarcode && this.lastScanAt && now - this.lastScanAt < this.cooldownMs) {

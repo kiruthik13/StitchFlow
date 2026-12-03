@@ -233,9 +233,16 @@ export class JobWorkflowService {
     if (!cleaned || candidates.length === 0) {
       throw new BadRequestException('Invalid empty barcode');
     }
+    const exactCandidates = candidates;
     const upperCandidates = candidates.map((c) => c.toUpperCase());
+    const matchMetadata = {
+      matchedBarcode: cleaned,
+      symbology: input.symbology ?? null,
+      inputSource: input.inputSource ?? null,
+      gs1: gs1 ?? null,
+    };
 
-    // 1. Registered production bundle (enriched with authorized master, route, and QC state)
+    // 1. Registered production bundle (exact-case preferred, fallback uppercase prefix/SKU)
     const { rows: bundleRows } = await this.db.query(
       `SELECT b.id, b.barcode AS "bundleCode", b.job_id AS "jobId", j.job_code AS "jobCode",
               j.factory_id AS "factoryId", j.line_id AS "lineId", b.size, b.color, b.quantity,
@@ -269,74 +276,80 @@ export class JobWorkflowService {
        LEFT JOIN public.departments d ON d.id = l.department_id
        LEFT JOIN public.units u ON u.id = d.unit_id
        LEFT JOIN public.bundle_quality_balances qb ON qb.bundle_id = b.id
-       WHERE ${jobReadScope} AND UPPER(b.barcode) = ANY($4::text[]) AND b.status = 'active'
+       WHERE ${jobReadScope}
+         AND (b.barcode = ANY($4::text[]) OR UPPER(b.barcode) = ANY($5::text[]))
+         AND b.status = 'active'
+       ORDER BY CASE WHEN b.barcode = ANY($4::text[]) THEN 0 ELSE 1 END
        LIMIT 1`,
-      [...jobScopeParams(user), upperCandidates],
+      [...jobScopeParams(user), exactCandidates, upperCandidates],
     );
     if (bundleRows[0]) {
       return {
         ...bundleRows[0],
         entityType: 'bundle',
-        symbology: input.symbology ?? null,
-        gs1: gs1 ?? null,
+        ...matchMetadata,
       };
     }
 
     // 2. Registered export/packing carton
     const { rows: cartonRows } = await this.db.query(
       `SELECT c.id, c.barcode, c.quantity, c.bundle_id AS "bundleId",
-              b.barcode AS "bundleCode", j.job_code AS "jobCode", f.id AS "factoryId"
+              b.barcode AS "bundleCode", j.job_code AS "jobCode", f.id AS "factoryId",
+              f.name AS "factoryName"
        FROM public.bundle_cartons c
        JOIN public.bundles b ON b.id = c.bundle_id
        JOIN public.jobs j ON j.id = b.job_id
        JOIN public.factories f ON f.id = j.factory_id
-       WHERE ${jobReadScope} AND UPPER(c.barcode) = ANY($4::text[])
+       WHERE ${jobReadScope}
+         AND (c.barcode = ANY($4::text[]) OR UPPER(c.barcode) = ANY($5::text[]))
+       ORDER BY CASE WHEN c.barcode = ANY($4::text[]) THEN 0 ELSE 1 END
        LIMIT 1`,
-      [...jobScopeParams(user), upperCandidates],
+      [...jobScopeParams(user), exactCandidates, upperCandidates],
     );
     if (cartonRows[0]) {
       return {
         ...cartonRows[0],
         entityType: 'carton',
-        symbology: input.symbology ?? null,
-        gs1: gs1 ?? null,
+        ...matchMetadata,
       };
     }
 
     // 3. Registered work order (job_code)
     const { rows: jobRows } = await this.db.query(
       `SELECT j.id, j.job_code AS "jobCode", j.status, j.order_quantity AS "orderQuantity",
-              j.factory_id AS "factoryId"
+              j.factory_id AS "factoryId", f.name AS "factoryName"
        FROM public.jobs j
        JOIN public.factories f ON f.id = j.factory_id
-       WHERE ${jobReadScope} AND UPPER(j.job_code) = ANY($4::text[])
+       WHERE ${jobReadScope}
+         AND (j.job_code = ANY($4::text[]) OR UPPER(j.job_code) = ANY($5::text[]))
+       ORDER BY CASE WHEN j.job_code = ANY($4::text[]) THEN 0 ELSE 1 END
        LIMIT 1`,
-      [...jobScopeParams(user), upperCandidates],
+      [...jobScopeParams(user), exactCandidates, upperCandidates],
     );
     if (jobRows[0]) {
       return {
         ...jobRows[0],
         entityType: 'job',
-        symbology: input.symbology ?? null,
-        gs1: gs1 ?? null,
+        ...matchMetadata,
       };
     }
 
     // 4. Registered storage location
     const { rows: locRows } = await this.db.query(
-      `SELECT sl.id, sl.code, sl.name, sl.factory_id AS "factoryId"
+      `SELECT sl.id, sl.code, sl.name, sl.factory_id AS "factoryId", f.name AS "factoryName"
        FROM public.storage_locations sl
        JOIN public.factories f ON f.id = sl.factory_id
-       WHERE ${factoryScope} AND UPPER(sl.code) = ANY($4::text[])
+       WHERE ${factoryScope}
+         AND (sl.code = ANY($4::text[]) OR UPPER(sl.code) = ANY($5::text[]))
+       ORDER BY CASE WHEN sl.code = ANY($4::text[]) THEN 0 ELSE 1 END
        LIMIT 1`,
-      [...jobScopeParams(user), upperCandidates],
+      [...jobScopeParams(user), exactCandidates, upperCandidates],
     );
     if (locRows[0]) {
       return {
         ...locRows[0],
         entityType: 'location',
-        symbology: input.symbology ?? null,
-        gs1: gs1 ?? null,
+        ...matchMetadata,
       };
     }
 
