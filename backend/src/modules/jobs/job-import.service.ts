@@ -268,6 +268,13 @@ export class JobImportService {
       throw new BadRequestException(`Cannot commit import with ${preview.invalidCount} invalid row(s)`);
     }
     return this.db.withTransaction(async (client) => {
+      const { rowCount: scopedFactoryCount } = await client.query(
+        `SELECT 1 FROM public.factories f WHERE ${factoryScope} AND f.id = $4 FOR SHARE OF f`,
+        [...jobScopeParams(user), factoryId],
+      );
+      if (!scopedFactoryCount) {
+        throw new ForbiddenException('Factory is outside your authorized scope');
+      }
       const createdIds: string[] = [];
       for (const item of preview.rows) {
         const d = item.data;

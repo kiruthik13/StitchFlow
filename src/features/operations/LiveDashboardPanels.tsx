@@ -6,6 +6,8 @@ import { useTranslation } from 'react-i18next';
 import { AppButton } from '../../design-system/components/AppButton';
 import { AppCard } from '../../design-system/components/AppCard';
 import { AppText } from '../../design-system/components/AppText';
+import { FactorySelector } from '../../design-system/components/dashboard';
+import { useScopedFactorySelection } from './useLiveDashboardData';
 import { spacing } from '../../design-system/tokens/spacing';
 import { apiRequest } from '../../services/api/apiClient';
 import { useAuthStore } from '../../store/authStore';
@@ -155,18 +157,25 @@ export function LiveReportsPanel() {
   const { t } = useTranslation(['common', 'production', 'reports', 'errors']);
   const router = useRouter();
   const user = useAuthStore(state => state.user);
+  const { isMd, factories, selectedFactory, setSelectedFactory, effectiveFactoryId } = useScopedFactorySelection({ allowAllForMd: true });
   const [exportingFormat, setExportingFormat] = React.useState<'pdf' | 'excel' | null>(null);
   const query = useInfiniteQuery({
-    queryKey: ['live-reports', user?.id],
+    queryKey: ['live-reports', user?.id, effectiveFactoryId ?? 'all'],
     initialPageParam: undefined as string | undefined,
     enabled: !!user,
-    queryFn: ({ pageParam }) => apiRequest<ReportJob[]>(pageParam ? `/reports/jobs?after=${encodeURIComponent(pageParam)}` : '/reports/jobs'),
+    queryFn: ({ pageParam }) => {
+      const params = new URLSearchParams();
+      if (effectiveFactoryId && isMd) params.set('factoryId', effectiveFactoryId);
+      if (pageParam) params.set('after', pageParam);
+      const qs = params.toString();
+      return apiRequest<ReportJob[]>(qs ? `/reports/jobs?${qs}` : '/reports/jobs');
+    },
     getNextPageParam: page => page.length === 100 ? page[page.length - 1].id : undefined,
   });
   const handleRoleExport = async (format: 'pdf' | 'excel') => {
     setExportingFormat(format);
     try {
-      await exportRoleReport(format, user?.factoryId);
+      await exportRoleReport(format, effectiveFactoryId);
     } catch {
       // Handled gracefully
     } finally {
@@ -179,8 +188,12 @@ export function LiveReportsPanel() {
       let cursor: string | null = null;
       // Keep shares bounded on phones. Each server page is individually scoped by the current session.
       for (let index = 0; index < 10; index++) {
+        const params = new URLSearchParams();
+        if (effectiveFactoryId && isMd) params.set('factoryId', effectiveFactoryId);
+        if (cursor) params.set('after', cursor);
+        const qs = params.toString();
         const page: { csv: string; nextCursor: string | null } = await apiRequest(
-          cursor ? `/reports/jobs/export?after=${encodeURIComponent(cursor)}` : '/reports/jobs/export',
+          qs ? `/reports/jobs/export?${qs}` : '/reports/jobs/export',
         );
         chunks.push(index ? page.csv.slice(page.csv.indexOf('\r\n') + 2) : page.csv);
         cursor = page.nextCursor;
@@ -198,6 +211,13 @@ export function LiveReportsPanel() {
   });
   return (
     <View style={{ gap: spacing[3] }}>
+      {isMd && factories.length > 0 && (
+        <FactorySelector
+          items={[{ id: 'all', label: t('common:all') || 'All' }, ...factories.map((f) => ({ id: f.id, label: f.name }))]}
+          selectedId={selectedFactory || 'all'}
+          onSelect={setSelectedFactory}
+        />
+      )}
       <AppCard padding={spacing[3.5]}>
         <AppText variant="label" bold style={{ marginBottom: spacing[2] }}>
           {t(`common:roles.${user?.role ?? 'operator'}`)} · {t('reports:reports')}

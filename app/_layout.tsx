@@ -1,5 +1,5 @@
 import '../src/i18n';
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { useFactoryUpdates } from '../src/services/api/useFactoryUpdates';
 import { useNotificationUpdates } from '../src/services/api/useNotificationUpdates';
 import { ForegroundNotificationBanner } from '../src/design-system/components/notifications/ForegroundNotificationBanner';
@@ -12,7 +12,7 @@ import { useLanguageStore } from '../src/store/languageStore';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { focusManager, QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 
 // Prevent native splash screen from auto-hiding until AnimatedBrandSplash takes over
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -30,6 +30,17 @@ const queryClient = new QueryClient({
 });
 
 function FactoryUpdates() {
+  const userId = useAuthStore((s) => s.user?.id);
+  const client = useQueryClient();
+  const prevUserId = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (prevUserId.current && prevUserId.current !== userId) {
+      client.clear();
+    }
+    prevUserId.current = userId;
+  }, [userId, client]);
+
   useFactoryUpdates();
   useNotificationUpdates();
   return null;

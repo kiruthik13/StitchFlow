@@ -34,7 +34,9 @@ const DEMO_USERS = [
 ];
 
 const FLOOR_ROLES: UserRole[] = ['operator', 'supervisor', 'qc-inspector', 'store-dispatch', 'packing-staff'];
-const ALL_ROLES: UserRole[] = ['md', 'factory-manager', ...FLOOR_ROLES];
+// Ordinary MDs may appoint Factory Managers and floor staff within their own portfolio, never peer MDs.
+const ALL_ROLES: UserRole[] = ['factory-manager', ...FLOOR_ROLES];
+const MULTI_FACTORY_ROLES = new Set<UserRole>(['factory-manager']);
 
 interface RosterItem {
   employeeId: string;
@@ -503,9 +505,7 @@ export default function UserManagementScreen() {
               const designationHint = (u.designation ?? '').toLowerCase();
               const inferredRole: UserRole | undefined =
                 !u.requested_role && user?.role === 'md'
-                  ? designationHint.includes('managing director')
-                    ? 'md'
-                    : designationHint.includes('factory manager')
+                  ? designationHint.includes('factory manager')
                     ? 'factory-manager'
                     : undefined
                   : undefined;
@@ -536,9 +536,12 @@ export default function UserManagementScreen() {
               );
               const chosenFactories = factorySelections[u.id] ?? defaultFactories;
 
-              const toggleFactorySelection = (targetFacId: string) => {
+              const toggleFactorySelection = (targetFacId: string, roleForUser: UserRole) => {
                 setFactorySelections((prev) => {
                   const cur = prev[u.id] ?? defaultFactories;
+                  if (!MULTI_FACTORY_ROLES.has(roleForUser)) {
+                    return { ...prev, [u.id]: [targetFacId] };
+                  }
                   const exists = cur.includes(targetFacId);
                   if (exists && cur.length <= 1) return prev;
                   const next = exists ? cur.filter((idVal) => idVal !== targetFacId) : [...cur, targetFacId];
@@ -607,7 +610,15 @@ export default function UserManagementScreen() {
                           return (
                             <TouchableOpacity
                               key={roleOpt}
-                              onPress={() => setRoleSelections((prev) => ({ ...prev, [u.id]: roleOpt }))}
+                              onPress={() => {
+                                setRoleSelections((prev) => ({ ...prev, [u.id]: roleOpt }));
+                                if (!MULTI_FACTORY_ROLES.has(roleOpt)) {
+                                  const singleId = (factorySelections[u.id] ?? defaultFactories)[0] ?? u.factory_id;
+                                  if (singleId) {
+                                    setFactorySelections((prev) => ({ ...prev, [u.id]: [singleId] }));
+                                  }
+                                }
+                              }}
                               style={[
                                 styles.roleChip,
                                 {
@@ -638,7 +649,7 @@ export default function UserManagementScreen() {
                               return (
                                 <TouchableOpacity
                                   key={fac.id}
-                                  onPress={() => toggleFactorySelection(fac.id)}
+                                  onPress={() => toggleFactorySelection(fac.id, chosenRole)}
                                   style={[
                                     styles.roleChip,
                                     {
@@ -711,7 +722,7 @@ export default function UserManagementScreen() {
                               return (
                                 <TouchableOpacity
                                   key={fac.id}
-                                  onPress={() => toggleFactorySelection(fac.id)}
+                                  onPress={() => toggleFactorySelection(fac.id, u.role_code as UserRole)}
                                   style={[
                                     styles.roleChip,
                                     {

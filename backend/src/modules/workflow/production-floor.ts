@@ -43,8 +43,9 @@ export class CreateWorkAssignmentInput {
 export class ProductionFloorService {
   constructor(private readonly db: DatabaseService, private readonly audit: AuditService) {}
 
-  private async assertFactory(user: AuthenticatedUser, factoryId: string) {
-    const { rowCount } = await this.db.query(
+  private async assertFactory(user: AuthenticatedUser, factoryId: string, client?: { query: DatabaseService['query'] }) {
+    const runner = client ?? this.db;
+    const { rowCount } = await runner.query(
       `SELECT 1 FROM public.factories f WHERE ${factoryScope} AND f.id = $4`,
       [...jobScopeParams(user), factoryId],
     );
@@ -67,8 +68,8 @@ export class ProductionFloorService {
   }
 
   async reportIssue(user: AuthenticatedUser, body: ReportIssueInput) {
-    await this.assertFactory(user, body.factoryId);
     return this.db.withTransaction(async client => {
+      await this.assertFactory(user, body.factoryId, client);
       const { rows: [row] } = await client.query(
         `INSERT INTO public.production_issues (factory_id, category, machine_code, stoppage_minutes, description, reported_by)
          VALUES ($1, $2, $3, $4, $5, $6)
@@ -151,8 +152,8 @@ export class ProductionFloorService {
   }
 
   async createAssignment(user: AuthenticatedUser, body: CreateWorkAssignmentInput) {
-    await this.assertFactory(user, body.factoryId);
     return this.db.withTransaction(async client => {
+      await this.assertFactory(user, body.factoryId, client);
       const bundleCheck = await client.query(
         `SELECT 1 FROM public.bundles b
          JOIN public.jobs j ON j.id = b.job_id

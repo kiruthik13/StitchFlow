@@ -13,6 +13,8 @@ import { AppCard } from '../../../src/design-system/components/AppCard';
 import { AppText } from '../../../src/design-system/components/AppText';
 import { AppButton } from '../../../src/design-system/components/AppButton';
 import { EmptyState } from '../../../src/design-system/components/EmptyState';
+import { FactorySelector } from '../../../src/design-system/components/dashboard';
+import { useScopedFactorySelection } from '../../../src/features/operations/useLiveDashboardData';
 import { spacing } from '../../../src/design-system/tokens/spacing';
 
 interface DailyDigest {
@@ -33,11 +35,12 @@ export default function DailyDigestScreen() {
   const { user, isDemoMode } = useAuthStore();
   const { t } = useTranslation(['common', 'production', 'reports', 'errors']);
   const [exporting, setExporting] = useState<'pdf' | 'excel' | null>(null);
+  const { isMd, factories, selectedFactory, setSelectedFactory, effectiveFactoryId } = useScopedFactorySelection({ allowAllForMd: true });
 
   const handleExport = async (format: 'pdf' | 'excel') => {
     setExporting(format);
     try {
-      await exportRoleReport(format, user?.factoryId);
+      await exportRoleReport(format, effectiveFactoryId);
     } catch {
       Alert.alert(t('errors:serverError'));
     } finally {
@@ -46,11 +49,11 @@ export default function DailyDigestScreen() {
   };
 
   const query = useQuery({
-    queryKey: ['daily-digest', user?.id, user?.factoryId],
+    queryKey: ['daily-digest', user?.id, effectiveFactoryId ?? 'all'],
     enabled: !isDemoMode && !!user,
     queryFn: () =>
       apiRequest<DailyDigest>(
-        user?.factoryId ? `/analytics/daily-digest?factoryId=${encodeURIComponent(user.factoryId)}` : '/analytics/daily-digest',
+        effectiveFactoryId ? `/analytics/daily-digest?factoryId=${encodeURIComponent(effectiveFactoryId)}` : '/analytics/daily-digest',
       ),
   });
 
@@ -59,7 +62,14 @@ export default function DailyDigestScreen() {
   return (
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
       <AppHeader title={t('production:dailyDigest', { defaultValue: 'Production Daily Digest' })} showBack onBack={() => router.back()} />
-      <ScrollView contentContainerStyle={{ padding: spacing[4], paddingBottom: insets.bottom + spacing[6] }}>
+      <ScrollView contentContainerStyle={{ padding: spacing[4], paddingBottom: insets.bottom + spacing[6], gap: spacing[3] }}>
+        {!isDemoMode && isMd && factories.length > 0 && (
+          <FactorySelector
+            items={[{ id: 'all', label: t('common:all') || 'All' }, ...factories.map((f) => ({ id: f.id, label: f.name }))]}
+            selectedId={selectedFactory || 'all'}
+            onSelect={setSelectedFactory}
+          />
+        )}
         {isDemoMode || !d ? (
           <EmptyState title={t('common:noData')} />
         ) : (

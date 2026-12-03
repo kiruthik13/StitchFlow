@@ -69,6 +69,7 @@ describe('Remediation Coverage: XLSX, Bulk Import, Location Deactivation & Excep
   it('blocks storage location deactivation when stock balance or pending handovers exist', async () => {
     const client = {
       query: jest.fn()
+        .mockResolvedValueOnce({ rows: [{ id: 'loc-1' }] })
         .mockResolvedValueOnce({ rows: [{ pending: '0', balance: '50' }] }),
     };
     const db = { withTransaction: jest.fn((fn) => fn(client)) } as unknown as DatabaseService;
@@ -78,6 +79,7 @@ describe('Remediation Coverage: XLSX, Bulk Import, Location Deactivation & Excep
 
     // When balance=0 and pending=0 -> deactivates cleanly
     client.query
+      .mockResolvedValueOnce({ rows: [{ id: 'loc-1' }] })
       .mockResolvedValueOnce({ rows: [{ pending: '0', balance: '0' }] })
       .mockResolvedValueOnce({ rows: [{ id: 'loc-1', factoryId: facId, code: 'LOC-1', name: 'Bay 1', isActive: false }] });
     const updated = await cutStock.setLocationActive(userOf('factory-manager'), 'loc-1', facId, false);

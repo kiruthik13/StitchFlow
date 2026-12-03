@@ -126,8 +126,9 @@ export class ConfigUpsertInput {
 export class SpecializedMastersService {
   constructor(private readonly db: DatabaseService, private readonly audit: AuditService) {}
 
-  private async assertFactory(user: AuthenticatedUser, factoryId: string) {
-    const { rowCount } = await this.db.query(
+  private async assertFactory(user: AuthenticatedUser, factoryId: string, client?: { query: DatabaseService['query'] }) {
+    const runner = client ?? this.db;
+    const { rowCount } = await runner.query(
       `SELECT 1 FROM public.factories f WHERE ${factoryScope} AND f.id = $4`,
       [...jobScopeParams(user), factoryId],
     );
@@ -147,8 +148,8 @@ export class SpecializedMastersService {
   }
 
   async createCuttingMaster(user: AuthenticatedUser, body: CuttingMasterInput) {
-    await this.assertFactory(user, body.factoryId);
     return this.db.withTransaction(async client => {
+      await this.assertFactory(user, body.factoryId, client);
       try {
         const { rows: [row] } = await client.query(
           `INSERT INTO public.cutting_masters (factory_id, code, name, phone, specialization)
@@ -218,8 +219,8 @@ export class SpecializedMastersService {
   }
 
   async createContact(user: AuthenticatedUser, body: ContactInput) {
-    await this.assertFactory(user, body.factoryId);
     return this.db.withTransaction(async client => {
+      await this.assertFactory(user, body.factoryId, client);
       try {
         const { rows: [row] } = await client.query(
           `INSERT INTO public.contacts (factory_id, code, name, contact_type, phone, email, company)
@@ -291,8 +292,8 @@ export class SpecializedMastersService {
   }
 
   async createRank(user: AuthenticatedUser, body: RankInput) {
-    await this.assertFactory(user, body.factoryId);
     return this.db.withTransaction(async client => {
+      await this.assertFactory(user, body.factoryId, client);
       try {
         const { rows: [row] } = await client.query(
           `INSERT INTO public.ranks (factory_id, code, name, level_order, base_rate)
@@ -365,8 +366,8 @@ export class SpecializedMastersService {
   }
 
   async createTailorMapping(user: AuthenticatedUser, body: TailorMappingInput) {
-    await this.assertFactory(user, body.factoryId);
     return this.db.withTransaction(async client => {
+      await this.assertFactory(user, body.factoryId, client);
       const line = await client.query(
         'SELECT 1 FROM public.production_lines WHERE id = $1 AND factory_id = $2 AND is_active',
         [body.lineId, body.factoryId],
@@ -456,9 +457,9 @@ export class SpecializedMastersService {
   }
 
   async upsertConfig(user: AuthenticatedUser, body: ConfigUpsertInput) {
-    await this.assertFactory(user, body.factoryId);
     const key = body.configKey.trim();
     return this.db.withTransaction(async client => {
+      await this.assertFactory(user, body.factoryId, client);
       const { rows: [row] } = await client.query(
         `INSERT INTO public.configurations (factory_id, config_key, config_value, description, updated_by, updated_at)
          VALUES ($1, $2, $3, $4, $5, NOW())
@@ -519,6 +520,7 @@ export class SpecializedMastersService {
 
     try {
       const updated = await this.db.withTransaction(async (client) => {
+        await this.assertFactory(user, style.factory_id, client);
         const { rows: [row] } = await client.query<{
           id: string;
           factoryId: string;

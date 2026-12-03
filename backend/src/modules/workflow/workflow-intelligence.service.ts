@@ -553,11 +553,19 @@ export class WorkflowIntelligenceService {
         fromStatus = existing?.status ?? null;
         if (assigneeUserId) {
           const { rows: [assignee] } = await client.query<{ id: string }>(
-            `SELECT p.id FROM public.profiles p
-             WHERE p.id = $1 AND p.organization_id = $2 AND p.account_status = 'active'`,
-            [assigneeUserId, user.organizationId],
+            `SELECT p.id
+             FROM public.profiles p
+             JOIN public.user_assignments ua
+               ON ua.profile_id = p.id
+              AND ua.factory_id = $3
+              AND ua.is_active = TRUE
+             WHERE p.id = $1
+               AND p.organization_id = $2
+               AND p.account_status = 'active'
+               AND p.role_code <> 'md'`,
+            [assigneeUserId, user.organizationId, factoryId],
           );
-          if (!assignee) throw new BadRequestException('Responsible employee not found in organization');
+          if (!assignee) throw new BadRequestException('Responsible employee not assigned to this factory');
         }
         const category = exceptionId.startsWith('handover:')
           ? 'handover_discrepancy'

@@ -12,6 +12,8 @@ import { AppCard } from '../../../src/design-system/components/AppCard';
 import { AppText } from '../../../src/design-system/components/AppText';
 import { StatusBadge } from '../../../src/design-system/components/StatusBadge';
 import { EmptyState } from '../../../src/design-system/components/EmptyState';
+import { FactorySelector } from '../../../src/design-system/components/dashboard';
+import { useScopedFactorySelection } from '../../../src/features/operations/useLiveDashboardData';
 import { formatCurrencyAmount } from '../../../src/features/operations/dashboardCalculations';
 import { spacing } from '../../../src/design-system/tokens/spacing';
 
@@ -32,16 +34,26 @@ export default function ReworkCostScreen() {
   const { tokens } = useThemeStore();
   const { user, isDemoMode } = useAuthStore();
   const { t } = useTranslation(['common', 'quality']);
+  const { isMd, factories, selectedFactory, setSelectedFactory, effectiveFactoryId } = useScopedFactorySelection();
 
   const query = useQuery({
-    queryKey: ['rework-cost', user?.id, user?.factoryId],
-    enabled: !isDemoMode && !!user?.factoryId,
-    queryFn: () => apiRequest<{ items: ReworkCostItem[] }>(`/analytics/rework-cost?factoryId=${encodeURIComponent(user!.factoryId!)}`),
+    queryKey: ['rework-cost', user?.id, effectiveFactoryId],
+    enabled: !isDemoMode && !!effectiveFactoryId,
+    queryFn: () => apiRequest<{ items: ReworkCostItem[] }>(`/analytics/rework-cost?factoryId=${encodeURIComponent(effectiveFactoryId!)}`),
   });
 
   return (
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
       <AppHeader title={t('quality:reworkCost', { defaultValue: 'Rework Cost Intelligence' })} showBack onBack={() => router.back()} />
+      {!isDemoMode && isMd && factories.length > 1 && (
+        <View style={{ paddingHorizontal: spacing[4], paddingTop: spacing[3] }}>
+          <FactorySelector
+            items={factories.map((f) => ({ id: f.id, label: f.name }))}
+            selectedId={selectedFactory}
+            onSelect={setSelectedFactory}
+          />
+        </View>
+      )}
       <FlatList
         data={isDemoMode ? [] : (query.data?.items ?? [])}
         keyExtractor={(item) => item.jobId}

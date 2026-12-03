@@ -55,6 +55,17 @@ export class NotificationsController {
        FROM public.notifications
        WHERE recipient_user_id = $1
          AND organization_id = $2
+         AND (
+           factory_id IS NULL
+           OR EXISTS (
+             SELECT 1
+             FROM public.user_assignments ua
+             JOIN public.factories f ON f.id = ua.factory_id AND f.is_active = TRUE AND f.organization_id = $2
+             WHERE ua.profile_id = $1
+               AND ua.factory_id = public.notifications.factory_id
+               AND ua.is_active = TRUE
+           )
+         )
          AND ($3::text IS NULL OR category = $3)
          AND ($4::boolean = false OR read_at IS NULL)
          AND ($5::boolean = false OR action_required = true)
@@ -82,7 +93,19 @@ export class NotificationsController {
       `SELECT COUNT(*) FILTER (WHERE read_at IS NULL)::text AS unread,
               COUNT(*) FILTER (WHERE read_at IS NULL AND action_required = true)::text AS "actionRequired"
        FROM public.notifications
-       WHERE recipient_user_id = $1 AND organization_id = $2`,
+       WHERE recipient_user_id = $1
+         AND organization_id = $2
+         AND (
+           factory_id IS NULL
+           OR EXISTS (
+             SELECT 1
+             FROM public.user_assignments ua
+             JOIN public.factories f ON f.id = ua.factory_id AND f.is_active = TRUE AND f.organization_id = $2
+             WHERE ua.profile_id = $1
+               AND ua.factory_id = public.notifications.factory_id
+               AND ua.is_active = TRUE
+           )
+         )`,
       [user.id, user.organizationId],
     );
     return {
@@ -169,7 +192,20 @@ export class NotificationsController {
     const { rowCount } = await this.db.query(
       `UPDATE public.notifications
        SET read_at = now()
-       WHERE recipient_user_id = $1 AND organization_id = $2 AND read_at IS NULL`,
+       WHERE recipient_user_id = $1
+         AND organization_id = $2
+         AND read_at IS NULL
+         AND (
+           factory_id IS NULL
+           OR EXISTS (
+             SELECT 1
+             FROM public.user_assignments ua
+             JOIN public.factories f ON f.id = ua.factory_id AND f.is_active = TRUE AND f.organization_id = $2
+             WHERE ua.profile_id = $1
+               AND ua.factory_id = public.notifications.factory_id
+               AND ua.is_active = TRUE
+           )
+         )`,
       [user.id, user.organizationId],
     );
     return { updated: rowCount ?? 0 };
@@ -187,7 +223,20 @@ export class NotificationsController {
               read_at AS "readAt", action_completed_at AS "actionCompletedAt",
               created_at AS "createdAt"
        FROM public.notifications
-       WHERE id = $1 AND recipient_user_id = $2 AND organization_id = $3`,
+       WHERE id = $1
+         AND recipient_user_id = $2
+         AND organization_id = $3
+         AND (
+           factory_id IS NULL
+           OR EXISTS (
+             SELECT 1
+             FROM public.user_assignments ua
+             JOIN public.factories f ON f.id = ua.factory_id AND f.is_active = TRUE AND f.organization_id = $3
+             WHERE ua.profile_id = $2
+               AND ua.factory_id = public.notifications.factory_id
+               AND ua.is_active = TRUE
+           )
+         )`,
       [id, user.id, user.organizationId],
     );
     if (!rows[0]) throw new NotFoundException('Notification not found');
@@ -199,7 +248,20 @@ export class NotificationsController {
     const { rows } = await this.db.query(
       `UPDATE public.notifications
        SET read_at = COALESCE(read_at, now())
-       WHERE id = $1 AND recipient_user_id = $2 AND organization_id = $3
+       WHERE id = $1
+         AND recipient_user_id = $2
+         AND organization_id = $3
+         AND (
+           factory_id IS NULL
+           OR EXISTS (
+             SELECT 1
+             FROM public.user_assignments ua
+             JOIN public.factories f ON f.id = ua.factory_id AND f.is_active = TRUE AND f.organization_id = $3
+             WHERE ua.profile_id = $2
+               AND ua.factory_id = public.notifications.factory_id
+               AND ua.is_active = TRUE
+           )
+         )
        RETURNING id, read_at AS "readAt"`,
       [id, user.id, user.organizationId],
     );

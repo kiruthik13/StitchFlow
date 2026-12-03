@@ -22,6 +22,8 @@ describe('Phase 3 completion: production issues and work assignments', () => {
     const audit = { record: jest.fn().mockResolvedValue(undefined) } as unknown as AuditService;
     const client = {
       query: jest.fn()
+        // reportIssue: assertFactory -> insert
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ '?column?': 1 }] })
         .mockResolvedValueOnce({
           rows: [{
             id: 'iss-1',
@@ -34,6 +36,8 @@ describe('Phase 3 completion: production issues and work assignments', () => {
             createdAt: '2026-11-26',
           }],
         })
+        // createAssignment: assertFactory -> bundleCheck -> insert
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ '?column?': 1 }] })
         .mockResolvedValueOnce({ rowCount: 1, rows: [{ '?column?': 1 }] })
         .mockResolvedValueOnce({
           rows: [{
@@ -77,7 +81,9 @@ describe('Phase 3 completion: production issues and work assignments', () => {
   it('rejects work assignment when bundle is outside the factory', async () => {
     const audit = { record: jest.fn() } as unknown as AuditService;
     const client = {
-      query: jest.fn().mockResolvedValueOnce({ rowCount: 0, rows: [] }),
+      query: jest.fn()
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ '?column?': 1 }] })
+        .mockResolvedValueOnce({ rowCount: 0, rows: [] }),
     };
     const db = {
       query: jest.fn().mockResolvedValue({ rowCount: 1, rows: [{ '?column?': 1 }] }),
@@ -97,8 +103,10 @@ describe('Phase 3 completion: production issues and work assignments', () => {
 
   it('rejects issue reporting outside authorized factory scope', async () => {
     const audit = { record: jest.fn() } as unknown as AuditService;
+    const client = { query: jest.fn().mockResolvedValue({ rowCount: 0, rows: [] }) };
     const db = {
       query: jest.fn().mockResolvedValue({ rowCount: 0, rows: [] }),
+      withTransaction: jest.fn(async (cb: (c: typeof client) => Promise<unknown>) => cb(client)),
     } as unknown as DatabaseService;
 
     const service = new ProductionFloorService(db, audit);

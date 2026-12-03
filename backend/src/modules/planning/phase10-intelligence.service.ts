@@ -215,11 +215,19 @@ export class Phase10IntelligenceService {
       if (!scope) throw new ForbiddenException('Factory is outside your authorized scope');
 
       const { rows: [member] } = await client.query<{ id: string }>(
-        `SELECT p.id FROM public.profiles p
-         WHERE p.id = $1 AND p.organization_id = $2 AND p.account_status = 'active'`,
-        [input.profileId, user.organizationId],
+        `SELECT p.id
+         FROM public.profiles p
+         JOIN public.user_assignments ua
+           ON ua.profile_id = p.id
+          AND ua.factory_id = $3
+          AND ua.is_active = TRUE
+         WHERE p.id = $1
+           AND p.organization_id = $2
+           AND p.account_status = 'active'
+           AND p.role_code <> 'md'`,
+        [input.profileId, user.organizationId, input.factoryId],
       );
-      if (!member) throw new NotFoundException('Employee profile not found in organization');
+      if (!member) throw new NotFoundException('Active employee assignment not found for target factory');
 
       const effectiveFrom = input.effectiveFrom ?? new Date().toISOString().slice(0, 10);
       const { rows: [existing] } = await client.query<{ id: string; skill_level: string; qualification_status: string }>(

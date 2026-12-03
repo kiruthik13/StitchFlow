@@ -12,6 +12,8 @@ import { AppCard } from '../../../src/design-system/components/AppCard';
 import { AppText } from '../../../src/design-system/components/AppText';
 import { StatusBadge } from '../../../src/design-system/components/StatusBadge';
 import { EmptyState } from '../../../src/design-system/components/EmptyState';
+import { FactorySelector } from '../../../src/design-system/components/dashboard';
+import { useScopedFactorySelection } from '../../../src/features/operations/useLiveDashboardData';
 import { spacing } from '../../../src/design-system/tokens/spacing';
 
 interface SkillRow {
@@ -29,16 +31,26 @@ export default function SkillMatrixScreen() {
   const { tokens } = useThemeStore();
   const { user, isDemoMode } = useAuthStore();
   const { t } = useTranslation(['common', 'production']);
+  const { isMd, factories, selectedFactory, setSelectedFactory, effectiveFactoryId } = useScopedFactorySelection();
 
   const query = useQuery({
-    queryKey: ['planning-skills', user?.id, user?.factoryId],
-    enabled: !isDemoMode && !!user?.factoryId,
-    queryFn: () => apiRequest<{ skills: SkillRow[] }>(`/planning/skills?factoryId=${encodeURIComponent(user!.factoryId!)}`),
+    queryKey: ['planning-skills', user?.id, effectiveFactoryId],
+    enabled: !isDemoMode && !!effectiveFactoryId,
+    queryFn: () => apiRequest<{ skills: SkillRow[] }>(`/planning/skills?factoryId=${encodeURIComponent(effectiveFactoryId!)}`),
   });
 
   return (
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
       <AppHeader title={t('production:skillMatrix', { defaultValue: 'Employee Skill Matrix' })} showBack onBack={() => router.back()} />
+      {!isDemoMode && isMd && factories.length > 1 && (
+        <View style={{ paddingHorizontal: spacing[4], paddingTop: spacing[3] }}>
+          <FactorySelector
+            items={factories.map((f) => ({ id: f.id, label: f.name }))}
+            selectedId={selectedFactory}
+            onSelect={setSelectedFactory}
+          />
+        </View>
+      )}
       <FlatList
         data={isDemoMode ? [] : (query.data?.skills ?? [])}
         keyExtractor={(item) => `${item.employeeId}:${item.operation ?? 'any'}`}

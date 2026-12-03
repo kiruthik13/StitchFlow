@@ -40,11 +40,15 @@ export class FactoriesController {
               (SELECT COALESCE(SUM(bc.quantity), 0)::int FROM public.bundle_cartons bc JOIN public.bundles b ON b.id = bc.bundle_id JOIN public.jobs j ON j.id = b.job_id WHERE j.factory_id = f.id) AS "packedQty",
               (SELECT COUNT(*)::int FROM public.production_issues pi WHERE pi.factory_id = f.id AND pi.resolved_at IS NULL) AS "openIssuesCount"
        FROM public.factories f
+       JOIN public.user_assignments ua_viewer
+         ON ua_viewer.factory_id = f.id
+        AND ua_viewer.profile_id = $3
+        AND ua_viewer.is_active = TRUE
        WHERE f.organization_id = $1
          AND f.is_active = TRUE
          AND f.id = ANY($2::uuid[])
        ORDER BY f.name ASC`,
-      [user.organizationId, user.assignedFactoryIds],
+      [user.organizationId, user.assignedFactoryIds, user.id],
     );
     return res.rows;
   }

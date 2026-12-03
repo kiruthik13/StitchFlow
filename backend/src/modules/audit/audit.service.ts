@@ -129,7 +129,7 @@ export class AuditService {
     }
   }
 
-  async list(organizationId: string, factoryScope: string | string[] | undefined, limit = 50) {
+  async list(organizationId: string, factoryScope: string | string[] | undefined, limit = 50, actorUserId?: string) {
     const safeLimit = Math.min(Math.max(limit, 1), 200);
     const factoryIds = Array.isArray(factoryScope)
       ? factoryScope
@@ -138,6 +138,23 @@ export class AuditService {
         : [];
     if (factoryIds.length === 0) {
       return [];
+    }
+
+    if (actorUserId) {
+      const res = await this.db.query(
+        `SELECT a.id, a.organization_id, a.factory_id, a.actor_employee_id, a.actor_name, a.actor_role,
+                a.action, a.entity_type, a.entity_id, a.previous_values, a.new_values, a.reason, a.result, a.created_at
+         FROM public.audit_logs a
+         JOIN public.user_assignments ua
+           ON ua.profile_id = $4
+          AND ua.factory_id = a.factory_id
+          AND ua.is_active = TRUE
+         WHERE a.organization_id = $1 AND a.factory_id = ANY($2::uuid[])
+         ORDER BY a.created_at DESC
+         LIMIT $3`,
+        [organizationId, factoryIds, safeLimit, actorUserId],
+      );
+      return res.rows;
     }
 
     const res = await this.db.query(

@@ -68,6 +68,18 @@ export class CutStockService {
 
   async setLocationActive(user: AuthenticatedUser, id: string, factoryId: string, isActive: boolean) {
     return this.db.withTransaction(async (client) => {
+      // Enforce factory scope and lock the target location BEFORE checking dependencies
+      // to eliminate cross-MD state/existence oracles.
+      const { rows: [scopedLoc] } = await client.query<{ id: string }>(
+        `SELECT s.id
+         FROM public.storage_locations s
+         JOIN public.factories f ON f.id = s.factory_id
+         WHERE ${factoryScope} AND f.id = $4 AND s.id = $5
+         FOR UPDATE OF s`,
+        [...jobScopeParams(user), factoryId, id],
+      );
+      if (!scopedLoc) throw new NotFoundException('Storage location not found');
+
       if (!isActive) {
         const { rows: [deps] } = await client.query<{
           pending: string;
@@ -118,11 +130,10 @@ export class CutStockService {
         }
       }
       const { rows: [location] } = await client.query(
-        `UPDATE public.storage_locations s SET is_active = $6
-         FROM public.factories f
-         WHERE ${factoryScope} AND f.id = $4 AND s.factory_id = f.id AND s.id = $5
+        `UPDATE public.storage_locations s SET is_active = $2
+         WHERE s.id = $1
          RETURNING s.id, s.factory_id AS "factoryId", s.code, s.name, s.is_active AS "isActive"`,
-        [...jobScopeParams(user), factoryId, id, isActive],
+        [scopedLoc.id, isActive],
       );
       if (!location) throw new NotFoundException('Storage location not found');
       await this.record(

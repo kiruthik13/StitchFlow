@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { apiRequest } from '../../services/api/apiClient';
 import { apiJobs } from '../../services/repositories/jobRepository';
@@ -401,5 +402,37 @@ export function useLiveDashboardData(options?: {
     wipAging,
     lineBalance,
     defectHeatmap,
+  };
+}
+
+export function useScopedFactorySelection(options?: { allowAllForMd?: boolean }) {
+  const user = useAuthStore((s) => s.user);
+  const isDemoMode = useAuthStore((s) => s.isDemoMode);
+  const isMd = user?.role === 'md';
+  const [selectedFactory, setSelectedFactory] = useState<string>(
+    options?.allowAllForMd && isMd ? 'all' : (user?.factoryId || ''),
+  );
+
+  const factoriesQuery = useQuery({
+    queryKey: ['portfolio-factories', user?.id],
+    enabled: !isDemoMode && !!user?.id && isMd,
+    staleTime: 60000,
+    queryFn: () => masterRepository.getFactories(),
+  });
+
+  const ownedFactories = factoriesQuery.data ?? [];
+  const activeSelection = isMd
+    ? (selectedFactory || user?.factoryId || ownedFactories[0]?.id || '')
+    : (user?.factoryId || '');
+  const effectiveFactoryId = isMd
+    ? (activeSelection === 'all' ? undefined : activeSelection || undefined)
+    : (user?.factoryId || undefined);
+
+  return {
+    isMd,
+    factories: ownedFactories,
+    selectedFactory: activeSelection,
+    setSelectedFactory,
+    effectiveFactoryId,
   };
 }

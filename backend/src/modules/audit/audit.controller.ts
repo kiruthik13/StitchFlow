@@ -27,6 +27,7 @@ export class AuditController {
       user.organizationId,
       allowedFactoryIds,
       limit ? parseInt(limit, 10) : 50,
+      user.id,
     );
   }
 }

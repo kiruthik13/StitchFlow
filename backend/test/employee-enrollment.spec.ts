@@ -342,9 +342,14 @@ describe('Employee enrollment and session gates', () => {
       new UsersService(unverifiedDb, redis, audit).approveEmployee(mdActor, 'target-1', { decision: 'active', role: 'operator' }),
     ).rejects.toThrow(ForbiddenException);
 
-    // 4. All 7 roles succeed once email is verified and MD approves
-    const allRoles: RoleCode[] = ['md', 'factory-manager', 'supervisor', 'operator', 'qc-inspector', 'store-dispatch', 'packing-staff'];
-    for (const role of allRoles) {
+    // 4. Ordinary MD cannot promote anyone into a peer MD account
+    await expect(
+      new UsersService({} as DatabaseService, redis, audit).approveEmployee(mdActor, 'target-md', { decision: 'active', role: 'md' }),
+    ).rejects.toThrow(ForbiddenException);
+
+    // 5. All 6 non-MD roles succeed once email is verified and MD approves
+    const nonMdRoles: RoleCode[] = ['factory-manager', 'supervisor', 'operator', 'qc-inspector', 'store-dispatch', 'packing-staff'];
+    for (const role of nonMdRoles) {
       const okClient = {
         query: jest.fn()
           .mockResolvedValueOnce({ rows: [{ role_code: 'operator', account_status: 'pending', email: 'verified@example.test' }] })

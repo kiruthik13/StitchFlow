@@ -15,6 +15,7 @@ import { FactoriesModule } from './modules/factories/factories.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { PermissionsGuard } from './common/guards/permissions.guard';
+import { FactoryScopeGuard } from './common/guards/factory-scope.guard';
 
 @Module({
   imports: [
@@ -35,6 +36,7 @@ import { PermissionsGuard } from './common/guards/permissions.guard';
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: PermissionsGuard },
+    { provide: APP_GUARD, useClass: FactoryScopeGuard },
   ],
 })
 export class AppModule {}

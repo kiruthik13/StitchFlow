@@ -325,14 +325,22 @@ export class RecipientResolverService {
     roles: string[],
     lineId?: string | null,
   ): Promise<string[]> {
+    // Strictly require a non-null factoryId so org-wide null-factory broadcasts never cross MD portfolios.
+    if (!factoryId) return [];
     const { rows } = await this.db.query<{ id: string }>(
       `SELECT DISTINCT p.id
        FROM public.profiles p
-       LEFT JOIN public.user_assignments ua ON ua.profile_id = p.id AND ua.is_active = true
+       INNER JOIN public.user_assignments ua
+         ON ua.profile_id = p.id
+        AND ua.is_active = true
+       JOIN public.factories f
+         ON f.id = ua.factory_id
+        AND f.organization_id = $1
+        AND f.is_active = true
        WHERE p.organization_id = $1
          AND p.account_status = 'active'
          AND p.role_code = ANY($2::text[])
-         AND ($3::uuid IS NULL OR ua.factory_id = $3)
+         AND ua.factory_id = $3
          AND ($4::uuid IS NULL OR ua.line_id IS NULL OR ua.line_id = $4)`,
       [organizationId, roles, factoryId, lineId ?? null],
     );
@@ -343,7 +351,8 @@ export class RecipientResolverService {
     const { rows } = await this.db.query<{ profile_id: string }>(
       `SELECT DISTINCT ua.profile_id
        FROM public.job_route_steps s
-       JOIN public.user_assignments ua ON ua.id = ANY(s.assignment_ids) AND ua.is_active = true
+       JOIN public.job_step_assignments sa ON sa.step_id = s.id
+       JOIN public.user_assignments ua ON ua.id = sa.assignment_id AND ua.is_active = true
        JOIN public.profiles p ON p.id = ua.profile_id AND p.account_status = 'active'
        WHERE s.job_id = $1`,
       [jobId],
@@ -355,7 +364,8 @@ export class RecipientResolverService {
     const { rows } = await this.db.query<{ profile_id: string }>(
       `SELECT DISTINCT ua.profile_id
        FROM public.job_route_steps s
-       JOIN public.user_assignments ua ON ua.id = ANY(s.assignment_ids) AND ua.is_active = true
+       JOIN public.job_step_assignments sa ON sa.step_id = s.id
+       JOIN public.user_assignments ua ON ua.id = sa.assignment_id AND ua.is_active = true
        JOIN public.profiles p ON p.id = ua.profile_id AND p.account_status = 'active'
        WHERE s.job_id = $1
        ORDER BY s.ordinal ASC
@@ -374,7 +384,7 @@ export class RecipientResolverService {
   ): Promise<string[]> {
     const { rows } = await this.db.query<{ profile_id: string }>(
       `SELECT DISTINCT ua.profile_id
-       FROM public.job_role_duties d
+       FROM public.job_quality_assignments d
        JOIN public.user_assignments ua ON ua.id = d.assignment_id AND ua.is_active = true
        JOIN public.profiles p ON p.id = ua.profile_id AND p.account_status = 'active'
        WHERE d.job_id = $1 AND d.duty = $2`,
@@ -396,10 +406,17 @@ export class RecipientResolverService {
       stage_code: string;
       assignment_ids: string[];
     }>(
-      `SELECT id, ordinal, stage_code, assignment_ids
-       FROM public.job_route_steps
-       WHERE job_id = $1
-       ORDER BY ordinal ASC`,
+      `SELECT s.id,
+              s.ordinal,
+              s.stage_code,
+              COALESCE((
+                SELECT array_agg(sa.assignment_id)
+                FROM public.job_step_assignments sa
+                WHERE sa.step_id = s.id
+              ), ARRAY[]::uuid[]) AS assignment_ids
+       FROM public.job_route_steps s
+       WHERE s.job_id = $1
+       ORDER BY s.ordinal ASC`,
       [jobId],
     );
     if (steps.length === 0) {

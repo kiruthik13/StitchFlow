@@ -1,6 +1,6 @@
 # StitchFlow — REST API Contracts (`/api/v1/`)
 
-**Last Verified:** 2026-11-27  
+**Last Verified:** 2026-12-03  
 **Source of Truth:** [backend/src/modules/](file:///c:/Users/Kathik/Downloads/StitchFlow-main/backend/src/modules)
 
 All endpoints return structured JSON and stable `errorCode` keys for frontend `i18n` translation (`en`, `ta`, `hi`). Interactive Swagger/OpenAPI docs are served at `/api/docs`.
@@ -31,8 +31,14 @@ All endpoints return structured JSON and stable `errorCode` keys for frontend `i
 | `GET` | `/api/v1/auth/me` | Authenticated | Return current profile, assignments, and server-verified permissions |
 | `GET` | `/api/v1/users` | `CAN_MANAGE_USERS` | List organization/factory-scoped employees |
 | `GET/POST/PATCH` | `/api/v1/users/roster`, `/roster/:employeeId` | `CAN_MANAGE_USERS` | Provision and update pre-enrolled employee roster entries |
-| `PATCH` | `/api/v1/users/:id/approval` | `CAN_MANAGE_USERS` | Approve/reject pending employee & assign role/factory/line |
+| `PATCH` | `/api/v1/users/:id/approval` | `CAN_MANAGE_USERS` | Approve/reject pending employee & assign role/factory/line (blocks peer `md` escalation) |
 | `PATCH` | `/api/v1/users/:id/status` | `CAN_MANAGE_USERS` | Activate/suspend account |
+| `PATCH` | `/api/v1/users/:id/factories` | `CAN_MANAGE_USERS` (MD only) | Assign multi-factory (`factory-manager` only) or switch single-factory assignment within acting MD's portfolio |
+| `POST` | `/api/v1/governance/mds/enroll` | `PlatformAdminGuard` (`X-Platform-Admin-Key`) | Enroll independent Managing Director with explicit unowned initial factories |
+| `PATCH` | `/api/v1/governance/mds/:id/activate` | `PlatformAdminGuard` (`X-Platform-Admin-Key`) | Activate verified MD after exclusive ownership validation |
+| `PATCH` | `/api/v1/governance/mds/:id/factories` | `PlatformAdminGuard` (`X-Platform-Admin-Key`) | Assign additional unowned factories to an MD portfolio |
+| `PATCH` | `/api/v1/governance/mds/:id/status` | `PlatformAdminGuard` (`X-Platform-Admin-Key`) | Suspend or reactivate MD account without relinquishing portfolio locks |
+| `POST` | `/api/v1/governance/mds/transfer-ownership` | `PlatformAdminGuard` (`X-Platform-Admin-Key`) | Atomically transfer factory ownership between MDs and revoke spanning cross-portfolio employee access |
 | `GET` | `/api/v1/audit` | `CAN_VIEW_EXECUTIVE_REPORTS` / Supervisor | Searchable append-only activity log |
 
 ## 2. Organization & Multi-Factory Hierarchy
@@ -40,7 +46,7 @@ All endpoints return structured JSON and stable `errorCode` keys for frontend `i
 | Method | Path | Auth / Scope | Purpose |
 |---|---|---|---|
 | `GET` | `/api/v1/organizations/current` | Authenticated | Current organization summary |
-| `GET` | `/api/v1/factories` | Authenticated (`FactoryScopeGuard`) | List authorized factories with live metrics (all for MD, assigned for FM/staff) |
+| `GET` | `/api/v1/factories` | Authenticated (global `FactoryScopeGuard`) | List exclusively assigned active factories with live metrics for all roles (portfolio-scoped for each MD) |
 | `GET` | `/api/v1/factories/:id/hierarchy` | Authenticated (`FactoryScopeGuard`) | Units, departments, production lines, work orders, workforce, and store summary |
 | `GET` | `/api/v1/factories/:id/lines/:lineId` | Authenticated (`FactoryScopeGuard`) | Line capacity, occupancy, active jobs, and output details |
 

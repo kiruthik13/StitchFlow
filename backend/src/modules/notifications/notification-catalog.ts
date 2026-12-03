@@ -714,17 +714,21 @@ export function mapAuditActionToEventType(
     case 'CARTON_RECEIVED_BY_STORE':
       return 'CARTON_READY_FOR_HANDOVER';
     case 'CARTON_DISPATCH_APPROVED':
+    case 'SHIPMENT_APPROVED':
     case 'SHIPMENT_MANIFEST_APPROVED':
       return 'DISPATCH_APPROVED';
     case 'CARTON_DISPATCHED':
+    case 'SHIPMENT_DISPATCHED':
     case 'SHIPMENT_MANIFEST_EXECUTED':
       return 'DISPATCH_COMPLETED';
+    case 'SHIPMENT_CREATED':
     case 'SHIPMENT_MANIFEST_CREATED':
       return 'DISPATCH_APPROVAL_REQUESTED';
     case 'RAW_RECEIPT_POSTED':
       return 'STOCK_RECEIVED';
     case 'RAW_ISSUE_POSTED':
       return 'STOCK_ISSUED';
+    case 'RAW_TRANSFER_SENT':
     case 'RAW_TRANSFER_CREATED':
       return 'STOCK_TRANSFER_REQUESTED';
     case 'RAW_TRANSFER_RECEIVED':
@@ -733,10 +737,12 @@ export function mapAuditActionToEventType(
       return 'STOCK_TRANSFER_DISCREPANCY';
     case 'RAW_STOCK_COUNT_APPROVED':
       return 'STOCK_COUNT_DISCREPANCY';
+    case 'AUTH_REGISTER_PENDING':
     case 'USER_REGISTERED':
       return 'APPROVAL_PENDING';
+    case 'USER_APPROVAL_DECISION':
     case 'USER_APPROVED':
-      return 'USER_ASSIGNED_TO_FACTORY';
+      return newValues?.accountStatus === 'active' ? 'USER_ASSIGNED_TO_FACTORY' : null;
     default:
       return null;
   }

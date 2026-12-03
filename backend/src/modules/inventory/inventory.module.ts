@@ -1,11 +1,22 @@
 import { RawMaterialsController, RawMaterialsService } from './raw-materials';
 import { Body, Controller, Get, Module, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { IsBoolean, Matches } from 'class-validator';
 import { CurrentUser, RequirePermissions } from '../../common/decorators/auth.decorators';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
 import { FactoryQuery, MasterInput } from '../jobs/jobs.dto';
 import { DiscrepancyReturnInput, HandoverDecisionInput, OutputInInput, OutputOutInput } from './cut-stock.dto';
 import { CutStockService } from './cut-stock.service';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+class SetLocationStatusDto {
+  @Matches(UUID_REGEX, { message: '$property must be a UUID' })
+  factoryId!: string;
+
+  @IsBoolean()
+  isActive!: boolean;
+}
 
 @ApiTags('Inventory')
 @ApiBearerAuth()
@@ -35,9 +46,9 @@ class StorageLocationsController {
   setStatus(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() body: { factoryId: string; isActive: boolean },
+    @Body() body: SetLocationStatusDto,
   ) {
-    return this.inventory.setLocationActive(user, id, body.factoryId, Boolean(body.isActive));
+    return this.inventory.setLocationActive(user, id, body.factoryId, body.isActive);
   }
 
 }

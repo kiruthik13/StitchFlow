@@ -25,12 +25,18 @@ describe('Phase 2 completion: specialized masters, thermal tags, and employee ro
     const audit = { record: jest.fn().mockResolvedValue(undefined) } as unknown as AuditService;
     const client = {
       query: jest.fn()
+        // createCuttingMaster: assertFactory -> insert
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ '?column?': 1 }] })
         .mockResolvedValueOnce({
           rows: [{ id: 'cm-1', factoryId: actor.primaryFactoryId, code: 'CM-01', name: 'Raju', phone: null, specialization: 'Denim', isActive: true }],
         })
+        // upsertConfig: assertFactory -> insert
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ '?column?': 1 }] })
         .mockResolvedValueOnce({
           rows: [{ id: 'cfg-1', factoryId: actor.primaryFactoryId, configKey: 'shift_hours', configValue: '8', description: null, updatedAt: '2026-11-26' }],
         })
+        // createTailorMapping: assertFactory -> line check -> insert
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ '?column?': 1 }] })
         .mockResolvedValueOnce({ rowCount: 1, rows: [{ '?column?': 1 }] })
         .mockResolvedValueOnce({
           rows: [{ id: 'tm-1', factoryId: actor.primaryFactoryId, lineId: 'line-1', operatorName: 'Kavitha', employeeId: 'EMP-205', operationName: 'Collar', machineCode: 'M-01', targetPace: 45, actualPace: 48, status: 'optimal', isActive: true }],
@@ -73,8 +79,10 @@ describe('Phase 2 completion: specialized masters, thermal tags, and employee ro
 
   it('rejects specialized master creation outside factory scope', async () => {
     const audit = { record: jest.fn() } as unknown as AuditService;
+    const client = { query: jest.fn().mockResolvedValue({ rowCount: 0, rows: [] }) };
     const db = {
       query: jest.fn().mockResolvedValue({ rowCount: 0, rows: [] }),
+      withTransaction: jest.fn(async (cb: (c: typeof client) => Promise<unknown>) => cb(client)),
     } as unknown as DatabaseService;
     const service = new SpecializedMastersService(db, audit);
 
@@ -133,11 +141,15 @@ describe('Phase 2 completion: specialized masters, thermal tags, and employee ro
     const redis = { invalidateUserAuthCache: jest.fn() } as unknown as RedisService;
     const client = {
       query: jest.fn()
-        .mockResolvedValueOnce({ rowCount: 1, rows: [{ '?column?': 1 }] })
+        // First provisionRoster: factory check -> duplicate check (none) -> insert
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ organizationCode: 'ORG-01', factoryCode: 'FAC-01', factoryName: 'Plant 1' }] })
+        .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({
           rows: [{ employeeId: 'EMP-0999', email: 'tailor@stitchflow.test', factoryId: actor.primaryFactoryId, isActive: true }],
         })
-        .mockResolvedValueOnce({ rowCount: 1, rows: [{ '?column?': 1 }] })
+        // Second provisionRoster: factory check -> duplicate check (none) -> 23505 conflict
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ organizationCode: 'ORG-01', factoryCode: 'FAC-01', factoryName: 'Plant 1' }] })
+        .mockResolvedValueOnce({ rows: [] })
         .mockRejectedValueOnce({ code: '23505' }),
     };
     const db = {

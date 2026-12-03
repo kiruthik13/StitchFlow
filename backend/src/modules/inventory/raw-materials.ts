@@ -153,8 +153,11 @@ export class RawMaterialsService {
             AND ua2.factory_id = d.id
             AND ua2.is_active
         )
-        AND ($6::text <> 'md' OR d.id = ANY($7::uuid[]))
-      ORDER BY l.id LIMIT 100`, [...jobScopeParams(user), query.factoryId, query.after ?? null, user.role, user.assignedFactoryIds]);
+        AND ($6::text <> 'md' OR EXISTS (
+          SELECT 1 FROM public.user_assignments uad
+          WHERE uad.profile_id = $3 AND uad.factory_id = d.id AND uad.is_active = TRUE
+        ))
+      ORDER BY l.id LIMIT 100`, [...jobScopeParams(user), query.factoryId, query.after ?? null, user.role]);
     return rows;
   }
 
@@ -243,7 +246,7 @@ export class RawMaterialsService {
         [input.materialId, input.locationId, input.destinationLocationId, input.quantity, user.id, input.requestId]);
       if (!transfer) throw new ConflictException('Transfer request ID has already been used');
       await this.transferMovement(client, user, transfer.id, input.materialId, input.locationId, input.quantity, 'transfer-out');
-      await this.log(client, user, sourceFactory, 'RAW_TRANSFER_SENT', transfer.id, { quantity: input.quantity });
+      await this.log(client, user, sourceFactory, 'RAW_TRANSFER_SENT', transfer.id, { quantity: input.quantity, destinationFactoryId: destination.factory_id });
       await this.log(client, user, destination.factory_id, 'RAW_TRANSFER_INBOUND', transfer.id, { quantity: input.quantity });
       return transfer;
     });

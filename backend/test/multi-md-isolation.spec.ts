@@ -1,15 +1,18 @@
-import { ExecutionContext, ForbiddenException } from '@nestjs/common';
+import { ConflictException, ExecutionContext, ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { FactoryScopeGuard } from '../src/common/guards/factory-scope.guard';
+import { PlatformAdminGuard } from '../src/common/guards/platform-admin.guard';
 import { AuthenticatedUser } from '../src/common/types/auth-user.type';
 import { DatabaseService } from '../src/database/database.service';
 import { AuditController } from '../src/modules/audit/audit.controller';
 import { AuditService } from '../src/modules/audit/audit.service';
 import { FactoriesController } from '../src/modules/factories/factories.controller';
+import { CutStockService } from '../src/modules/inventory/cut-stock.service';
 import { RawMaterialsService } from '../src/modules/inventory/raw-materials';
 import { jobScopeParams } from '../src/modules/jobs/jobs.service';
 import { RecipientResolverService } from '../src/modules/notifications/recipient-resolver.service';
 import { Phase11OptimizationService } from '../src/modules/planning/phase11-optimization.service';
 import { RedisService } from '../src/modules/redis/redis.service';
+import { MdGovernanceService } from '../src/modules/users/md-governance.service';
 import { UsersService } from '../src/modules/users/users.service';
 
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
@@ -68,10 +71,12 @@ describe('Multi-MD & Multi-Factory Portfolio Isolation', () => {
     expect(guard.canActivate(mockCtx(mdOne, { query: { factoryId: FAC_2 } }))).toBe(true);
     expect(guard.canActivate(mockCtx(mdTwo, { baseUrl: '/api/v1/factories', params: { id: FAC_3 } }))).toBe(true);
 
-    // Cross-MD access must throw ForbiddenException across params, query, body, and parameter pollution
+    // Cross-MD access must throw ForbiddenException across params, query, body, factoryIds array, and parameter pollution
     expect(() => guard.canActivate(mockCtx(mdOne, { baseUrl: '/api/v1/factories', params: { id: FAC_3 } }))).toThrow(ForbiddenException);
     expect(() => guard.canActivate(mockCtx(mdOne, { query: { factoryId: FAC_4 } }))).toThrow(ForbiddenException);
+    expect(() => guard.canActivate(mockCtx(mdOne, { query: { factoryId: [FAC_1, FAC_3] } }))).toThrow(ForbiddenException);
     expect(() => guard.canActivate(mockCtx(mdTwo, { body: { factoryId: FAC_1 } }))).toThrow(ForbiddenException);
+    expect(() => guard.canActivate(mockCtx(mdOne, { body: { factoryIds: [FAC_1, FAC_3] } }))).toThrow(ForbiddenException);
     expect(() =>
       guard.canActivate(mockCtx(mdOne, { baseUrl: '/api/v1/factories', params: { id: FAC_1 }, query: { factoryId: FAC_3 } })),
     ).toThrow(ForbiddenException);
@@ -85,19 +90,19 @@ describe('Multi-MD & Multi-Factory Portfolio Isolation', () => {
     const fc = new FactoriesController({ query } as unknown as DatabaseService);
     await fc.list(mdOne);
     expect(query).toHaveBeenCalledTimes(1);
-    expect(query.mock.calls[0][1]).toEqual([ORG_ID, [FAC_1, FAC_2]]);
-    expect(String(query.mock.calls[0][0])).toContain('f.id = ANY($2::uuid[])');
+    expect(query.mock.calls[0][1]).toEqual([ORG_ID, [FAC_1, FAC_2], mdOne.id]);
+    expect(String(query.mock.calls[0][0])).toContain('JOIN public.user_assignments ua_viewer');
   });
 
-  it('scopes AuditController and AuditService strictly to actor assignedFactoryIds even when factoryId param is omitted', async () => {
+  it('scopes AuditController and AuditService strictly to actor assignedFactoryIds and live assignments', async () => {
     const query = jest.fn().mockResolvedValue({ rows: [] });
     const auditSvc = new AuditService({ query } as unknown as DatabaseService);
     const controller = new AuditController(auditSvc);
 
     await controller.listAuditLogs(mdOne, undefined, '25');
     expect(query).toHaveBeenCalledTimes(1);
-    expect(query.mock.calls[0][1]).toEqual([ORG_ID, [FAC_1, FAC_2], 25]);
-    expect(String(query.mock.calls[0][0])).toContain('factory_id = ANY($2::uuid[])');
+    expect(query.mock.calls[0][1]).toEqual([ORG_ID, [FAC_1, FAC_2], 25, mdOne.id]);
+    expect(String(query.mock.calls[0][0])).toContain('JOIN public.user_assignments ua');
 
     await expect(controller.listAuditLogs({ ...mdOne, assignedFactoryIds: [] })).rejects.toThrow(ForbiddenException);
   });
@@ -132,9 +137,40 @@ describe('Multi-MD & Multi-Factory Portfolio Isolation', () => {
     // 1. Cross-MD roster query blocked
     await expect(users.listRoster(mdOne, FAC_3)).rejects.toThrow(ForbiddenException);
 
-    // 2. Own-portfolio roster filters strictly by actor.assignedFactoryIds (no org-wide bool)
+    // 2. Own-portfolio roster filters strictly by actor.assignedFactoryIds and live assignments
     await users.listRoster(mdOne);
-    expect(query.mock.calls[0][1]).toEqual([ORG_ID, [FAC_1, FAC_2], null]);
+    expect(query.mock.calls[0][1]).toEqual([ORG_ID, [FAC_1, FAC_2], null, mdOne.id]);
+
+    // 2b. Ordinary MDs cannot promote anyone to peer 'md' role or assign multiple factories to single-factory roles
+    await expect(
+      users.approveEmployee(mdOne, 'target-u1', {
+        decision: 'active',
+        role: 'md',
+        factoryId: FAC_1,
+      }),
+    ).rejects.toThrow(ForbiddenException);
+
+    await expect(
+      users.approveEmployee(mdOne, 'target-u1', {
+        decision: 'active',
+        role: 'operator',
+        factoryIds: [FAC_1, FAC_2],
+      }),
+    ).rejects.toThrow(ForbiddenException);
+
+    const singleRoleClient = jest.fn().mockResolvedValueOnce({ rows: [{ role_code: 'operator', account_status: 'active' }] });
+    await expect(
+      new UsersService(
+        { withTransaction: async (fn: any) => fn({ query: singleRoleClient }) } as unknown as DatabaseService,
+        redis,
+        audit,
+      ).updateUserFactories(mdOne, 'target-op1', { factoryIds: [FAC_1, FAC_2] }),
+    ).rejects.toThrow(ForbiddenException);
+
+    // 2c. provisionRoster rejects out-of-scope factory with ForbiddenException BEFORE duplicate check
+    await expect(
+      users.provisionRoster(mdOne, { employeeId: 'EMP-OTHER', email: 'other@stitchflow.test', factoryId: FAC_3 }),
+    ).rejects.toThrow(ForbiddenException);
 
     // 3. Cross-MD factory assignment on approve & updateUserFactories blocked immediately
     await expect(
@@ -219,5 +255,79 @@ describe('Multi-MD & Multi-Factory Portfolio Isolation', () => {
     expect(digest.scope).toBe('assigned_factories');
     expect(digest.factoryId).toBeNull();
     expect(p11Query.mock.calls[0][1]).toEqual([ORG_ID, false, mdOne.id, null]);
+  });
+
+  it('prevents CutStockService.setLocationActive cross-MD oracle, enforces PlatformAdminGuard, and blocks null-factory broadcasts', async () => {
+    // 1. CutStockService.setLocationActive scopes/locks BEFORE checking stock/handovers
+    const csClientQuery = jest.fn().mockResolvedValueOnce({ rows: [] });
+    const cutStock = new CutStockService(
+      { withTransaction: async (fn: any) => fn({ query: csClientQuery }) } as unknown as DatabaseService,
+      { record: jest.fn() } as unknown as AuditService,
+    );
+    await expect(cutStock.setLocationActive(mdOne, 'loc-md2', FAC_1, false)).rejects.toThrow(NotFoundException);
+    expect(csClientQuery).toHaveBeenCalledTimes(1);
+
+    // 2. PlatformAdminGuard rejects missing key, bearer session tokens, and invalid keys
+    const oldKey = process.env.PLATFORM_ADMIN_KEY;
+    try {
+      delete process.env.PLATFORM_ADMIN_KEY;
+      const pGuard = new PlatformAdminGuard();
+      expect(() => pGuard.canActivate(mockCtx(mdOne, { headers: {} }))).toThrow(ServiceUnavailableException);
+
+      process.env.PLATFORM_ADMIN_KEY = 'super-secret-platform-governance-key-0001';
+      expect(() =>
+        pGuard.canActivate(mockCtx(mdOne, { headers: { authorization: 'Bearer user-jwt', 'x-platform-admin-key': 'super-secret-platform-governance-key-0001' } })),
+      ).toThrow(ForbiddenException);
+      expect(() =>
+        pGuard.canActivate(mockCtx(mdOne, { headers: { 'x-platform-admin-key': 'wrong-key' } })),
+      ).toThrow(ForbiddenException);
+      expect(
+        pGuard.canActivate({ switchToHttp: () => ({ getRequest: () => ({ headers: { 'x-platform-admin-key': 'super-secret-platform-governance-key-0001' } }) }) } as unknown as ExecutionContext),
+      ).toBe(true);
+    } finally {
+      if (oldKey === undefined) delete process.env.PLATFORM_ADMIN_KEY;
+      else process.env.PLATFORM_ADMIN_KEY = oldKey;
+    }
+
+    // 3. MdGovernanceService blocks enrolling an MD onto a factory already owned by another MD
+    const mdGov = new MdGovernanceService(
+      {
+        query: jest.fn()
+          .mockResolvedValueOnce({ rows: [{ id: ORG_ID }] })
+          .mockResolvedValueOnce({ rows: [] })
+          .mockResolvedValueOnce({ rows: [{ factory_id: FAC_1 }] }),
+      } as unknown as DatabaseService,
+      { invalidateUserAuthCache: jest.fn() } as unknown as RedisService,
+      { record: jest.fn() } as unknown as AuditService,
+    );
+    await expect(
+      mdGov.enrollMd({
+        organizationId: ORG_ID,
+        employeeId: 'EMP-MD09',
+        name: 'Rogue MD',
+        email: 'rogue@stitchflow.test',
+        password: 'StrongPassword99!',
+        factoryIds: [FAC_1],
+      }),
+    ).rejects.toThrow(ConflictException);
+
+    // 4. RecipientResolverService never broadcasts org-wide when factory_id is null
+    const nrQuery = jest.fn();
+    const resolver = new RecipientResolverService({ isDatabaseConfigured: () => true, query: nrQuery } as unknown as DatabaseService);
+    const nullFacRecipients = await resolver.resolveRecipients({
+      id: 'evt-null',
+      organization_id: ORG_ID,
+      factory_id: null,
+      event_type: 'BOTTLENECK_CRITICAL',
+      actor_user_id: null,
+      entity_type: 'job',
+      entity_id: 'job-1',
+      job_id: null,
+      bundle_id: null,
+      production_line_id: null,
+      event_payload: {},
+    });
+    expect(nullFacRecipients).toEqual([]);
+    expect(nrQuery).not.toHaveBeenCalled();
   });
 });

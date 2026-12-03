@@ -12,6 +12,8 @@ import { AppCard } from '../../../src/design-system/components/AppCard';
 import { AppText } from '../../../src/design-system/components/AppText';
 import { StatusBadge } from '../../../src/design-system/components/StatusBadge';
 import { EmptyState } from '../../../src/design-system/components/EmptyState';
+import { FactorySelector } from '../../../src/design-system/components/dashboard';
+import { useScopedFactorySelection } from '../../../src/features/operations/useLiveDashboardData';
 import { spacing } from '../../../src/design-system/tokens/spacing';
 
 interface LineBalanceResponse {
@@ -36,17 +38,27 @@ export default function LineBalancingScreen() {
   const { tokens } = useThemeStore();
   const { user, isDemoMode } = useAuthStore();
   const { t } = useTranslation(['common', 'production']);
+  const { isMd, factories, selectedFactory, setSelectedFactory, effectiveFactoryId } = useScopedFactorySelection();
 
   const query = useQuery({
-    queryKey: ['line-balancing', user?.id, user?.factoryId],
-    enabled: !isDemoMode && !!user?.factoryId,
-    queryFn: () => apiRequest<LineBalanceResponse>(`/planning/line-balancing?factoryId=${encodeURIComponent(user!.factoryId!)}`),
+    queryKey: ['line-balancing', user?.id, effectiveFactoryId],
+    enabled: !isDemoMode && !!effectiveFactoryId,
+    queryFn: () => apiRequest<LineBalanceResponse>(`/planning/line-balancing?factoryId=${encodeURIComponent(effectiveFactoryId!)}`),
   });
 
   return (
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
       <AppHeader title={t('production:lineBalancing', { defaultValue: 'Intelligent Line Balancing' })} showBack onBack={() => router.back()} />
       <ScrollView contentContainerStyle={{ padding: spacing[4], paddingBottom: insets.bottom + spacing[6] }}>
+        {!isDemoMode && isMd && factories.length > 1 && (
+          <View style={{ marginBottom: spacing[3] }}>
+            <FactorySelector
+              items={factories.map((f) => ({ id: f.id, label: f.name }))}
+              selectedId={selectedFactory}
+              onSelect={setSelectedFactory}
+            />
+          </View>
+        )}
         {isDemoMode || !query.data ? (
           <EmptyState title={t('common:noData')} />
         ) : (
