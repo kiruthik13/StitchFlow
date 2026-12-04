@@ -429,9 +429,29 @@ export class AuthService {
       }
 
       const env = loadEnv();
+      const grantKey = `sf:auth:purpose_grant:${profile.id}`;
+      const purposeGrantId = crypto.randomUUID();
+      const issuedAtSec = Math.floor(Date.now() / 1000);
+      const expiresAtSec = issuedAtSec + 3600;
+      if (typeof this.redis.setJson === 'function') {
+        await this.redis.setJson(
+          grantKey,
+          {
+            jti: purposeGrantId,
+            purpose: 'recovery',
+            issuedAtSec,
+            expiresAtSec,
+          },
+          3600,
+        );
+      }
+
       const { error: resetError } = await this.db.getSupabasePublic().auth.resetPasswordForEmail(email, {
         redirectTo: env.passwordResetRedirectUrl,
       });
+      if (resetError && typeof this.redis.del === 'function') {
+        await this.redis.del(grantKey);
+      }
 
       await this.audit.record({
         organizationId: profile.organization_id,
@@ -442,7 +462,13 @@ export class AuthService {
         action: 'AUTH_PASSWORD_RECOVERY_REQUESTED',
         entityType: 'profile',
         entityId: profile.id,
-        newValues: { redirectConfigured: Boolean(env.passwordResetRedirectUrl) },
+        newValues: {
+          redirectConfigured: Boolean(env.passwordResetRedirectUrl),
+          purposeGrantId,
+          purpose: 'recovery',
+          issuedAtSec,
+          expiresAtSec,
+        },
         result: resetError ? 'failed' : 'success',
       });
 
@@ -467,6 +493,7 @@ export class AuthService {
   private parseRecoveryOrInviteClaims(token: string): {
     sub: string;
     exp: number;
+    iat: number | null;
     sessionId: string | null;
     amrMethods: string[];
   } {
@@ -501,6 +528,8 @@ export class AuthService {
 
     const nowSec = Math.floor(Date.now() / 1000);
     const exp = typeof payload.exp === 'number' ? payload.exp : Number(payload.exp);
+    const iatRaw = typeof payload.iat === 'number' ? payload.iat : Number(payload.iat);
+    const iat = Number.isInteger(iatRaw) && iatRaw > 0 ? iatRaw : null;
     if (
       payload.aud !== 'authenticated' ||
       typeof payload.sub !== 'string' ||
@@ -518,6 +547,7 @@ export class AuthService {
       .map((entry) => (entry && typeof entry === 'object' ? String((entry as { method?: unknown }).method ?? '').toLowerCase() : ''))
       .filter(Boolean);
 
+    // Reject password/TOTP login sessions immediately; note that 'otp'/'magiclink' are NOT treated as proof of purpose on their own.
     const allowedMethods = new Set(['recovery', 'otp', 'invite', 'magiclink']);
     if (amrMethods.length === 0 || !amrMethods.every((m) => allowedMethods.has(m))) {
       throw new ForbiddenException({
@@ -533,6 +563,7 @@ export class AuthService {
     return {
       sub: payload.sub,
       exp,
+      iat,
       sessionId,
       amrMethods,
     };
@@ -543,7 +574,15 @@ export class AuthService {
     const admin = this.db.getSupabaseAdmin();
     const { data, error } = await admin.auth.getUser(dto.accessToken);
     const authUser = data?.user as
-      | { id?: string; email?: string; email_confirmed_at?: string | null; banned_until?: string | null }
+      | {
+          id?: string;
+          email?: string;
+          email_confirmed_at?: string | null;
+          banned_until?: string | null;
+          recovery_sent_at?: string | null;
+          invited_at?: string | null;
+          app_metadata?: Record<string, unknown>;
+        }
       | undefined;
 
     if (error || !authUser?.id || authUser.id !== claims.sub) {
@@ -600,6 +639,17 @@ export class AuthService {
         message: 'This setup or recovery link has already been used. Request a new link if needed.',
       });
     }
+
+    const purposeGrantKey = `sf:auth:purpose_grant:${verifiedUserId}`;
+    const redisGrant =
+      typeof this.redis.getJson === 'function'
+        ? await this.redis.getJson<{
+            jti: string;
+            purpose: 'invite' | 'recovery';
+            issuedAtSec: number;
+            expiresAtSec: number;
+          }>(purposeGrantKey)
+        : null;
 
     let outcome: { profileId: string; accountActivated: boolean };
     try {
@@ -666,6 +716,8 @@ export class AuthService {
           });
         }
 
+        const nowSec = Math.floor(Date.now() / 1000);
+        let activeGrant = redisGrant;
         let pendingReq: { id: string; factory_id: string; approved_by: string | null; status: string } | null = null;
         if (profile.account_status === 'pending') {
           const reqCheck = await client.query<{
@@ -689,19 +741,101 @@ export class AuthService {
               message: 'Account approval is still pending. Complete approval before setting a password.',
             });
           }
-        }
+          if (activeGrant) {
+            if (activeGrant.expiresAtSec <= nowSec) {
+              throw new UnauthorizedException({
+                errorCode: 'ERR_INVALID_RECOVERY_TOKEN',
+                message: 'This setup link has expired. Request a fresh setup link.',
+              });
+            }
+            if (claims.iat !== null && claims.iat < activeGrant.issuedAtSec - 15) {
+              throw new ForbiddenException({
+                errorCode: 'ERR_INVALID_RECOVERY_TOKEN',
+                message: 'Sessions created before the setup invitation cannot be used. Open the setup link sent to your email.',
+              });
+            }
+          }
+        } else {
+          // Active account password recovery MUST be backed by an unconsumed server-issued recovery grant (never AMR alone).
+          if (!activeGrant || activeGrant.purpose !== 'recovery') {
+            const grantRes = await client.query<{
+              purpose_grant_id: string | null;
+              issued_at_sec: string | null;
+              expires_at_sec: string | null;
+            }>(
+              `SELECT
+                 new_values->>'purposeGrantId' AS purpose_grant_id,
+                 new_values->>'issuedAtSec' AS issued_at_sec,
+                 new_values->>'expiresAtSec' AS expires_at_sec
+               FROM public.audit_logs
+               WHERE entity_id = $1
+                 AND action = 'AUTH_PASSWORD_RECOVERY_REQUESTED'
+                 AND result = 'success'
+               ORDER BY created_at DESC
+               LIMIT 1`,
+              [profile.id],
+            );
+            const row = grantRes.rows[0];
+            if (row?.purpose_grant_id && row.issued_at_sec && row.expires_at_sec) {
+              const consumedRes = await client.query<{ exists: boolean }>(
+                `SELECT EXISTS (
+                   SELECT 1 FROM public.audit_logs
+                   WHERE entity_id = $1
+                     AND action = 'AUTH_PASSWORD_SETUP_COMPLETED'
+                     AND result = 'success'
+                     AND new_values->>'purposeGrantId' = $2
+                 ) AS exists`,
+                [profile.id, row.purpose_grant_id],
+              );
+              if (!consumedRes.rows[0]?.exists) {
+                activeGrant = {
+                  jti: row.purpose_grant_id,
+                  purpose: 'recovery',
+                  issuedAtSec: Number(row.issued_at_sec),
+                  expiresAtSec: Number(row.expires_at_sec),
+                };
+              }
+            }
+          }
 
-        const { error: updateError } = await admin.auth.admin.updateUserById(verifiedUserId, {
-          password: dto.password,
-        });
-        if (updateError) {
-          throw new HttpException(
-            {
-              errorCode: 'ERR_PASSWORD_UPDATE_FAILED',
-              message: 'Unable to update password right now. Ensure it meets security requirements and request a fresh link if needed.',
-            },
-            HttpStatus.BAD_REQUEST,
-          );
+          if (!activeGrant || activeGrant.purpose !== 'recovery') {
+            throw new ForbiddenException({
+              errorCode: 'ERR_INVALID_RECOVERY_TOKEN',
+              message: 'No active password recovery authorization was found. Request a password reset link first.',
+            });
+          }
+          if (activeGrant.expiresAtSec <= nowSec) {
+            throw new UnauthorizedException({
+              errorCode: 'ERR_INVALID_RECOVERY_TOKEN',
+              message: 'This password recovery link has expired. Request a new link.',
+            });
+          }
+          if (claims.iat !== null && claims.iat < activeGrant.issuedAtSec - 15) {
+            throw new ForbiddenException({
+              errorCode: 'ERR_INVALID_RECOVERY_TOKEN',
+              message: 'Ordinary login sessions created before the recovery request cannot reset your password.',
+            });
+          }
+          if (authUser.recovery_sent_at) {
+            const recoverySentSec = Math.floor(Date.parse(authUser.recovery_sent_at) / 1000);
+            if (!Number.isFinite(recoverySentSec) || recoverySentSec < activeGrant.issuedAtSec - 15) {
+              throw new ForbiddenException({
+                errorCode: 'ERR_INVALID_RECOVERY_TOKEN',
+                message: 'This session does not match the latest password recovery dispatch.',
+              });
+            }
+            if (claims.iat !== null && claims.iat < recoverySentSec) {
+              throw new ForbiddenException({
+                errorCode: 'ERR_INVALID_RECOVERY_TOKEN',
+                message: 'Ordinary login sessions created before the recovery email was sent cannot reset your password.',
+              });
+            }
+          } else if (authUser.app_metadata) {
+            throw new ForbiddenException({
+              errorCode: 'ERR_INVALID_RECOVERY_TOKEN',
+              message: 'This session is not a verified password recovery session.',
+            });
+          }
         }
 
         let accountActivated = profile.account_status === 'active';
@@ -770,11 +904,26 @@ export class AuthService {
               tokenDigest,
               sessionId: claims.sessionId,
               authMethods: claims.amrMethods,
+              purposeGrantId: activeGrant?.jti ?? null,
             },
             result: 'success',
           },
           client,
         );
+
+        // Update Auth password only after all DB validations and state transitions succeed.
+        const { error: updateError } = await admin.auth.admin.updateUserById(verifiedUserId, {
+          password: dto.password,
+        });
+        if (updateError) {
+          throw new HttpException(
+            {
+              errorCode: 'ERR_PASSWORD_UPDATE_FAILED',
+              message: 'Unable to update password right now. Ensure it meets security requirements and request a fresh link if needed.',
+            },
+            HttpStatus.BAD_REQUEST,
+          );
+        }
 
         return { profileId: profile.id, accountActivated };
       });
@@ -784,6 +933,10 @@ export class AuthService {
         if (sessionLockKey) await this.redis.releaseOneTimeKey(sessionLockKey);
       }
       throw err;
+    }
+
+    if (typeof this.redis.del === 'function') {
+      await this.redis.del(purposeGrantKey);
     }
 
     await admin.auth.admin.signOut?.(dto.accessToken, 'local').catch(() => {});

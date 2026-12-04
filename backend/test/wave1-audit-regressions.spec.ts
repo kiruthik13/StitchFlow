@@ -383,4 +383,129 @@ describe('Wave 1 Full-Stack Audit Regressions', () => {
       authSvc.completePasswordSetup({ accessToken: inviteToken, password: 'OtherPassword123!' }),
     ).rejects.toThrow(ConflictException);
   });
+
+  it('AuthService.completePasswordSetup rejects passwordless otp/magiclink sessions without a server-verified recovery grant', async () => {
+    const env = loadEnv();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const makeJwt = (overrides: Record<string, unknown> = {}) => {
+      const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+      const payload = Buffer.from(
+        JSON.stringify({
+          iss: env.supabaseUrl ? new URL('/auth/v1', env.supabaseUrl).href : undefined,
+          aud: 'authenticated',
+          sub: 'u-active-1',
+          iat: nowSec,
+          exp: nowSec + 3600,
+          session_id: 'sess-otp-1',
+          amr: [{ method: 'otp', timestamp: nowSec }],
+          ...overrides,
+        }),
+      ).toString('base64url');
+      return `${header}.${payload}.sig`;
+    };
+
+    const kv = new Map<string, any>();
+    const usedLocks = new Set<string>();
+    const redisMock: any = {
+      checkRateLimit: jest.fn().mockResolvedValue(true),
+      invalidateUserAuthCache: jest.fn(),
+      getJson: jest.fn(async (k: string) => kv.get(k) ?? null),
+      setJson: jest.fn(async (k: string, v: unknown) => {
+        kv.set(k, v);
+      }),
+      del: jest.fn(async (k: string) => {
+        kv.delete(k);
+      }),
+      acquireOneTimeKey: jest.fn(async (k: string) => {
+        if (usedLocks.has(k)) return false;
+        usedLocks.add(k);
+        return true;
+      }),
+      releaseOneTimeKey: jest.fn(async (k: string) => {
+        usedLocks.delete(k);
+      }),
+    };
+
+    const updateUserById = jest.fn().mockResolvedValue({ error: null });
+    const signOut = jest.fn().mockResolvedValue({ error: null });
+    const getUser = jest.fn().mockResolvedValue({
+      data: {
+        user: {
+          id: 'u-active-1',
+          email: 'active@stitchflow.test',
+          email_confirmed_at: new Date().toISOString(),
+          recovery_sent_at: null,
+          app_metadata: { provider: 'email' },
+        },
+      },
+      error: null,
+    });
+    const dbMock: any = {
+      getSupabaseAdmin: () => ({ auth: { getUser, admin: { updateUserById, signOut } } }),
+      withTransaction: jest.fn(async (fn: any) =>
+        fn({
+          query: jest.fn(async (sql: string) => {
+            if (sql.includes('FROM public.profiles WHERE id = $1 FOR UPDATE')) {
+              return { rows: [{ id: 'u-active-1', organization_id: ORG_ID, employee_id: 'E2', name: 'Active', role_code: 'operator', account_status: 'active' }] };
+            }
+            if (sql.includes('FROM public.user_assignments ua')) {
+              return { rows: [{ id: 'ua-2' }] };
+            }
+            if (sql.includes('FROM public.audit_logs')) {
+              return { rows: [] };
+            }
+            return { rows: [], rowCount: 1 };
+          }),
+        }),
+      ),
+    };
+
+    const authSvc = new AuthService(
+      dbMock,
+      redisMock,
+      { record: jest.fn() } as any,
+      { enqueueInTransaction: jest.fn(), scheduleDrain: jest.fn() } as any,
+      { submitRegistrationRequest: jest.fn(), lookupRequestStatusByToken: jest.fn() } as any,
+    );
+
+    // 1. Passwordless OTP/magiclink session without any server recovery grant MUST fail
+    await expect(
+      authSvc.completePasswordSetup({ accessToken: makeJwt(), password: 'NewStrongPassword123!' }),
+    ).rejects.toThrow(ForbiddenException);
+
+    // 2. Even if a recovery grant exists now, a pre-existing OTP session (iat before grant) MUST fail
+    kv.set('sf:auth:purpose_grant:u-active-1', {
+      jti: 'grant-1',
+      purpose: 'recovery',
+      issuedAtSec: nowSec,
+      expiresAtSec: nowSec + 3600,
+    });
+    await expect(
+      authSvc.completePasswordSetup({
+        accessToken: makeJwt({ iat: nowSec - 120, session_id: 'sess-old-otp' }),
+        password: 'NewStrongPassword123!',
+      }),
+    ).rejects.toThrow(ForbiddenException);
+
+    // 3. Valid recovery grant + matching recovery_sent_at succeeds and consumes the grant
+    getUser.mockResolvedValueOnce({
+      data: {
+        user: {
+          id: 'u-active-1',
+          email: 'active@stitchflow.test',
+          email_confirmed_at: new Date().toISOString(),
+          recovery_sent_at: new Date(nowSec * 1000).toISOString(),
+          app_metadata: { provider: 'email' },
+        },
+      },
+      error: null,
+    });
+    const ok = await authSvc.completePasswordSetup({
+      accessToken: makeJwt({ iat: nowSec + 1, session_id: 'sess-rec-1' }),
+      password: 'NewStrongPassword123!',
+    });
+    expect(ok.updated).toBe(true);
+    expect(kv.has('sf:auth:purpose_grant:u-active-1')).toBe(false);
+    expect(updateUserById).toHaveBeenCalledWith('u-active-1', { password: 'NewStrongPassword123!' });
+  });
 });

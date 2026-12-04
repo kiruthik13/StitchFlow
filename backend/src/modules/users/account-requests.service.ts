@@ -810,7 +810,7 @@ export class AccountRequestsService {
         });
       }
 
-      const delivery = await this.sendSetupEmailAfterProvisioning(req.email, {
+      const delivery = await this.sendSetupEmailAfterProvisioning(req.supabase_user_id, req.email, {
         employeeId: req.employee_id,
         name: req.full_name,
         organizationId: req.organization_id,
@@ -1128,6 +1128,20 @@ export class AccountRequestsService {
         }
       }
 
+      if (setupEmailSent && supabaseUserId && typeof this.redis.setJson === 'function') {
+        const issuedAtSec = Math.floor(Date.now() / 1000);
+        await this.redis.setJson(
+          `sf:auth:purpose_grant:${supabaseUserId}`,
+          {
+            jti: crypto.randomUUID(),
+            purpose: 'invite',
+            issuedAtSec,
+            expiresAtSec: issuedAtSec + 86400,
+          },
+          86400,
+        );
+      }
+
       // Phase C — Commit Application Profile + Assignments + AWAITING_VERIFICATION in TX 2
       try {
         await this.db.withTransaction(async (client) => {
@@ -1389,10 +1403,25 @@ export class AccountRequestsService {
   }
 
   private async sendSetupEmailAfterProvisioning(
+    userId: string,
     email: string,
     metadata: Record<string, unknown>,
   ): Promise<{ sent: boolean; errorMessage: string | null }> {
     const env = loadEnv();
+    const grantKey = `sf:auth:purpose_grant:${userId}`;
+    const issuedAtSec = Math.floor(Date.now() / 1000);
+    if (typeof this.redis.setJson === 'function') {
+      await this.redis.setJson(
+        grantKey,
+        {
+          jti: crypto.randomUUID(),
+          purpose: 'invite',
+          issuedAtSec,
+          expiresAtSec: issuedAtSec + 86400,
+        },
+        86400,
+      );
+    }
     try {
       const inviteRes = await this.db.getSupabaseAdmin().auth.admin.inviteUserByEmail(email, {
         redirectTo: env.emailRedirectUrl,
@@ -1408,8 +1437,14 @@ export class AccountRequestsService {
       if (!recoverRes.error) {
         return { sent: true, errorMessage: null };
       }
+      if (typeof this.redis.del === 'function') {
+        await this.redis.del(grantKey);
+      }
       return { sent: false, errorMessage: recoverRes.error.message || inviteRes.error.message };
     } catch (err) {
+      if (typeof this.redis.del === 'function') {
+        await this.redis.del(grantKey);
+      }
       return { sent: false, errorMessage: err instanceof Error ? err.message : 'Email delivery error' };
     }
   }
