@@ -43,9 +43,13 @@ export function OfflineSyncBanner() {
       if (summary.confirmed > 0) {
         invalidateOperationalFlow(queryClient);
       }
+      const detailLines = (summary.failures ?? [])
+        .slice(0, 4)
+        .map((f) => `• ${f.status.toUpperCase()}${f.code ? ` (${f.code})` : ''}: ${f.quantity} pcs`);
+      const summaryLine = `${summary.confirmed} OK · ${summary.conflicts} conflict · ${summary.rejected} rejected · ${summary.remaining} pending`;
       Alert.alert(
         t('common:sync'),
-        `${summary.confirmed} OK · ${summary.conflicts} conflict · ${summary.rejected} rejected · ${summary.remaining} pending`,
+        detailLines.length > 0 ? `${summaryLine}\n\n${detailLines.join('\n')}` : summaryLine,
       );
     } catch {
       Alert.alert(t('errors:networkError'));

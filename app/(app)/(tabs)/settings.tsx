@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { View, ScrollView, StyleSheet, TouchableOpacity, Switch } from 'react-native';
+import { View, ScrollView, StyleSheet, TouchableOpacity, Switch, Alert } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   User,
   Shield,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react-native';
 import { useThemeStore } from '../../../src/store/themeStore';
 import { useAuthStore } from '../../../src/store/authStore';
+import { apiRequest } from '../../../src/services/api/apiClient';
 import { AppText } from '../../../src/design-system/components/AppText';
 import { AppCard } from '../../../src/design-system/components/AppCard';
 import { AppButton } from '../../../src/design-system/components/AppButton';
@@ -40,11 +42,48 @@ export default function SettingsTabScreen() {
     user?.role === 'md' ||
     user?.role === 'factory-manager' ||
     serverPermissions.includes('CAN_MANAGE_USERS');
+  const canApproveRegistrations =
+    canManageUsers ||
+    user?.role === 'supervisor' ||
+    serverPermissions.includes('CAN_APPROVE_SUBORDINATE_ACCOUNTS');
   const router = useRouter();
   const insets = useSafeAreaInsets();
 
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [notifs, setNotifs] = useState({ prod: true, quality: true, stock: true, shift: false });
+  const queryClient = useQueryClient();
+
+  const prefsQuery = useQuery({
+    queryKey: ['notification-preferences', user?.id],
+    enabled: !isDemoMode && !!user?.id,
+    queryFn: () =>
+      apiRequest<Array<{ category: string; inAppEnabled: boolean; pushEnabled: boolean }>>(
+        '/notifications/preferences',
+      ),
+  });
+
+  const prefMap = new Map((prefsQuery.data ?? []).map((p) => [p.category, p]));
+
+  const updatePref = useMutation({
+    mutationFn: ({ category, inAppEnabled }: { category: string; inAppEnabled: boolean }) =>
+      apiRequest('/notifications/preferences', {
+        method: 'PATCH',
+        body: JSON.stringify({ category, inAppEnabled }),
+      }),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['notification-preferences', user?.id] }),
+    onError: (err: Error) => Alert.alert(t('common:error'), err.message),
+  });
+
+  const getNotifValue = (category: string, demoKey: keyof typeof notifs): boolean =>
+    isDemoMode ? notifs[demoKey] : (prefMap.get(category)?.inAppEnabled ?? true);
+
+  const toggleNotif = (category: string, demoKey: keyof typeof notifs, value: boolean) => {
+    if (isDemoMode) {
+      setNotifs((prev) => ({ ...prev, [demoKey]: value }));
+      return;
+    }
+    updatePref.mutate({ category, inAppEnabled: value });
+  };
 
   const handleLogout = async () => {
     setShowLogoutConfirm(false);
@@ -138,9 +177,11 @@ export default function SettingsTabScreen() {
             </AppText>
           </View>
 
-          {canManageUsers && (
+          {canApproveRegistrations && (
             <AppButton
-              title={t('production:usersAndRoster', { defaultValue: 'Users & Roster' })}
+              title={canManageUsers
+                ? t('production:usersAndRoster', { defaultValue: 'Users & Roster' })
+                : t('production:registrationApprovals', { defaultValue: 'Registration Approvals' })}
               variant="outline"
               size="md"
               fullWidth
@@ -168,29 +209,29 @@ export default function SettingsTabScreen() {
           <NotifToggle
             label="Production Alerts"
             desc="Bottleneck warning, line stoppage, target notifications"
-            value={notifs.prod}
-            onToggle={(v) => setNotifs({ ...notifs, prod: v })}
+            value={getNotifValue('production', 'prod')}
+            onToggle={(v) => toggleNotif('production', 'prod', v)}
             tokens={tokens}
           />
           <NotifToggle
             label="Quality Gate Alerts"
             desc="Rework spike, rejection thresholds, reinspection requests"
-            value={notifs.quality}
-            onToggle={(v) => setNotifs({ ...notifs, quality: v })}
+            value={getNotifValue('quality', 'quality')}
+            onToggle={(v) => toggleNotif('quality', 'quality', v)}
             tokens={tokens}
           />
           <NotifToggle
             label="Inventory & Stock Alerts"
             desc="Low fabric buffer, trim shortage, carton dispatch queue"
-            value={notifs.stock}
-            onToggle={(v) => setNotifs({ ...notifs, stock: v })}
+            value={getNotifValue('inventory', 'stock')}
+            onToggle={(v) => toggleNotif('inventory', 'stock', v)}
             tokens={tokens}
           />
           <NotifToggle
-            label="Shift Change Reminders"
-            desc="Handover reports, shift start/end alerts"
-            value={notifs.shift}
-            onToggle={(v) => setNotifs({ ...notifs, shift: v })}
+            label="Work Orders & Shift Tasks"
+            desc="Approvals, task handovers, shift start/end alerts"
+            value={getNotifValue('work_orders', 'shift')}
+            onToggle={(v) => toggleNotif('work_orders', 'shift', v)}
             tokens={tokens}
             isLast
           />

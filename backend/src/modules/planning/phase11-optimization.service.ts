@@ -41,6 +41,45 @@ import { DatabaseService } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { factoryScope, jobScopeParams } from '../jobs/jobs.service';
 
+/**
+ * Distribute an integer total across children strictly bounded by per-child capacities,
+ * guaranteeing exact conservation (sum === totalToSplit) and never exceeding capacity[i].
+ */
+export function distributeBoundedTotals(totalToSplit: number, capacities: number[]): number[] {
+  const safeTotal = Math.max(0, Math.floor(totalToSplit));
+  const totalCap = capacities.reduce((s, c) => s + Math.max(0, Math.floor(c)), 0);
+  if (safeTotal === 0 || totalCap === 0) return capacities.map(() => 0);
+
+  const boundedTotal = Math.min(safeTotal, totalCap);
+  const allocations = capacities.map((cap) => {
+    const c = Math.max(0, Math.floor(cap));
+    return Math.min(c, Math.floor((boundedTotal * c) / totalCap));
+  });
+  let remaining = boundedTotal - allocations.reduce((s, a) => s + a, 0);
+
+  const order = capacities
+    .map((cap, idx) => ({
+      idx,
+      cap: Math.max(0, Math.floor(cap)),
+      rem: (boundedTotal * Math.max(0, Math.floor(cap))) % totalCap,
+    }))
+    .sort((a, b) => (b.rem !== a.rem ? b.rem - a.rem : b.cap - a.cap || a.idx - b.idx));
+
+  while (remaining > 0) {
+    let allocatedInPass = false;
+    for (const item of order) {
+      if (remaining === 0) break;
+      if (allocations[item.idx] < item.cap) {
+        allocations[item.idx] += 1;
+        remaining -= 1;
+        allocatedInPass = true;
+      }
+    }
+    if (!allocatedInPass) break;
+  }
+  return allocations;
+}
+
 export function optimizeCartonPlan(availableQty: number, maxPerCarton: number) {
   const safeAvailable = Math.max(0, Math.floor(availableQty));
   const safeCap = Math.max(1, Math.floor(maxPerCarton));
@@ -327,6 +366,7 @@ export class Phase11OptimizationService {
       openIssues: string;
       resolvedIssues: string;
       totalDowntimeHours: string;
+      resolvedDowntimeHours: string;
       lastReportedAt: string | null;
     }>(
       `SELECT l.id AS "lineId", l.name AS "lineName",
@@ -343,6 +383,19 @@ export class Phase11OptimizationService {
                    )),
                 0
               )::numeric(10,2)::text AS "totalDowntimeHours",
+              COALESCE(
+                (SELECT SUM(EXTRACT(EPOCH FROM (p2.resolved_at - p2.created_at)) / 3600.0)
+                 FROM public.production_issues p2
+                 WHERE p2.factory_id = f.id
+                   AND p2.status = 'resolved'
+                   AND p2.resolved_at IS NOT NULL
+                   AND p2.machine_code IN (
+                     SELECT DISTINCT tm2.machine_code
+                     FROM public.tailor_mappings tm2
+                     WHERE tm2.factory_id = f.id AND tm2.line_id = l.id AND tm2.is_active = true
+                   )),
+                0
+              )::numeric(10,2)::text AS "resolvedDowntimeHours",
               MAX(pi.created_at)::text AS "lastReportedAt"
        FROM public.production_lines l
        JOIN public.factories f ON f.id = l.factory_id
@@ -358,6 +411,8 @@ export class Phase11OptimizationService {
       const open = Number(r.openIssues);
       const resolved = Number(r.resolvedIssues);
       const downtime = Number(r.totalDowntimeHours);
+      const resolvedDowntime =
+        r.resolvedDowntimeHours !== undefined ? Number(r.resolvedDowntimeHours) : downtime;
       return {
         lineId: r.lineId,
         lineName: r.lineName,
@@ -365,7 +420,7 @@ export class Phase11OptimizationService {
         openIssues: open,
         resolvedIssues: resolved,
         totalDowntimeHours: downtime,
-        mttrHours: resolved > 0 ? Number((downtime / resolved).toFixed(2)) : null,
+        mttrHours: resolved > 0 ? Number((resolvedDowntime / resolved).toFixed(2)) : null,
         lastReportedAt: r.lastReportedAt,
       };
     });
@@ -573,8 +628,6 @@ export class Phase11OptimizationService {
          FROM public.bundle_stage_events WHERE bundle_id = $1 GROUP BY step_id`,
         [parent.id],
       );
-      const stageRemainders = stageRows.map((s) => Number(s.qty));
-
       const { rows: cutRows } = await client.query<{
         assignment_id: string;
         actor_id: string;
@@ -587,7 +640,6 @@ export class Phase11OptimizationService {
          GROUP BY assignment_id, producing_line_id, shift_type`,
         [parent.id],
       );
-      const cutRemainders = cutRows.map((c) => Number(c.qty));
 
       const { rows: handoverRows } = await client.query<{
         location_id: string;
@@ -603,7 +655,6 @@ export class Phase11OptimizationService {
          GROUP BY location_id, destination_line_id, direction, sender_id, receiver_id`,
         [parent.id],
       );
-      const handoverRemainders = handoverRows.map((h) => Number(h.qty));
 
       const { rows: lotRows } = await client.query<{
         material_movement_id: string;
@@ -617,20 +668,38 @@ export class Phase11OptimizationService {
          FROM public.bundle_fabric_lots WHERE bundle_id = $1`,
         [parent.id],
       );
-      const lotRemainders = lotRows.map((l) => Number(l.allocated_quantity));
+
+      const childStageMatrix = stageRows.map((sr) =>
+        distributeBoundedTotals(Number(sr.qty), input.quantities),
+      );
+      const childCutMatrix = cutRows.map((cr) =>
+        distributeBoundedTotals(Number(cr.qty), input.quantities),
+      );
+      const childHandoverMatrix = handoverRows.map((hr) =>
+        distributeBoundedTotals(Number(hr.qty), input.quantities),
+      );
+      const childLotMatrix = lotRows.map((lr) => {
+        const milliShares = distributeBoundedTotals(
+          Math.round(Number(lr.allocated_quantity) * 1000),
+          input.quantities.map((q) => q * 1000),
+        );
+        return milliShares.map((m) => Number((m / 1000).toFixed(3)));
+      });
+
+      const qcInspectedShares = qb ? distributeBoundedTotals(qb.inspected, input.quantities) : [];
+      const qcPassedShares = qb ? distributeBoundedTotals(qb.passed, qcInspectedShares) : [];
+      const afterPassBounds = qb ? qcInspectedShares.map((tot, idx) => tot - qcPassedShares[idx]) : [];
+      const qcReworkShares = qb ? distributeBoundedTotals(qb.rework, afterPassBounds) : [];
+      const afterReworkBounds = qb ? afterPassBounds.map((tot, idx) => tot - qcReworkShares[idx]) : [];
+      const qcRejectedShares = qb ? distributeBoundedTotals(qb.rejected, afterReworkBounds) : [];
+      const qcHeldShares = qb ? afterReworkBounds.map((tot, idx) => tot - qcRejectedShares[idx]) : [];
+      const qcReworkedShares = qb ? distributeBoundedTotals(qb.reworked, qcReworkShares) : [];
+      const qcReleasedShares = qb ? distributeBoundedTotals(qb.released, qcPassedShares) : [];
 
       const childIds: string[] = [];
-      let remInspected = qb?.inspected ?? 0;
-      let remPassed = qb?.passed ?? 0;
-      let remRework = qb?.rework ?? 0;
-      let remReworked = qb?.reworked ?? 0;
-      let remRejected = qb?.rejected ?? 0;
-      let remHeld = qb?.held ?? 0;
-      let remReleased = qb?.released ?? 0;
 
       for (let i = 0; i < input.quantities.length; i++) {
         const qty = input.quantities[i];
-        const isLast = i === input.quantities.length - 1;
         const { rows: [child] } = await client.query<{ id: string; barcode: string }>(
           `INSERT INTO public.bundles (job_id, request_id, size, color, quantity, status, created_by)
            VALUES ($1, $2, $3, $4, $5, 'active', $6)
@@ -647,9 +716,7 @@ export class Phase11OptimizationService {
 
         for (let si = 0; si < stageRows.length; si++) {
           const sr = stageRows[si];
-          const origStage = Number(sr.qty);
-          const childStage = isLast ? stageRemainders[si] : Math.floor((origStage * qty) / parent.quantity);
-          stageRemainders[si] -= childStage;
+          const childStage = childStageMatrix[si][i];
           if (childStage > 0) {
             await client.query(
               `INSERT INTO public.bundle_stage_events (bundle_id, step_id, actor_id, request_id, quantity)
@@ -661,9 +728,7 @@ export class Phase11OptimizationService {
 
         for (let ci = 0; ci < cutRows.length; ci++) {
           const cr = cutRows[ci];
-          const origCut = Number(cr.qty);
-          const childCut = isLast ? cutRemainders[ci] : Math.floor((origCut * qty) / parent.quantity);
-          cutRemainders[ci] -= childCut;
+          const childCut = childCutMatrix[ci][i];
           if (childCut > 0) {
             await client.query(
               `INSERT INTO public.cutting_output_events (bundle_id, assignment_id, actor_id, producing_line_id, shift_type, request_id, quantity)
@@ -675,9 +740,7 @@ export class Phase11OptimizationService {
 
         for (let hi = 0; hi < handoverRows.length; hi++) {
           const hr = handoverRows[hi];
-          const origHo = Number(hr.qty);
-          const childHo = isLast ? handoverRemainders[hi] : Math.floor((origHo * qty) / parent.quantity);
-          handoverRemainders[hi] -= childHo;
+          const childHo = childHandoverMatrix[hi][i];
           if (childHo > 0) {
             await client.query(
               `INSERT INTO public.cut_stock_handovers (
@@ -691,11 +754,7 @@ export class Phase11OptimizationService {
 
         for (let li = 0; li < lotRows.length; li++) {
           const lr = lotRows[li];
-          const origLot = Number(lr.allocated_quantity);
-          const childLot = isLast
-            ? Number(lotRemainders[li].toFixed(3))
-            : Number(((origLot * qty) / parent.quantity).toFixed(3));
-          lotRemainders[li] = Number((lotRemainders[li] - childLot).toFixed(3));
+          const childLot = childLotMatrix[li][i];
           if (childLot > 0) {
             await client.query(
               `INSERT INTO public.bundle_fabric_lots (
@@ -719,19 +778,19 @@ export class Phase11OptimizationService {
         }
 
         if (qb) {
-          const share = (rem: number, orig: number) => (isLast ? rem : Math.floor((orig * qty) / parent.quantity));
-          const cInspected = share(remInspected, qb.inspected); remInspected -= cInspected;
-          const cPassed = share(remPassed, qb.passed); remPassed -= cPassed;
-          const cRework = share(remRework, qb.rework); remRework -= cRework;
-          const cReworked = share(remReworked, qb.reworked); remReworked -= cReworked;
-          const cRejected = share(remRejected, qb.rejected); remRejected -= cRejected;
-          const cHeld = share(remHeld, qb.held); remHeld -= cHeld;
-          const cReleased = share(remReleased, qb.released); remReleased -= cReleased;
-
           await client.query(
             `INSERT INTO public.bundle_quality_balances (bundle_id, inspected, passed, rework, reworked, rejected, held, released)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-            [child.id, cInspected, cPassed, cRework, cReworked, cRejected, cHeld, cReleased],
+            [
+              child.id,
+              qcInspectedShares[i],
+              qcPassedShares[i],
+              qcReworkShares[i],
+              qcReworkedShares[i],
+              qcRejectedShares[i],
+              qcHeldShares[i],
+              qcReleasedShares[i],
+            ],
           );
         }
       }
@@ -848,9 +907,16 @@ export class Phase11OptimizationService {
       // Verify identical completed route progress steps across source bundles
       const { rows: progSets } = await client.query<{ bundle_id: string; steps: string }>(
         `SELECT b.id AS bundle_id,
-                COALESCE(string_agg(brp.step_id::text, ',' ORDER BY brp.step_id), '') AS steps
+                COALESCE(
+                  string_agg(
+                    brp.step_id::text || ':' || CASE WHEN brp.completed_at IS NOT NULL THEN 'done' ELSE 'open' END,
+                    ',' ORDER BY jrs.ordinal, brp.step_id
+                  ) FILTER (WHERE brp.step_id IS NOT NULL),
+                  ''
+                ) AS steps
          FROM public.bundles b
          LEFT JOIN public.bundle_route_progress brp ON brp.bundle_id = b.id
+         LEFT JOIN public.job_route_steps jrs ON jrs.id = brp.step_id
          WHERE b.id = ANY($1::uuid[])
          GROUP BY b.id`,
         [sortedIds],
@@ -1440,9 +1506,9 @@ export class Phase11OptimizationService {
       openIssues: string;
     }>(
       `SELECT
-         COUNT(*) FILTER (WHERE j.status = 'active')::text AS "activeJobs",
-         COUNT(*) FILTER (WHERE j.status = 'completed')::text AS "completedJobs",
-         COUNT(*) FILTER (WHERE j.status = 'active' AND j.target_date < CURRENT_DATE)::text AS "overdueJobs",
+         COUNT(DISTINCT j.id) FILTER (WHERE j.status = 'active')::text AS "activeJobs",
+         COUNT(DISTINCT j.id) FILTER (WHERE j.status = 'completed')::text AS "completedJobs",
+         COUNT(DISTINCT j.id) FILTER (WHERE j.status = 'active' AND j.target_date < CURRENT_DATE)::text AS "overdueJobs",
          COALESCE(SUM(qb.inspected), 0)::text AS inspected,
          COALESCE(SUM(qb.passed), 0)::text AS passed,
          COALESCE(SUM(qb.rework), 0)::text AS rework,
@@ -1450,13 +1516,13 @@ export class Phase11OptimizationService {
          COALESCE(SUM(qb.held), 0)::text AS held,
          COALESCE(SUM(qb.released), 0)::text AS released,
          COALESCE((SELECT SUM(c.quantity) FROM public.bundle_cartons c
-                   JOIN public.bundles b2 ON b2.id = c.bundle_id
+                   JOIN public.bundles b2 ON b2.id = c.bundle_id AND b2.status = 'active'
                    JOIN public.jobs j2 ON j2.id = b2.job_id
                    JOIN public.factories f ON f.id = j2.factory_id
                    WHERE ${factoryScope} AND ($4::uuid IS NULL OR j2.factory_id = $4)), 0)::text AS packed,
          COALESCE((SELECT SUM(c.quantity) FROM public.bundle_cartons c
                    JOIN public.carton_dispatch d ON d.carton_id = c.id AND d.dispatched_at IS NOT NULL
-                   JOIN public.bundles b2 ON b2.id = c.bundle_id
+                   JOIN public.bundles b2 ON b2.id = c.bundle_id AND b2.status = 'active'
                    JOIN public.jobs j2 ON j2.id = b2.job_id
                    JOIN public.factories f ON f.id = j2.factory_id
                    WHERE ${factoryScope} AND ($4::uuid IS NULL OR j2.factory_id = $4)), 0)::text AS dispatched,

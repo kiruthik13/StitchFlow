@@ -6,8 +6,11 @@ import { ApiError, apiRequest } from '../api/apiClient';
 export interface IQCRepository {
   getInspections(factoryId?: string): Promise<QCInspection[]>;
   getInspectionById(id: string): Promise<QCInspection | null>;
-  updateInspection(id: string, update: Partial<QCInspection>): Promise<QCInspection>;
-  releasePieces(id: string, releaseQty: number): Promise<QCInspection>;
+  updateInspection(
+    id: string,
+    update: Partial<QCInspection> & { defectOccurrences?: number; requestId?: string },
+  ): Promise<QCInspection>;
+  releasePieces(id: string, releaseQty: number, requestId?: string): Promise<QCInspection>;
 }
 
 export class MockQCRepository implements IQCRepository {
@@ -66,32 +69,40 @@ export class ApiQCRepository implements IQCRepository {
     }
   }
 
-  async updateInspection(id: string, update: Partial<QCInspection>): Promise<QCInspection> {
+  async updateInspection(
+    id: string,
+    update: Partial<QCInspection> & { defectOccurrences?: number; requestId?: string },
+  ): Promise<QCInspection> {
     return apiRequest<QCInspection>('/quality/inspections', {
       method: 'POST',
       body: JSON.stringify({
         bundleId: id,
-        requestId: 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-          const r = (Math.random() * 16) | 0;
-          return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
-        }),
+        requestId:
+          update.requestId ??
+          'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+            const r = (Math.random() * 16) | 0;
+            return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+          }),
         passed: update.passedQty ?? 0,
         rejected: update.rejectedQty ?? 0,
         rework: update.reworkQty ?? 0,
         held: 0,
+        ...(update.defectOccurrences !== undefined ? { defectOccurrences: update.defectOccurrences } : {}),
       }),
     });
   }
 
-  async releasePieces(id: string, releaseQty: number): Promise<QCInspection> {
+  async releasePieces(id: string, releaseQty: number, requestId?: string): Promise<QCInspection> {
     return apiRequest<QCInspection>('/quality/releases', {
       method: 'POST',
       body: JSON.stringify({
         bundleId: id,
-        requestId: 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-          const r = (Math.random() * 16) | 0;
-          return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
-        }),
+        requestId:
+          requestId ??
+          'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+            const r = (Math.random() * 16) | 0;
+            return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+          }),
         quantity: releaseQty,
       }),
     });

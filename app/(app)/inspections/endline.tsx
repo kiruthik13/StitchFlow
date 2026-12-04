@@ -78,6 +78,8 @@ export default function EndlineQCScreen() {
   const [passedQty, setPassedQty] = useState(isDemoMode ? 180 : 0);
   const [reworkQty, setReworkQty] = useState(isDemoMode ? 15 : 0);
   const [rejectedQty, setRejectedQty] = useState(isDemoMode ? 5 : 0);
+  const [inspRequestId, setInspRequestId] = useState(createUuidV4);
+  const [releaseRequestId, setReleaseRequestId] = useState(createUuidV4);
 
   useEffect(() => {
     if (isDemoMode || !activeLive) return;
@@ -85,6 +87,8 @@ export default function EndlineQCScreen() {
     setPassedQty(rem > 0 ? rem : Math.max(0, activeLive.passed - activeLive.released));
     setReworkQty(0);
     setRejectedQty(0);
+    setInspRequestId(createUuidV4());
+    setReleaseRequestId(createUuidV4());
   }, [isDemoMode, activeLive?.id, activeLive?.quantity, activeLive?.inspected, activeLive?.passed, activeLive?.released]);
 
   const validation = validateQCReconciliation(totalInspected, passedQty, reworkQty, rejectedQty);
@@ -98,7 +102,7 @@ export default function EndlineQCScreen() {
             method: 'POST',
             body: JSON.stringify({
               bundleId: activeLive.id,
-              requestId: createUuidV4(),
+              requestId: releaseRequestId,
               quantity: releasableRemaining,
             }),
           });
@@ -109,7 +113,7 @@ export default function EndlineQCScreen() {
         method: 'POST',
         body: JSON.stringify({
           bundleId: activeLive.id,
-          requestId: createUuidV4(),
+          requestId: inspRequestId,
           passed: passedQty,
           rejected: rejectedQty,
           rework: reworkQty,
@@ -121,13 +125,15 @@ export default function EndlineQCScreen() {
           method: 'POST',
           body: JSON.stringify({
             bundleId: activeLive.id,
-            requestId: createUuidV4(),
+            requestId: releaseRequestId,
             quantity: passedQty,
           }),
         });
       }
     },
     onSuccess: () => {
+      setInspRequestId(createUuidV4());
+      setReleaseRequestId(createUuidV4());
       invalidateOperationalFlow(queryClient);
       Alert.alert(t('quality:endlineQC'), `${activeLive?.bundleCode ?? ''} · ${passedQty}`, [
         { text: t('common:confirm'), onPress: () => router.back() },

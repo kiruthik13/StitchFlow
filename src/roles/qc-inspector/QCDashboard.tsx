@@ -119,7 +119,6 @@ export function QCDashboard() {
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
       <DashboardHeader
         subtitle={`${t('common:roles.qc-inspector')} · ${user?.factoryName ?? 'QC Floor'}`}
-        unreadCount={pendingBundles.length}
       />
 
       <ScrollView

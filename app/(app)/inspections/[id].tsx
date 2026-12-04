@@ -87,6 +87,18 @@ export default function InspectionDetailScreen() {
   const [rejectedQty, setRejectedQty] = useState(0);
   const [defects, setDefects] = useState<QCDefect[]>([]);
   const [showRelease, setShowRelease] = useState(false);
+  const [inspRequestId, setInspRequestId] = useState(() =>
+    'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+      const r = (Math.random() * 16) | 0;
+      return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+    }),
+  );
+  const [releaseRequestId, setReleaseRequestId] = useState(() =>
+    'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+      const r = (Math.random() * 16) | 0;
+      return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+    }),
+  );
 
   const qcMutation = useMutation({
     mutationFn: async () => {
@@ -97,18 +109,39 @@ export default function InspectionDetailScreen() {
       if (pendingReleaseOnly) {
         const releasable = Math.max(0, (qualityStatus?.passed ?? 0) - (qualityStatus?.released ?? 0));
         if (releasable > 0) {
-          await apiQC.releasePieces(bundle.id, releasable);
+          await apiQC.releasePieces(bundle.id, releasable, releaseRequestId);
         }
         return;
       }
-      await apiQC.updateInspection(bundle.id, { passedQty, reworkQty, rejectedQty });
+      const totalLoggedDefects = defects.reduce((s, d) => s + d.count, 0);
+      const minDefective = reworkQty + rejectedQty;
+      const defectOccurrences = totalLoggedDefects > 0 ? Math.max(minDefective, totalLoggedDefects) : undefined;
+      await apiQC.updateInspection(bundle.id, {
+        passedQty,
+        reworkQty,
+        rejectedQty,
+        defectOccurrences,
+        requestId: inspRequestId,
+      });
       if (passedQty > 0) {
-        await apiQC.releasePieces(bundle.id, passedQty);
+        await apiQC.releasePieces(bundle.id, passedQty, releaseRequestId);
       }
     },
     onSuccess: () => {
       setShowRelease(false);
       setPhase('done');
+      setInspRequestId(
+        'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+          const r = (Math.random() * 16) | 0;
+          return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+        }),
+      );
+      setReleaseRequestId(
+        'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+          const r = (Math.random() * 16) | 0;
+          return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+        }),
+      );
       invalidateOperationalFlow(queryClient);
     },
     onError: (err: Error) => {

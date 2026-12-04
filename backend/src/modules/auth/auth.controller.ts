@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { CurrentUser, Public } from '../../common/decorators/auth.decorators';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
 import {
+  CompletePasswordSetupDto,
   ForgotPasswordDto,
   LoginDto,
   RefreshTokenDto,
@@ -48,6 +49,13 @@ export class AuthController {
   @ApiOperation({ summary: 'Request password recovery email for active, approved, email-verified accounts' })
   forgotPassword(@Body() dto: ForgotPasswordDto) {
     return this.authService.forgotPassword(dto);
+  }
+
+  @Public()
+  @Post('complete-password-setup')
+  @ApiOperation({ summary: 'Complete initial account setup or password recovery using a Supabase recovery/invite token' })
+  completePasswordSetup(@Body() dto: CompletePasswordSetupDto) {
+    return this.authService.completePasswordSetup(dto);
   }
 
   @Public()

@@ -13,7 +13,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 import { CurrentUser, RequirePermissions } from '../../common/decorators/auth.decorators';
 import { FactoryScopeGuard } from '../../common/guards/factory-scope.guard';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
@@ -193,7 +193,7 @@ export class WorkflowIntelligenceService {
               actor_role AS "actorRole", new_values AS details, reason, result, created_at AS "timestamp"
        FROM public.audit_logs
        WHERE organization_id = $1
-         AND (factory_id IS NULL OR factory_id = $6)
+         AND factory_id = $6
          AND (entity_id = $2 OR new_values->>'bundleId' = $2 OR entity_id = $3)
        ORDER BY created_at DESC
        LIMIT $4 OFFSET $5`,
@@ -638,9 +638,9 @@ export class WorkflowIntelligenceService {
       `SELECT
          (SELECT COUNT(*) FROM public.jobs j JOIN public.factories f ON f.id = j.factory_id
           WHERE ${factoryScope} AND f.id = $4 AND j.status = 'active')::text AS "activeJobs",
-         (SELECT COALESCE(SUM(qb.rework - qb.reworked), 0) FROM public.bundle_quality_balances qb
+         (SELECT COALESCE(SUM(GREATEST(0, qb.rework - qb.reworked)), 0) FROM public.bundle_quality_balances qb
           JOIN public.bundles b ON b.id = qb.bundle_id JOIN public.jobs j ON j.id = b.job_id
-          JOIN public.factories f ON f.id = j.factory_id WHERE ${factoryScope} AND f.id = $4)::text AS "openRework",
+          JOIN public.factories f ON f.id = j.factory_id WHERE ${factoryScope} AND f.id = $4 AND j.status = 'active' AND b.status = 'active')::text AS "openRework",
          (SELECT COALESCE(SUM(b.quantity - COALESCE(qb.inspected, 0)), 0) FROM public.bundles b
           JOIN public.jobs j ON j.id = b.job_id JOIN public.factories f ON f.id = j.factory_id
           LEFT JOIN public.bundle_quality_balances qb ON qb.bundle_id = b.id
@@ -692,6 +692,29 @@ export class WorkflowIntelligenceService {
   }
 }
 
+export class AcknowledgeExceptionInput {
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  notes?: string;
+}
+
+export class TransitionExceptionInput {
+  @IsIn(['assigned', 'acknowledged', 'in_progress', 'escalated', 'resolved'])
+  status!: 'assigned' | 'acknowledged' | 'in_progress' | 'escalated' | 'resolved';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  notes?: string;
+
+  @IsOptional()
+  @Matches(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, {
+    message: 'assigneeUserId must be a UUID',
+  })
+  assigneeUserId?: string;
+}
+
 @ApiTags('Workflow Intelligence')
 @ApiBearerAuth()
 @Controller()
@@ -734,7 +757,7 @@ export class WorkflowIntelligenceController {
     @CurrentUser() user: AuthenticatedUser,
     @Param('id') id: string,
     @Query('factoryId', ParseUUIDPipe) factoryId: string,
-    @Body() body: { notes?: string },
+    @Body() body: AcknowledgeExceptionInput,
   ) {
     return this.intel.acknowledgeException(user, factoryId, id, body?.notes);
   }
@@ -745,7 +768,7 @@ export class WorkflowIntelligenceController {
     @CurrentUser() user: AuthenticatedUser,
     @Param('id') id: string,
     @Query('factoryId', ParseUUIDPipe) factoryId: string,
-    @Body() body: { status: 'assigned' | 'acknowledged' | 'in_progress' | 'escalated' | 'resolved'; notes?: string; assigneeUserId?: string },
+    @Body() body: TransitionExceptionInput,
   ) {
     return this.intel.transitionException(user, factoryId, id, body.status, body.notes, body.assigneeUserId);
   }

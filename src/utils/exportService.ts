@@ -3,7 +3,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { UserRole } from '../core/types';
 import { QC_INSPECTIONS, TODAY_SHIFT } from '../fixtures/mockData';
-import { apiRequest, getApiBaseUrl, getStoredSession } from '../services/api/apiClient';
+import { getApiBaseUrl, getStoredSession, refreshStoredAccessToken } from '../services/api/apiClient';
 import { useAuthStore } from '../store/authStore';
 import { useDemoStore } from '../store/demoStore';
 
@@ -240,12 +240,21 @@ export async function downloadAndShareDocument(
   dialogTitle: string,
 ): Promise<void> {
   const session = await getStoredSession();
-  const token = session?.accessToken;
+  let token = session?.accessToken;
 
   if (Platform.OS === 'web') {
-    const res = await fetch(`${getBaseUrl()}${endpoint}`, {
+    let res = await fetch(`${getBaseUrl()}${endpoint}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
+    if (res.status === 401 && session?.refreshToken) {
+      const nextToken = await refreshStoredAccessToken();
+      if (nextToken) {
+        token = nextToken;
+        res = await fetch(`${getBaseUrl()}${endpoint}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      }
+    }
     if (!res.ok) throw new Error(`Export failed (${res.status})`);
     const blob = await res.blob();
     triggerWebDownload(filename, blob, mimeType);
@@ -255,9 +264,18 @@ export async function downloadAndShareDocument(
   const baseDir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
   if (!baseDir) throw new Error('Device storage directory unavailable');
   const fileUri = `${baseDir}${filename}`;
-  const result = await FileSystem.downloadAsync(`${getBaseUrl()}${endpoint}`, fileUri, {
+  let result = await FileSystem.downloadAsync(`${getBaseUrl()}${endpoint}`, fileUri, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
+  if (result.status === 401 && session?.refreshToken) {
+    const nextToken = await refreshStoredAccessToken();
+    if (nextToken) {
+      token = nextToken;
+      result = await FileSystem.downloadAsync(`${getBaseUrl()}${endpoint}`, fileUri, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    }
+  }
   if (result.status < 200 || result.status >= 300) {
     throw new Error(`Export failed (${result.status})`);
   }
@@ -312,6 +330,19 @@ export async function exportRoleReport(
     format === 'pdf' ? 'com.adobe.pdf' : 'org.openxmlformats.spreadsheetml.sheet';
   const endpoint = format === 'pdf' ? `/reports/role-export.pdf${suffix}` : `/reports/role-export.xlsx${suffix}`;
   const filename = `stitchflow-${role}-report.${liveExt}`;
-  await downloadAndShareDocument(endpoint, filename, liveMime, liveUti, `StitchFlow ${role.toUpperCase()} Report`);
-  return apiRequest<RoleExportPayload>(`/reports/role-export${suffix}`);
+  const title = `StitchFlow ${role.toUpperCase()} Report`;
+  await downloadAndShareDocument(endpoint, filename, liveMime, liveUti, title);
+  return {
+    role,
+    employeeId,
+    userName,
+    title,
+    sheetName: role.toUpperCase(),
+    generatedAt: new Date().toISOString(),
+    headers: [],
+    rows: [],
+    summaryText: title,
+    excelXml: '',
+    csv: '',
+  };
 }

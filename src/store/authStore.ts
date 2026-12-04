@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { User, UserRole } from '../core/types';
 import { DEMO_USERS } from '../fixtures/mockData';
+import { useNotificationStore } from './notificationStore';
 import {
   apiRequest,
   ApiError,
@@ -13,7 +14,7 @@ export interface RegisterPayload {
   employeeId: string;
   name: string;
   email: string;
-  password: string;
+  password?: string;
   organizationId?: string;
   factoryId?: string;
   organizationCode?: string;
@@ -22,15 +23,37 @@ export interface RegisterPayload {
   phone?: string;
   designation?: string;
   requestedRole?: 'supervisor' | 'operator' | 'qc-inspector' | 'store-dispatch' | 'packing-staff';
+  idempotencyKey?: string;
 }
 
 export interface RegisterResult {
   id?: string;
+  requestId?: string;
   employeeId?: string;
   accountStatus: string;
+  requestStatus?: string;
+  resolvedRole?: UserRole;
+  requiresApproval?: boolean;
   verificationEmailSent?: boolean;
   verificationWarning?: string | null;
+  statusToken?: string;
   message: string;
+}
+
+export interface RegistrationStatusResult {
+  requestId: string;
+  employeeId: string;
+  factoryCode?: string | null;
+  factoryName?: string | null;
+  status: string;
+  role?: UserRole | null;
+  setupEmailSent?: boolean;
+  rejectionReason?: string | null;
+  resubmissionAllowed?: boolean | null;
+  createdAt?: string;
+  approvedAt?: string | null;
+  rejectedAt?: string | null;
+  activatedAt?: string | null;
 }
 
 interface AuthMeResponse {
@@ -43,7 +66,9 @@ interface AuthMeResponse {
   organizationId: string;
   assignedFactoryIds: string[];
   primaryFactoryId?: string;
+  primaryFactoryName?: string;
   primaryLineId?: string;
+  primaryLineName?: string;
   permissions: string[];
 }
 
@@ -56,8 +81,10 @@ interface AuthState {
 
   login: (email: string, password: string) => Promise<void>;
   register: (payload: RegisterPayload) => Promise<RegisterResult>;
+  checkRegistrationStatus: (requestId: string, statusToken: string) => Promise<RegistrationStatusResult>;
   resendVerification: (email: string) => Promise<{ sent: boolean; message: string }>;
-  forgotPassword: (email: string) => Promise<void>;
+  forgotPassword: (email: string) => Promise<{ message: string }>;
+  completePasswordSetup: (accessToken: string, password: string) => Promise<{ updated: boolean; accountActivated: boolean; message: string }>;
   demoLogin: (role: UserRole) => Promise<void>;
   logout: () => Promise<void>;
   initialize: () => Promise<void>;
@@ -109,8 +136,10 @@ function toUserModel(me: AuthMeResponse): User {
     name: me.name,
     role: me.role,
     factoryId: me.primaryFactoryId || me.assignedFactoryIds[0] || '',
-    factoryName: 'Assigned Factory',
+    assignedFactoryIds: me.assignedFactoryIds,
+    factoryName: me.primaryFactoryName || 'Assigned Factory',
     lineId: me.primaryLineId,
+    lineName: me.primaryLineName,
     avatarInitials: initials || 'SF',
     shiftType: 'morning',
   };
@@ -170,6 +199,15 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     });
   },
 
+  checkRegistrationStatus: async (requestId: string, statusToken: string) => {
+    return apiRequest<RegistrationStatusResult>('/auth/registration-status', {
+      method: 'POST',
+      skipAuth: true,
+      timeoutMs: 15000,
+      body: JSON.stringify({ requestId: requestId.trim(), statusToken: statusToken.trim() }),
+    });
+  },
+
   resendVerification: async (email: string) => {
     return apiRequest<{ sent: boolean; message: string }>('/auth/resend-verification', {
       method: 'POST',
@@ -180,11 +218,24 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   forgotPassword: async (email: string) => {
-    await apiRequest('/auth/forgot-password', {
+    return apiRequest<{ message: string }>('/auth/forgot-password', {
       method: 'POST',
       skipAuth: true,
-      body: JSON.stringify({ email: email.trim() }),
+      timeoutMs: 30000,
+      body: JSON.stringify({ email: email.trim().toLowerCase() }),
     });
+  },
+
+  completePasswordSetup: async (accessToken: string, password: string) => {
+    return apiRequest<{ updated: boolean; accountActivated: boolean; message: string }>(
+      '/auth/complete-password-setup',
+      {
+        method: 'POST',
+        skipAuth: true,
+        timeoutMs: 30000,
+        body: JSON.stringify({ accessToken: accessToken.trim(), password }),
+      },
+    );
   },
 
   demoLogin: async (role: UserRole) => {
@@ -217,6 +268,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
     await saveStoredSession(null);
     await AsyncStorage.removeItem(AUTH_STORAGE_KEY);
+    useNotificationStore.getState().reset();
     set({
       user: null,
       serverPermissions: [],

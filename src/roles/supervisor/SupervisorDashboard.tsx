@@ -1,4 +1,5 @@
 import { LiveWorkPanel } from '../../features/operations/LiveWorkPanels';
+import { OfflineSyncBanner } from '../../features/operations/OfflineSyncBanner';
 import { useLiveDashboardData } from '../../features/operations/useLiveDashboardData';
 import React from 'react';
 import { View, ScrollView, StyleSheet, RefreshControl, TouchableOpacity } from 'react-native';
@@ -80,6 +81,7 @@ export function SupervisorDashboard() {
 
   const supervisorOps: QuickOperation[] = [
     { id: 'assignment', icon: <ClipboardList size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:workAssignment'), onPress: () => router.push('/(app)/operations/work-assignment') },
+    { id: 'registrations', icon: <Users size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:registrationApprovals'), onPress: () => router.push('/(app)/management/users') },
     { id: 'tailor-map', icon: <Users size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:tailorMapping'), onPress: () => router.push('/(app)/operations/tailor-mapping') },
     { id: 'sam-monitor', icon: <Timer size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:samMonitor'), onPress: () => router.push('/(app)/operations/sam-monitor') },
     { id: 'tag-reprint', icon: <Tag size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:tagReprints'), onPress: () => router.push('/(app)/operations/tag-reprint') },
@@ -112,7 +114,6 @@ export function SupervisorDashboard() {
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
       <DashboardHeader
         subtitle={`${user?.lineName ?? (isDemoMode ? 'Line 1' : t('common:line'))} · ${user?.factoryName ?? t('common:factory')}`}
-        unreadCount={(m?.rework ?? 0) + openIssues.length}
       />
 
       <ScrollView
@@ -134,6 +135,7 @@ export function SupervisorDashboard() {
           ) : undefined
         }
       >
+        {!isDemoMode && <OfflineSyncBanner />}
         <ShiftIndicator label={`${t('common:roles.supervisor')}`} lineName={user?.lineName ?? (isDemoMode ? 'Line 1' : t('common:line'))} />
 
         {!isDemoMode && live.metrics.isLoading ? (

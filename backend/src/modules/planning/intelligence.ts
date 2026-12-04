@@ -402,7 +402,12 @@ export class PlanningIntelligenceService {
           dataQuality: effectiveLoad === 0 ? ('actual' as const) : ('unavailable' as const),
         };
       }
-      const rawDailyCap = Math.floor((j.presentOperators! * j.shiftMinutes! * (j.efficiencyPercent! / 100)) / j.totalSam!);
+      const rawDailyCap = Number(
+        (BigInt(Math.round(j.presentOperators!)) *
+          BigInt(Math.round(j.shiftMinutes!)) *
+          BigInt(Math.round(j.efficiencyPercent! * 1000))) /
+          (BigInt(100) * BigInt(Math.round(j.totalSam! * 1000))),
+      );
       if (rawDailyCap <= 0) {
         return {
           jobId: j.id,

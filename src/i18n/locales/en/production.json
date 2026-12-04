@@ -265,5 +265,14 @@
   "lineSpare": "SPARE",
   "noPendingItems": "No active records to display.",
   "otherOrders": "Other / Completed",
-  "reworkStageLabel": "Rework"
+  "reworkStageLabel": "Rework",
+  "registrationRequestsTab": "Requests",
+  "registrationApprovals": "Registration Approvals",
+  "intendedRoleOptional": "Intended Role (Optional)",
+  "rejectionReasonLabel": "Rejection Reason (min 3 chars)",
+  "rejectionReasonPlaceholder": "State reason for rejecting this request",
+  "allowResubmission": "Allow Employee Resubmission",
+  "retryProvisioning": "Retry Provisioning",
+  "resendSetupEmail": "Resend Setup Link",
+  "confirmRejectTitle": "Reject Registration Request"
 }

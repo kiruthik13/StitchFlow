@@ -710,8 +710,8 @@ export class Phase10IntelligenceService {
               COALESCE(SUM(qb.rework), 0)::text AS "reworkUnits",
               COALESCE(SUM(qb.rejected), 0)::text AS "rejectedUnits",
               COALESCE(SUM(qb.held), 0)::text AS "heldUnits",
-              CASE WHEN BOOL_OR(ev.has_inspection_events) THEN COALESCE(SUM(ev.first_pass_passed), 0)::text ELSE NULL END AS "firstPassAcceptedUnits",
-              CASE WHEN BOOL_OR(ev.has_inspection_events) THEN COALESCE(SUM(ev.first_pass_defective), 0)::text ELSE NULL END AS "uniqueDefectiveUnits",
+              CASE WHEN BOOL_AND(COALESCE(ev.has_inspection_events, false)) THEN COALESCE(SUM(ev.first_pass_passed), 0)::text ELSE NULL END AS "firstPassAcceptedUnits",
+              CASE WHEN BOOL_AND(COALESCE(ev.has_inspection_events, false)) THEN COALESCE(SUM(ev.first_pass_defective), 0)::text ELSE NULL END AS "uniqueDefectiveUnits",
               (COALESCE(SUM(ev.total_defect_occurrences), 0) + COALESCE(SUM(meas.failed_measurements), 0))::text AS "defectOccurrences"
        FROM public.bundle_quality_balances qb
        JOIN public.bundles b ON b.id = qb.bundle_id AND b.status = 'active'
@@ -811,7 +811,7 @@ export class Phase10IntelligenceService {
               new_values AS "newValues", created_at::text AS "recordedAt"
        FROM public.audit_logs
        WHERE organization_id = $1
-         AND (factory_id IS NULL OR factory_id = $3)
+         AND factory_id = $3
          AND (entity_id = $2 OR new_values->>'jobId' = $2)
        ORDER BY created_at ASC, id ASC
        LIMIT 500`,
@@ -897,12 +897,21 @@ export class Phase10IntelligenceController {
     @Query('hourlyRate') hourlyRate?: string,
     @Query('reworkMinutes') reworkMinutes?: string,
   ) {
-    return this.p10.getReworkCost(
-      user,
-      factoryId,
-      hourlyRate ? Number(hourlyRate) : undefined,
-      reworkMinutes ? Number(reworkMinutes) : undefined,
-    );
+    let parsedRate: number | undefined;
+    if (hourlyRate !== undefined && hourlyRate.trim() !== '') {
+      parsedRate = Number(hourlyRate);
+      if (!Number.isFinite(parsedRate) || parsedRate <= 0) {
+        throw new BadRequestException('hourlyRate must be a positive finite number');
+      }
+    }
+    let parsedMinutes: number | undefined;
+    if (reworkMinutes !== undefined && reworkMinutes.trim() !== '') {
+      parsedMinutes = Number(reworkMinutes);
+      if (!Number.isFinite(parsedMinutes) || parsedMinutes <= 0) {
+        throw new BadRequestException('reworkMinutes must be a positive finite number');
+      }
+    }
+    return this.p10.getReworkCost(user, factoryId, parsedRate, parsedMinutes);
   }
 
   @Get('analytics/defect-heatmap')

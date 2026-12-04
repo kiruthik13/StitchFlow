@@ -241,7 +241,8 @@ export function useLiveDashboardData(options?: {
   const serverPermissions = useAuthStore((s) => s.serverPermissions);
   const isDemoMode = useAuthStore((s) => s.isDemoMode);
   const enabled = !isDemoMode && !!user;
-  const fid = options?.factoryId ?? user?.factoryId;
+  const hasExplicitFactoryId = !!options && 'factoryId' in options;
+  const fid = hasExplicitFactoryId ? options?.factoryId : user?.factoryId;
   const canLookup = serverPermissions.length > 0 ? serverPermissions.includes('CAN_LOOKUP_BARCODE') : user?.role !== 'md';
   const canViewExecReports =
     serverPermissions.length > 0

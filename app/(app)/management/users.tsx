@@ -34,9 +34,36 @@ const DEMO_USERS = [
 ];
 
 const FLOOR_ROLES: UserRole[] = ['operator', 'supervisor', 'qc-inspector', 'store-dispatch', 'packing-staff'];
+const SUPERVISOR_ASSIGNABLE_ROLES: UserRole[] = ['operator', 'qc-inspector', 'store-dispatch', 'packing-staff'];
 // Ordinary MDs may appoint Factory Managers and floor staff within their own portfolio, never peer MDs.
 const ALL_ROLES: UserRole[] = ['factory-manager', ...FLOOR_ROLES];
 const MULTI_FACTORY_ROLES = new Set<UserRole>(['factory-manager']);
+
+interface AccountRequestItem {
+  id: string;
+  organizationId: string;
+  organizationCode?: string | null;
+  factoryId: string;
+  factoryCode?: string | null;
+  factoryName?: string | null;
+  employeeId: string;
+  fullName: string;
+  email: string;
+  phone?: string | null;
+  designation?: string | null;
+  requestedRole?: string | null;
+  resolvedRole?: string | null;
+  approvedRole?: string | null;
+  status: string;
+  lastProvisioningError?: string | null;
+  setupEmailSent?: boolean;
+  rejectionReason?: string | null;
+  resubmissionAllowed?: boolean | null;
+  createdAt?: string | null;
+  approvedAt?: string | null;
+  rejectedAt?: string | null;
+  activatedAt?: string | null;
+}
 
 interface RosterItem {
   employeeId: string;
@@ -87,25 +114,44 @@ export default function UserManagementScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { t } = useTranslation(['production', 'common', 'errors']);
-  const { isDemoMode, user } = useAuthStore();
+  const { isDemoMode, user, serverPermissions } = useAuthStore();
   const [selectedFactoryId, setSelectedFactoryId] = useState<string | undefined>(user?.factoryId || undefined);
   const queryClient = useQueryClient();
 
+  const canManageUsers =
+    user?.role === 'md' ||
+    user?.role === 'factory-manager' ||
+    serverPermissions.includes('CAN_MANAGE_USERS');
+  const canApproveRequests =
+    canManageUsers ||
+    user?.role === 'supervisor' ||
+    serverPermissions.includes('CAN_APPROVE_SUBORDINATE_ACCOUNTS');
+
   const [search, setSearch] = useState('');
-  const [liveTab, setLiveTab] = useState<'users' | 'roster'>('users');
+  const [liveTab, setLiveTab] = useState<'requests' | 'users' | 'roster'>('requests');
+  const [requestStatusFilter, setRequestStatusFilter] = useState<'PENDING_APPROVAL' | 'PROVISIONING_FAILED' | 'AWAITING_VERIFICATION' | 'ACTIVE' | 'REJECTED' | 'all'>('PENDING_APPROVAL');
+  const [rejectingRequestId, setRejectingRequestId] = useState<string | null>(null);
+  const [rejectReasonInput, setRejectReasonInput] = useState('');
+  const [rejectResubmission, setRejectResubmission] = useState(true);
   const [rosterFilter, setRosterFilter] = useState<'all' | 'unregistered' | 'pending' | 'active' | 'inactive'>('all');
   const [empIdInput, setEmpIdInput] = useState('');
   const [emailInput, setEmailInput] = useState('');
+  const [intendedRoleInput, setIntendedRoleInput] = useState<UserRole | undefined>(undefined);
   const [provisionError, setProvisionError] = useState<string | null>(null);
   const [provisionedResult, setProvisionedResult] = useState<RosterItem | null>(null);
   const [roleSelections, setRoleSelections] = useState<Record<string, UserRole>>({});
   const [factorySelections, setFactorySelections] = useState<Record<string, string[]>>({});
 
-  const assignableRoles = user?.role === 'md' ? ALL_ROLES : FLOOR_ROLES;
+  const assignableRoles =
+    user?.role === 'md'
+      ? ALL_ROLES
+      : user?.role === 'factory-manager'
+      ? FLOOR_ROLES
+      : SUPERVISOR_ASSIGNABLE_ROLES;
 
   const factoriesQuery = useQuery({
     queryKey: ['management-factories', user?.id],
-    enabled: !isDemoMode && (user?.role === 'md' || user?.role === 'factory-manager'),
+    enabled: !isDemoMode && canManageUsers,
     queryFn: () => apiRequest<FactorySummary[]>('/factories'),
   });
 
@@ -113,16 +159,92 @@ export default function UserManagementScreen() {
   const factoryId = selectedFactoryId || user?.factoryId || authorizedFactories[0]?.id;
   const activeFactory = authorizedFactories.find((f) => f.id === factoryId);
 
+  const requestsQuery = useQuery({
+    queryKey: ['users-registration-requests', user?.id, requestStatusFilter, factoryId],
+    enabled: !isDemoMode && canApproveRequests,
+    queryFn: () => {
+      const qs = new URLSearchParams();
+      if (requestStatusFilter !== 'all') qs.set('status', requestStatusFilter);
+      if (factoryId && user?.role === 'md') qs.set('factoryId', factoryId);
+      const q = qs.toString();
+      return apiRequest<{ items: AccountRequestItem[]; total: number }>(
+        `/users/registration-requests${q ? `?${q}` : ''}`,
+      );
+    },
+  });
+
   const rosterQuery = useQuery({
     queryKey: ['users-roster', user?.id, factoryId],
-    enabled: !isDemoMode,
+    enabled: !isDemoMode && canManageUsers,
     queryFn: () => apiRequest<RosterItem[]>(factoryId ? `/users/roster?factoryId=${encodeURIComponent(factoryId)}` : '/users/roster'),
   });
 
   const usersQuery = useQuery({
     queryKey: ['users-accounts', user?.id],
-    enabled: !isDemoMode,
+    enabled: !isDemoMode && canManageUsers,
     queryFn: () => apiRequest<UserAccount[]>('/users'),
+  });
+
+  const invalidateRegistrationData = () => {
+    void queryClient.invalidateQueries({ queryKey: ['users-registration-requests', user?.id] });
+    void queryClient.invalidateQueries({ queryKey: ['users-accounts', user?.id] });
+    void queryClient.invalidateQueries({ queryKey: ['users-roster', user?.id, factoryId] });
+  };
+
+  const approveRegistrationRequest = useMutation({
+    mutationFn: ({
+      id,
+      role,
+      targetFactoryId,
+      targetFactoryIds,
+    }: {
+      id: string;
+      role?: UserRole;
+      targetFactoryId?: string | null;
+      targetFactoryIds?: string[];
+    }) =>
+      apiRequest(`/users/registration-requests/${id}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(role ? { role } : {}),
+          ...(targetFactoryId ? { factoryId: targetFactoryId } : {}),
+          ...(targetFactoryIds && targetFactoryIds.length > 0 ? { factoryIds: targetFactoryIds } : {}),
+        }),
+      }),
+    onSuccess: invalidateRegistrationData,
+    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+  });
+
+  const rejectRegistrationRequest = useMutation({
+    mutationFn: ({ id, reason, resubmissionAllowed }: { id: string; reason: string; resubmissionAllowed: boolean }) =>
+      apiRequest(`/users/registration-requests/${id}/reject`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: reason.trim(), resubmissionAllowed }),
+      }),
+    onSuccess: () => {
+      setRejectingRequestId(null);
+      setRejectReasonInput('');
+      setRejectResubmission(true);
+      invalidateRegistrationData();
+    },
+    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+  });
+
+  const retryProvisioning = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest(`/users/registration-requests/${id}/retry-provisioning`, { method: 'POST' }),
+    onSuccess: invalidateRegistrationData,
+    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+  });
+
+  const resendSetupEmail = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest(`/users/registration-requests/${id}/resend-setup`, { method: 'POST' }),
+    onSuccess: () => {
+      Alert.alert(t('common:done'), t('production:resendSetupEmail'));
+      invalidateRegistrationData();
+    },
+    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
   });
 
   const provision = useMutation({
@@ -132,6 +254,7 @@ export default function UserManagementScreen() {
         employeeId: empIdInput.trim().toUpperCase(),
         email: emailInput.trim().toLowerCase(),
         factoryId,
+        ...(intendedRoleInput ? { intendedRole: intendedRoleInput } : {}),
       }),
     }),
     onMutate: () => {
@@ -141,6 +264,7 @@ export default function UserManagementScreen() {
     onSuccess: (created) => {
       setEmpIdInput('');
       setEmailInput('');
+      setIntendedRoleInput(undefined);
       setProvisionError(null);
       setProvisionedResult(created);
       void queryClient.invalidateQueries({ queryKey: ['users-roster', user?.id, factoryId] });
@@ -282,8 +406,16 @@ export default function UserManagementScreen() {
   }
 
   const term = search.toLowerCase();
+  const requestsList = requestsQuery.data?.items ?? [];
   const rosterList = rosterQuery.data ?? [];
   const usersList = usersQuery.data ?? [];
+
+  const filteredRequests = requestsList.filter((r) =>
+    r.fullName.toLowerCase().includes(term) ||
+    r.employeeId.toLowerCase().includes(term) ||
+    r.email.toLowerCase().includes(term) ||
+    (r.resolvedRole ?? r.requestedRole ?? '').toLowerCase().includes(term)
+  );
 
   const filteredRoster = rosterList.filter((r) => {
     const matchesTerm =
@@ -311,21 +443,271 @@ export default function UserManagementScreen() {
 
   return (
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
-      <AppHeader title={t('production:floorAccess')} subtitle={t('production:registeredUsers')} showBack onBack={() => router.back()} />
+      <AppHeader
+        title={canManageUsers ? t('production:floorAccess') : t('production:registrationApprovals')}
+        subtitle={
+          liveTab === 'requests'
+            ? t('production:registrationApprovals')
+            : liveTab === 'roster'
+            ? t('production:rosterProvisioning')
+            : t('production:registeredUsers')
+        }
+        showBack
+        onBack={() => router.back()}
+      />
       <View style={{ padding: spacing[4], paddingBottom: spacing[2], gap: spacing[2] }}>
         <FilterBar
           options={[
-            { key: 'users', label: `${t('production:registeredUsers')} (${usersList.length})` },
-            { key: 'roster', label: `${t('production:rosterProvisioning')} (${rosterList.length})` },
+            { key: 'requests', label: `${t('production:registrationRequestsTab')} (${requestsList.length})` },
+            ...(canManageUsers
+              ? [
+                  { key: 'users', label: `${t('production:registeredUsers')} (${usersList.length})` },
+                  { key: 'roster', label: `${t('production:rosterProvisioning')} (${rosterList.length})` },
+                ]
+              : []),
           ]}
           selected={liveTab}
-          onSelect={(k) => setLiveTab(k as 'users' | 'roster')}
+          onSelect={(k) => setLiveTab(k as 'requests' | 'users' | 'roster')}
         />
         <SearchField value={search} onChangeText={setSearch} placeholder={t('common:search')} />
       </View>
 
       <ScrollView contentContainerStyle={[styles.scroll, { paddingBottom: insets.bottom + spacing[8] }]}>
-        {liveTab === 'roster' ? (
+        {liveTab === 'requests' ? (
+          <View style={{ gap: spacing[3] }}>
+            <FilterBar
+              options={[
+                { key: 'PENDING_APPROVAL', label: t('common:pending') },
+                { key: 'PROVISIONING_FAILED', label: 'Failed' },
+                { key: 'AWAITING_VERIFICATION', label: 'Awaiting Setup' },
+                { key: 'ACTIVE', label: t('common:active') },
+                { key: 'REJECTED', label: t('common:rejected') },
+                { key: 'all', label: t('production:filterAll') },
+              ]}
+              selected={requestStatusFilter}
+              onSelect={(k) => setRequestStatusFilter(k as typeof requestStatusFilter)}
+            />
+            {requestsQuery.isLoading && <AppText>{t('common:loading')}</AppText>}
+            {requestsQuery.isError && (
+              <AppCard padding={spacing[3]}>
+                <AppText variant="caption" color="danger" bold>
+                  {(requestsQuery.error as Error)?.message || t('errors:serverError')}
+                </AppText>
+              </AppCard>
+            )}
+            <SectionHeader title={t('production:registrationApprovals')} count={filteredRequests.length} />
+            {filteredRequests.map((req) => {
+              const targetDefaultRole = (
+                assignableRoles.includes((req.approvedRole ?? req.resolvedRole ?? req.requestedRole) as UserRole)
+                  ? (req.approvedRole ?? req.resolvedRole ?? req.requestedRole)
+                  : assignableRoles[assignableRoles.length - 1]
+              ) as UserRole;
+              const chosenRole = roleSelections[req.id] ?? targetDefaultRole;
+              const chosenFactories = factorySelections[req.id] ?? [req.factoryId];
+              const isActionable = req.status === 'PENDING_APPROVAL';
+              const reqStatusVariant =
+                req.status === 'ACTIVE'
+                  ? ('success' as const)
+                  : req.status === 'REJECTED' || req.status === 'PROVISIONING_FAILED' || req.status === 'EXPIRED'
+                  ? ('danger' as const)
+                  : ('warning' as const);
+              const reqFields: DetailField[] = [
+                { label: t('production:emailLabel'), value: req.email, fullWidth: true },
+                {
+                  label: t('common:factory'),
+                  value: req.factoryCode ? `${req.factoryName ?? ''} (${req.factoryCode})` : (req.factoryName ?? req.factoryId),
+                },
+                {
+                  label: t('common:role'),
+                  value: req.approvedRole ?? req.resolvedRole ?? req.requestedRole ?? '—',
+                  tone: 'brand',
+                },
+              ];
+              if (req.phone) reqFields.push({ label: t('production:phoneLabel'), value: req.phone, mono: true });
+              if (req.rejectionReason) reqFields.push({ label: t('common:remarks'), value: req.rejectionReason, fullWidth: true });
+              if (req.lastProvisioningError) reqFields.push({ label: t('errors:serverError'), value: req.lastProvisioningError, fullWidth: true });
+
+              return (
+                <StructuredRecordCard
+                  key={req.id}
+                  code={req.employeeId}
+                  title={req.fullName}
+                  subtitle={req.designation || undefined}
+                  status={{ label: req.status, variant: reqStatusVariant, dot: true }}
+                  fields={reqFields}
+                >
+                  {isActionable && (
+                    <View style={{ gap: spacing[2] }}>
+                      <AppText variant="caption" color="secondary" bold>{t('common:role')}</AppText>
+                      <View style={styles.roleChipRow}>
+                        {assignableRoles.map((roleOpt) => {
+                          const selected = chosenRole === roleOpt;
+                          return (
+                            <TouchableOpacity
+                              key={roleOpt}
+                              onPress={() => setRoleSelections((prev) => ({ ...prev, [req.id]: roleOpt }))}
+                              style={[
+                                styles.roleChip,
+                                {
+                                  minHeight: 44,
+                                  backgroundColor: selected ? tokens.brand : tokens.surfaceSecondary,
+                                  borderColor: selected ? tokens.brand : tokens.border,
+                                },
+                              ]}
+                            >
+                              <AppText
+                                variant="caption"
+                                bold={selected}
+                                style={{ color: selected ? tokens.textInverse : tokens.textPrimary }}
+                              >
+                                {t(`common:roles.${roleOpt}`)}
+                              </AppText>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                      {user?.role === 'md' && authorizedFactories.length > 1 && chosenRole === 'factory-manager' && (
+                        <View style={styles.roleChipRow}>
+                          {authorizedFactories.map((fac) => {
+                            const selected = chosenFactories.includes(fac.id);
+                            return (
+                              <TouchableOpacity
+                                key={fac.id}
+                                onPress={() =>
+                                  setFactorySelections((prev) => {
+                                    const cur = prev[req.id] ?? [req.factoryId];
+                                    const exists = cur.includes(fac.id);
+                                    if (exists && cur.length <= 1) return prev;
+                                    return {
+                                      ...prev,
+                                      [req.id]: exists ? cur.filter((x) => x !== fac.id) : [...cur, fac.id],
+                                    };
+                                  })
+                                }
+                                style={[
+                                  styles.roleChip,
+                                  {
+                                    minHeight: 44,
+                                    backgroundColor: selected ? tokens.brand : tokens.surfaceSecondary,
+                                    borderColor: selected ? tokens.brand : tokens.border,
+                                  },
+                                ]}
+                              >
+                                <AppText
+                                  variant="caption"
+                                  bold={selected}
+                                  style={{ color: selected ? tokens.textInverse : tokens.textPrimary }}
+                                >
+                                  {fac.code}
+                                </AppText>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+                      )}
+                      {rejectingRequestId === req.id ? (
+                        <View style={{ gap: spacing[2] }}>
+                          <AppInput
+                            label={t('production:rejectionReasonLabel')}
+                            value={rejectReasonInput}
+                            onChangeText={setRejectReasonInput}
+                            placeholder={t('production:rejectionReasonPlaceholder')}
+                          />
+                          <TouchableOpacity
+                            onPress={() => setRejectResubmission((v) => !v)}
+                            style={{ minHeight: 44, justifyContent: 'center' }}
+                          >
+                            <AppText variant="caption" bold style={{ color: tokens.brand }}>
+                              {rejectResubmission ? '☑' : '☐'} {t('production:allowResubmission')}
+                            </AppText>
+                          </TouchableOpacity>
+                          <View style={{ flexDirection: 'row', gap: spacing[2] }}>
+                            <View style={{ flex: 1 }}>
+                              <AppButton
+                                title={t('production:confirmRejectTitle')}
+                                size="sm"
+                                variant="danger"
+                                loading={rejectRegistrationRequest.isPending}
+                                disabled={rejectRegistrationRequest.isPending || rejectReasonInput.trim().length < 3}
+                                onPress={() =>
+                                  rejectRegistrationRequest.mutate({
+                                    id: req.id,
+                                    reason: rejectReasonInput,
+                                    resubmissionAllowed: rejectResubmission,
+                                  })
+                                }
+                              />
+                            </View>
+                            <View style={{ flex: 1 }}>
+                              <AppButton
+                                title={t('common:cancel')}
+                                size="sm"
+                                variant="outline"
+                                onPress={() => {
+                                  setRejectingRequestId(null);
+                                  setRejectReasonInput('');
+                                }}
+                              />
+                            </View>
+                          </View>
+                        </View>
+                      ) : (
+                        <View style={{ flexDirection: 'row', gap: spacing[2] }}>
+                          <View style={{ flex: 1 }}>
+                            <AppButton
+                              title={t('production:approveUser')}
+                              size="sm"
+                              loading={approveRegistrationRequest.isPending}
+                              disabled={approveRegistrationRequest.isPending}
+                              onPress={() =>
+                                approveRegistrationRequest.mutate({
+                                  id: req.id,
+                                  role: chosenRole,
+                                  targetFactoryId: chosenFactories[0] ?? req.factoryId,
+                                  targetFactoryIds: chosenRole === 'factory-manager' ? chosenFactories : [req.factoryId],
+                                })
+                              }
+                            />
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <AppButton
+                              title={t('common:reject')}
+                              size="sm"
+                              variant="outline"
+                              disabled={approveRegistrationRequest.isPending}
+                              onPress={() => {
+                                setRejectingRequestId(req.id);
+                                setRejectReasonInput('');
+                                setRejectResubmission(true);
+                              }}
+                            />
+                          </View>
+                        </View>
+                      )}
+                    </View>
+                  )}
+                  {req.status === 'PROVISIONING_FAILED' && (
+                    <AppButton
+                      title={t('production:retryProvisioning')}
+                      size="sm"
+                      loading={retryProvisioning.isPending}
+                      onPress={() => retryProvisioning.mutate(req.id)}
+                    />
+                  )}
+                  {req.status === 'AWAITING_VERIFICATION' && (
+                    <AppButton
+                      title={t('production:resendSetupEmail')}
+                      size="sm"
+                      variant="secondary"
+                      loading={resendSetupEmail.isPending}
+                      onPress={() => resendSetupEmail.mutate(req.id)}
+                    />
+                  )}
+                </StructuredRecordCard>
+              );
+            })}
+          </View>
+        ) : liveTab === 'roster' ? (
           <View style={{ gap: spacing[3] }}>
             <SummaryStrip
               metrics={[
@@ -383,6 +765,36 @@ export default function UserManagementScreen() {
                 )}
                 <AppInput label={t('production:employeeIdLabel')} value={empIdInput} onChangeText={(v) => setEmpIdInput(v.toUpperCase())} placeholder="EMP-0102" autoCapitalize="characters" />
                 <AppInput label={t('production:emailLabel')} value={emailInput} onChangeText={setEmailInput} placeholder="worker@factory.com" autoCapitalize="none" keyboardType="email-address" />
+                <AppText variant="caption" color="secondary" bold style={{ marginBottom: spacing[1] }}>
+                  {t('production:intendedRoleOptional')}
+                </AppText>
+                <View style={[styles.roleChipRow, { marginBottom: spacing[2.5] }]}>
+                  {ALL_ROLES.map((rOpt) => {
+                    const selected = intendedRoleInput === rOpt;
+                    return (
+                      <TouchableOpacity
+                        key={rOpt}
+                        onPress={() => setIntendedRoleInput(selected ? undefined : rOpt)}
+                        style={[
+                          styles.roleChip,
+                          {
+                            minHeight: 44,
+                            backgroundColor: selected ? tokens.brand : tokens.surfaceSecondary,
+                            borderColor: selected ? tokens.brand : tokens.border,
+                          },
+                        ]}
+                      >
+                        <AppText
+                          variant="caption"
+                          bold={selected}
+                          style={{ color: selected ? tokens.textInverse : tokens.textPrimary }}
+                        >
+                          {t(`common:roles.${rOpt}`)}
+                        </AppText>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
                 {provisionError && (
                   <AppText variant="caption" color="danger" bold style={{ marginBottom: spacing[2] }}>
                     {provisionError}

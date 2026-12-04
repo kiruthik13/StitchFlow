@@ -84,7 +84,7 @@ export function SewingEntryView() {
     ?? routeQuery.data?.find((s) => s.ready && !s.completedAt)
     ?? null;
 
-  const remainingForStep = sewingStep ? Math.max(0, sewingStep.available - sewingStep.completed) : 0;
+  const remainingForStep = sewingStep ? Math.max(0, sewingStep.available) : 0;
 
   useEffect(() => {
     if (isDemoMode || !sewingStep) return;

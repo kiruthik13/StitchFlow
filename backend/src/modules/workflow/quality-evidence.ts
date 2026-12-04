@@ -80,10 +80,21 @@ export class QualityEvidenceService {
         ON CONFLICT DO NOTHING RETURNING *`,
         [...jobScopeParams(user), styleId, input.size.trim(), input.point.trim(), input.minimumMm, input.maximumMm]);
       if (!spec) throw new ConflictException('Style unavailable or measurement point already configured');
+      const { rows: [styleRow] } = await client.query<{ factory_id: string }>(
+        `SELECT factory_id FROM public.garment_styles WHERE id = $1`,
+        [styleId],
+      );
       await this.audit.record({
-        organizationId: user.organizationId, actorId: user.id, actorEmployeeId: user.employeeId,
-        actorName: user.name, actorRole: user.role, action: 'MEASUREMENT_SPEC_CREATED',
-        entityType: 'measurement_spec', entityId: spec.id, newValues: { styleId, size: spec.size, point: spec.point },
+        organizationId: user.organizationId,
+        factoryId: styleRow?.factory_id ?? null,
+        actorId: user.id,
+        actorEmployeeId: user.employeeId,
+        actorName: user.name,
+        actorRole: user.role,
+        action: 'MEASUREMENT_SPEC_CREATED',
+        entityType: 'measurement_spec',
+        entityId: spec.id,
+        newValues: { styleId, size: spec.size, point: spec.point },
       }, client);
       return spec;
     });

@@ -74,6 +74,7 @@ export interface User {
   name: string;
   role: UserRole;
   factoryId: string;
+  assignedFactoryIds?: string[];
   factoryName: string;
   lineId?: string;
   lineName?: string;

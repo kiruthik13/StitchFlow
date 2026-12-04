@@ -633,7 +633,6 @@ export function StoreDashboard() {
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
       <DashboardHeader
         subtitle={`${t('common:roles.store-dispatch')} · ${user?.factoryName ?? t('inventory:inventory')}`}
-        unreadCount={urgentAlerts.length}
       />
 
       <ScrollView

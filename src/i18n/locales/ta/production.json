@@ -265,5 +265,14 @@
   "lineSpare": "உபரி திறன்",
   "noPendingItems": "காண்பிக்க செயலில் பதிவுகள் இல்லை.",
   "otherOrders": "மற்றவை / முடிந்தவை",
-  "reworkStageLabel": "மறுபணி"
+  "reworkStageLabel": "மறுபணி",
+  "registrationRequestsTab": "கோரிக்கைகள்",
+  "registrationApprovals": "பதிவு ஒப்புதல்கள்",
+  "intendedRoleOptional": "உத்தேச பணி (விருப்பம்)",
+  "rejectionReasonLabel": "நிராகரிப்பு காரணம் (குறைந்தது 3 எழுத்துகள்)",
+  "rejectionReasonPlaceholder": "இந்தக் கோரிக்கையை நிராகரிப்பதற்கான காரணத்தை உள்ளிடவும்",
+  "allowResubmission": "மீண்டும் சமர்ப்பிக்க அனுமதி",
+  "retryProvisioning": "மீண்டும் முயற்சி செய்",
+  "resendSetupEmail": "அமைப்பு இணைப்பை மீண்டும் அனுப்பு",
+  "confirmRejectTitle": "பதிவு கோரிக்கையை நிராகரி"
 }

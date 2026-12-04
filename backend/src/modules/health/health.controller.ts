@@ -15,7 +15,24 @@ export class HealthController {
   @Public()
   @Get()
   async check() {
-    const dbHealth = await this.db.checkHealth();
+    const [dbHealth, schema] = await Promise.all([
+      this.db.checkHealth(),
+      typeof this.db.getSchemaCompatibility === 'function'
+        ? this.db.getSchemaCompatibility()
+        : Promise.resolve({
+            appliedCount: 0,
+            latestMigration: null,
+            approvalFirstReady: false,
+            multiMdReady: false,
+            mathematicalIntegrityReady: false,
+          }),
+    ]);
+    const compatibilityStatus =
+      dbHealth.status !== 'up'
+        ? 'database_unavailable'
+        : schema.approvalFirstReady
+          ? 'compatible'
+          : 'schema_migration_required';
     return {
       status: dbHealth.status === 'down' ? 'degraded' : 'ok',
       service: 'stitchflow-backend',
@@ -23,6 +40,17 @@ export class HealthController {
       dependencies: {
         database: dbHealth.status,
         redis: this.redis.isAvailable() ? 'up' : 'degraded-fallback',
+      },
+      compatibility: {
+        status: compatibilityStatus,
+        requiredMinimumMigration: '202612030028_approval_first_registration_and_recovery.sql',
+        appliedMigrations: schema.appliedCount,
+        latestMigration: schema.latestMigration,
+        features: {
+          approvalFirstRegistration: schema.approvalFirstReady,
+          multiMdPortfolioIsolation: schema.multiMdReady,
+          mathematicalIntegrityHardening: schema.mathematicalIntegrityReady,
+        },
       },
     };
   }

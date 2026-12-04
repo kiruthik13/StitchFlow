@@ -6,7 +6,7 @@ import { ApiError, apiRequest } from '../api/apiClient';
 export interface IBundleRepository {
   getBundles(factoryId?: string): Promise<Bundle[]>;
   getBundleById(id: string): Promise<Bundle | null>;
-  getBundleByCode(code: string): Promise<Bundle | null>;
+  getBundleByCode(code: string, factoryId?: string): Promise<Bundle | null>;
   updateBundleStatus(id: string, status: BundleStatus, completedQty?: number): Promise<Bundle>;
 }
 
@@ -51,6 +51,7 @@ export class ApiBundleRepository implements IBundleRepository {
       size: raw.size ?? '—',
       quantity: Number(raw.quantity ?? 0),
       completedQty: Number(raw.completedQty ?? 0),
+      ...(raw.personalCompletedQty !== undefined ? { personalCompletedQty: raw.personalCompletedQty } : {}),
       reworkQty: Number(raw.reworkQty ?? 0),
       rejectedQty: Number(raw.rejectedQty ?? 0),
       currentStage: raw.currentStage ?? 'Production',
@@ -89,13 +90,17 @@ export class ApiBundleRepository implements IBundleRepository {
     }
   }
 
-  async getBundleByCode(code: string): Promise<Bundle | null> {
+  async getBundleByCode(code: string, factoryId?: string): Promise<Bundle | null> {
     try {
+      const fid = factoryId ?? useAuthStore.getState().user?.factoryId;
       const raw = await apiRequest<Partial<Bundle> & { id: string; bundleCode: string; jobCode: string }>(
         '/barcodes/resolve',
         {
           method: 'POST',
-          body: JSON.stringify({ barcode: code.trim().toUpperCase() }),
+          body: JSON.stringify({
+            barcode: code.trim(),
+            ...(fid ? { factoryId: fid } : {}),
+          }),
         },
       );
       return raw ? this.normalizeBundle(raw) : null;

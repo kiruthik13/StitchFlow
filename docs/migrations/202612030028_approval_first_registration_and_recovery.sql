@@ -23,10 +23,9 @@ VALUES (
 ON CONFLICT (code) DO NOTHING;
 
 INSERT INTO public.role_permissions (role_code, permission_code)
-VALUES
-  ('md', 'CAN_APPROVE_SUBORDINATE_ACCOUNTS'),
-  ('factory-manager', 'CAN_APPROVE_SUBORDINATE_ACCOUNTS'),
-  ('supervisor', 'CAN_APPROVE_SUBORDINATE_ACCOUNTS')
+SELECT r.code, 'CAN_APPROVE_SUBORDINATE_ACCOUNTS'
+FROM public.roles r
+WHERE r.code IN ('md', 'factory-manager', 'supervisor')
 ON CONFLICT (role_code, permission_code) DO NOTHING;
 
 -- -----------------------------------------------------------------------------
@@ -294,8 +293,13 @@ CREATE POLICY acr_select_scoped ON public.account_creation_requests
       public.current_user_role() IN ('md', 'factory-manager')
       OR (
         public.current_user_role() = 'supervisor'
-        AND COALESCE(approved_role, resolved_role) IN ('operator', 'packing-staff')
-        AND (assigned_approver_id IS NULL OR assigned_approver_id = auth.uid())
+        AND (
+          assigned_approver_id = auth.uid()
+          OR (
+            COALESCE(approved_role, resolved_role) IN ('operator', 'packing-staff')
+            AND assigned_approver_id IS NULL
+          )
+        )
       )
     )
   );

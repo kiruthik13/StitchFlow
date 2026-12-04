@@ -1,0 +1,186 @@
+import React, { useEffect, useState } from 'react';
+import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as Linking from 'expo-linking';
+import { useTranslation } from 'react-i18next';
+import { CheckCircle2, KeyRound } from 'lucide-react-native';
+import { AppButton } from '../../src/design-system/components/AppButton';
+import { AppCard } from '../../src/design-system/components/AppCard';
+import { AppHeader } from '../../src/design-system/components/AppHeader';
+import { AppInput } from '../../src/design-system/components/AppInput';
+import { AppText } from '../../src/design-system/components/AppText';
+import { radii } from '../../src/design-system/tokens/radii';
+import { spacing } from '../../src/design-system/tokens/spacing';
+import { useAuthStore } from '../../src/store/authStore';
+import { useThemeStore } from '../../src/store/themeStore';
+
+function extractAccessToken(rawInput: string): string | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+  if (!trimmed.includes('access_token=')) {
+    return trimmed.length >= 16 && !/\s/.test(trimmed) ? trimmed : null;
+  }
+  const match = trimmed.match(/[#?&]access_token=([^&\s]+)/);
+  return match?.[1] ? decodeURIComponent(match[1]) : null;
+}
+
+export default function ResetPasswordScreen() {
+  const { tokens } = useThemeStore();
+  const { completePasswordSetup } = useAuthStore();
+  const { t } = useTranslation(['auth', 'common']);
+  const router = useRouter();
+  const params = useLocalSearchParams<{ access_token?: string; deepLink?: string }>();
+  const incomingUrl = Linking.useURL();
+
+  const [tokenInput, setTokenInput] = useState('');
+  const [resolvedToken, setResolvedToken] = useState<string | null>(null);
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  const applyInput = (raw: string) => {
+    setTokenInput(raw);
+    const extracted = extractAccessToken(raw);
+    setResolvedToken(extracted);
+    setError(null);
+  };
+
+  useEffect(() => {
+    const candidate =
+      (typeof params.access_token === 'string' && params.access_token) ||
+      (typeof params.deepLink === 'string' && params.deepLink) ||
+      incomingUrl ||
+      '';
+    if (candidate) {
+      applyInput(candidate);
+    }
+  }, [params.access_token, params.deepLink, incomingUrl]);
+
+  const handleSubmit = async () => {
+    if (loading) return;
+    setError(null);
+    const token = resolvedToken || extractAccessToken(tokenInput);
+    if (!token) {
+      setError(t('auth:missingRecoveryTokenError'));
+      return;
+    }
+    if (password.length < 8) {
+      setError(t('auth:weakPasswordError'));
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError(t('auth:passwordsDoNotMatch'));
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const res = await completePasswordSetup(token, password);
+      setSuccessMsg(res.message);
+    } catch (err: any) {
+      setError(err?.message || t('auth:forgotPasswordFailed'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <View style={[styles.container, { backgroundColor: tokens.background }]}>
+        <AppHeader title={t('auth:resetPasswordTitle')} showBack />
+        <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+          {successMsg ? (
+            <AppCard padding={spacing[5]} style={{ borderColor: tokens.success }}>
+              <View style={styles.headerRow}>
+                <CheckCircle2 size={24} color={tokens.success} strokeWidth={2.2} />
+                <AppText variant="h4" bold style={{ color: tokens.successText, flex: 1 }}>
+                  {t('auth:passwordSetupSuccessTitle')}
+                </AppText>
+              </View>
+              <AppText variant="body" color="secondary" style={{ marginTop: spacing[2.5] }}>
+                {successMsg}
+              </AppText>
+              <AppButton
+                title={t('auth:backToLogin')}
+                size="lg"
+                fullWidth
+                style={{ marginTop: spacing[4] }}
+                onPress={() => router.replace('/(auth)/login')}
+              />
+            </AppCard>
+          ) : (
+            <AppCard padding={spacing[4]}>
+              <View style={styles.headerRow}>
+                <KeyRound size={20} color={tokens.brand} strokeWidth={2.2} />
+                <AppText variant="label" bold style={{ flex: 1 }}>
+                  {t('auth:resetPasswordTitle')}
+                </AppText>
+              </View>
+              <AppText variant="caption" color="secondary" style={{ marginTop: spacing[1.5], marginBottom: spacing[3] }}>
+                {t('auth:resetPasswordSubtitle')}
+              </AppText>
+
+              {resolvedToken && (
+                <View style={[styles.notice, { backgroundColor: tokens.infoLight, borderColor: tokens.border }]}>
+                  <AppText variant="caption" bold style={{ color: tokens.info }}>
+                    {t('auth:recoveryTokenDetected')}
+                  </AppText>
+                </View>
+              )}
+
+              {error && (
+                <AppText variant="caption" color="danger" bold style={{ marginBottom: spacing[2] }}>
+                  {error}
+                </AppText>
+              )}
+
+              <AppInput
+                label={t('auth:recoveryLinkOrTokenLabel')}
+                value={tokenInput}
+                onChangeText={applyInput}
+                placeholder={t('auth:recoveryLinkPlaceholder')}
+                autoCapitalize="none"
+              />
+              <AppInput
+                label={t('auth:newPasswordLabel')}
+                value={password}
+                onChangeText={setPassword}
+                secureTextEntry
+                placeholder="••••••••"
+              />
+              <AppInput
+                label={t('auth:confirmNewPasswordLabel')}
+                value={confirmPassword}
+                onChangeText={setConfirmPassword}
+                secureTextEntry
+                placeholder="••••••••"
+              />
+              <AppButton
+                title={t('auth:saveNewPasswordButton')}
+                size="lg"
+                fullWidth
+                loading={loading}
+                style={{ marginTop: spacing[2] }}
+                onPress={handleSubmit}
+              />
+            </AppCard>
+          )}
+        </ScrollView>
+      </View>
+    </KeyboardAvoidingView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  scroll: { padding: spacing[4], flexGrow: 1 },
+  headerRow: { flexDirection: 'row', alignItems: 'center', gap: spacing[2] },
+  notice: {
+    borderWidth: 1,
+    borderRadius: radii.md,
+    padding: spacing[3],
+    marginBottom: spacing[3],
+  },
+});

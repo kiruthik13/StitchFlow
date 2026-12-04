@@ -200,3 +200,18 @@ export class ResendVerificationDto {
   @IsEmail()
   email!: string;
 }
+
+export class CompletePasswordSetupDto {
+  @ApiProperty({ description: 'Verified Supabase invite or recovery session access token' })
+  @Transform(({ value }) => normalizeRequiredString(value))
+  @IsString()
+  @MinLength(16)
+  @MaxLength(4096)
+  accessToken!: string;
+
+  @ApiProperty({ minLength: 8, maxLength: 128, description: 'New account password' })
+  @IsString()
+  @MinLength(8)
+  @MaxLength(128)
+  password!: string;
+}

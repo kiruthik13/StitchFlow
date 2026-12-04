@@ -265,5 +265,14 @@
   "lineSpare": "अतिरिक्त क्षमता",
   "noPendingItems": "दिखाने के लिए कोई सक्रिय रिकॉर्ड नहीं है।",
   "otherOrders": "अन्य / पूर्ण",
-  "reworkStageLabel": "पुनर्कार्य"
+  "reworkStageLabel": "पुनर्कार्य",
+  "registrationRequestsTab": "अनुरोध",
+  "registrationApprovals": "पंजीकरण स्वीकृतियां",
+  "intendedRoleOptional": "प्रस्तावित भूमिका (वैकल्पिक)",
+  "rejectionReasonLabel": "अस्वीकृति कारण (न्यूनतम 3 अक्षर)",
+  "rejectionReasonPlaceholder": "इस अनुरोध को अस्वीकार करने का कारण लिखें",
+  "allowResubmission": "पुनः सबमिट करने की अनुमति दें",
+  "retryProvisioning": "प्रावधान पुनः प्रयास करें",
+  "resendSetupEmail": "सेटअप लिंक पुनः भेजें",
+  "confirmRejectTitle": "पंजीकरण अनुरोध अस्वीकार करें"
 }

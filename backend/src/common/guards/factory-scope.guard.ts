@@ -25,10 +25,8 @@ export class FactoryScopeGuard implements CanActivate {
     const user: AuthenticatedUser | undefined = request.user;
     if (!user) return false;
 
-    const isFactoriesRoute = Boolean(
-      request.baseUrl?.includes('/factories')
-      || request.originalUrl?.includes('/factories')
-      || request.path?.includes('/factories'),
+    const isFactoriesRoute = [request.baseUrl, request.originalUrl, request.path].some((urlPart) =>
+      /^\/(?:api\/v1\/)?factories(?:\/|$)/.test(String(urlPart || '').split('?')[0]),
     );
 
     const candidateIds: string[] = [];

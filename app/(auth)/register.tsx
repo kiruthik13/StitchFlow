@@ -7,6 +7,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
 import { useTranslation } from 'react-i18next';
@@ -15,7 +16,6 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Cog,
-  Crown,
   Package,
   ShieldCheck,
   Truck,
@@ -30,7 +30,7 @@ import { AppText } from '../../src/design-system/components/AppText';
 import { StatusBadge } from '../../src/design-system/components/StatusBadge';
 import { radii } from '../../src/design-system/tokens/radii';
 import { spacing } from '../../src/design-system/tokens/spacing';
-import { RegisterResult, useAuthStore } from '../../src/store/authStore';
+import { RegisterResult, RegistrationStatusResult, useAuthStore } from '../../src/store/authStore';
 import { useThemeStore } from '../../src/store/themeStore';
 
 interface ParsedInvitePreview {
@@ -115,9 +115,17 @@ function parseInviteInput(rawInput: string): InviteParseResult {
   }
 }
 
+const LAST_REQUEST_STORAGE_KEY = '@stitchflow_last_registration_request_v1';
 const INITIAL_ORG_CODE = (process.env.EXPO_PUBLIC_DEFAULT_ORG_CODE || '').trim().toUpperCase();
 const INITIAL_FACTORY_CODE = (process.env.EXPO_PUBLIC_DEFAULT_FACTORY_CODE || '').trim().toUpperCase();
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+interface SavedRequestTracker {
+  requestId: string;
+  statusToken: string;
+  employeeId?: string;
+  email?: string;
+}
 
 interface RoleConfig {
   role: UserRole;
@@ -191,21 +199,11 @@ const ROLE_CONFIGS: RoleConfig[] = [
     secondaryOptions: ['All Shifts', 'Day Shift', 'Night Shift'],
     defaultNotePlaceholder: 'e.g. Factory Operations Head',
   },
-  {
-    role: 'md',
-    isManagement: true,
-    icon: (c) => <Crown size={18} color={c} strokeWidth={2} />,
-    primaryOptionsLabelKey: 'managementScopeLabel',
-    primaryOptions: ['Multi-Factory Org', 'Executive Oversight'],
-    secondaryOptionsLabelKey: 'shiftLabel',
-    secondaryOptions: ['All Shifts'],
-    defaultNotePlaceholder: 'e.g. Managing Director',
-  },
 ];
 
 export default function RegisterScreen() {
   const { tokens } = useThemeStore();
-  const { register, resendVerification } = useAuthStore();
+  const { register, checkRegistrationStatus } = useAuthStore();
   const { t } = useTranslation(['auth', 'common']);
   const router = useRouter();
   const params = useLocalSearchParams<{ invite?: string }>();
@@ -230,11 +228,11 @@ export default function RegisterScreen() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirmPwd, setConfirmPwd] = useState('');
   const [loading, setLoading] = useState(false);
-  const [resendLoading, setResendLoading] = useState(false);
-  const [resendFeedback, setResendFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [statusLoading, setStatusLoading] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [liveStatus, setLiveStatus] = useState<RegistrationStatusResult | null>(null);
+  const [savedTracker, setSavedTracker] = useState<SavedRequestTracker | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submittedResult, setSubmittedResult] = useState<RegisterResult | null>(null);
 
@@ -273,6 +271,20 @@ export default function RegisterScreen() {
     }
   }, [incomingUrl]);
 
+  useEffect(() => {
+    void AsyncStorage.getItem(LAST_REQUEST_STORAGE_KEY).then((raw) => {
+      if (!raw) return;
+      try {
+        const parsed = JSON.parse(raw) as SavedRequestTracker;
+        if (parsed?.requestId && parsed?.statusToken) {
+          setSavedTracker(parsed);
+        }
+      } catch {
+        // Ignore corrupt cache
+      }
+    });
+  }, []);
+
   const handleClearInvite = () => {
     setInviteInput('');
     setInvitePreview(null);
@@ -310,22 +322,15 @@ export default function RegisterScreen() {
       setError(inviteError || t('auth:inviteInvalidError'));
       return;
     }
-    if (!invitePreview && (!normalizedOrgCode || !normalizedFactoryCode)) {
-      setError(t('auth:missingOrgFactoryError'));
-      return;
-    }
-    if (!normalizedEmployeeId || normalizedEmployeeId.length < 2 || !name.trim() || !normalizedEmail || password.length < 8) {
-      setError(t('auth:fillAllRequiredFields'));
+    if (!normalizedEmployeeId || normalizedEmployeeId.length < 2 || !name.trim() || !normalizedEmail) {
+      setError(t('auth:fillBasicRegistrationFields'));
       return;
     }
     if (!EMAIL_RE.test(normalizedEmail)) {
       setError(t('auth:invalidEmailFormat'));
       return;
     }
-    if (password !== confirmPwd) {
-      setError(t('auth:passwordsDoNotMatch'));
-      return;
-    }
+
     setLoading(true);
     try {
       const requestedRole = activeConfig.isManagement
@@ -336,16 +341,29 @@ export default function RegisterScreen() {
         employeeId: normalizedEmployeeId,
         name: name.trim(),
         email: normalizedEmail,
-        password,
         ...(invitePreview
           ? { enrollmentToken: invitePreview.token }
-          : { organizationCode: normalizedOrgCode, factoryCode: normalizedFactoryCode }),
+          : {
+              ...(normalizedOrgCode ? { organizationCode: normalizedOrgCode } : {}),
+              ...(normalizedFactoryCode ? { factoryCode: normalizedFactoryCode } : {}),
+            }),
         phone: phone.trim() || undefined,
         designation: buildDesignation(),
         requestedRole,
       });
       setSubmittedResult(res);
-      setResendFeedback(null);
+      setLiveStatus(null);
+      setStatusError(null);
+      if (res.requestId && res.statusToken) {
+        const tracker: SavedRequestTracker = {
+          requestId: res.requestId,
+          statusToken: res.statusToken,
+          employeeId: res.employeeId || normalizedEmployeeId,
+          email: normalizedEmail,
+        };
+        setSavedTracker(tracker);
+        await AsyncStorage.setItem(LAST_REQUEST_STORAGE_KEY, JSON.stringify(tracker)).catch(() => {});
+      }
     } catch (err: any) {
       if (err?.errorCode === 'ERR_ENROLLMENT_REQUIRED') {
         setError(t('auth:enrollmentRequiredError'));
@@ -361,24 +379,41 @@ export default function RegisterScreen() {
     }
   };
 
-  const handleResendVerification = async () => {
-    if (resendLoading) return;
-    const normalizedEmail = email.trim().toLowerCase();
-    if (!normalizedEmail) return;
-    setResendLoading(true);
-    setResendFeedback(null);
+  const handleCheckStatus = async () => {
+    if (statusLoading) return;
+    const reqId = submittedResult?.requestId || savedTracker?.requestId;
+    const token = submittedResult?.statusToken || savedTracker?.statusToken;
+    if (!reqId || !token) return;
+
+    setStatusLoading(true);
+    setStatusError(null);
     try {
-      await resendVerification(normalizedEmail);
-      setResendFeedback({ text: t('auth:resendVerificationSuccess') });
+      const status = await checkRegistrationStatus(reqId, token);
+      setLiveStatus(status);
     } catch (err: any) {
-      setResendFeedback({
-        text: err?.message || t('auth:resendVerificationFailed'),
-        isError: true,
-      });
+      setStatusError(err?.message || t('auth:statusLookupFailed'));
     } finally {
-      setResendLoading(false);
+      setStatusLoading(false);
     }
   };
+
+  const effectiveStatus = liveStatus?.status || submittedResult?.requestStatus || 'PENDING_APPROVAL';
+  const statusBadgeVariant =
+    effectiveStatus === 'ACTIVE'
+      ? 'success'
+      : effectiveStatus === 'REJECTED' || effectiveStatus === 'PROVISIONING_FAILED' || effectiveStatus === 'EXPIRED'
+      ? 'danger'
+      : 'warning';
+  const statusNarrative =
+    effectiveStatus === 'ACTIVE'
+      ? t('auth:requestStatusActiveNote')
+      : effectiveStatus === 'AWAITING_VERIFICATION'
+      ? t('auth:requestStatusAwaitingVerificationNote')
+      : effectiveStatus === 'REJECTED'
+      ? t('auth:requestStatusRejectedNote')
+      : effectiveStatus === 'PROVISIONING_FAILED'
+      ? t('auth:requestStatusFailedNote')
+      : t('auth:requestStatusPendingNote');
 
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -386,68 +421,64 @@ export default function RegisterScreen() {
         <AppHeader title={t('register')} showBack />
         <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
           {submittedResult ? (
-            <AppCard padding={spacing[5]} style={{ borderColor: tokens.success }}>
+            <AppCard padding={spacing[5]} style={{ borderColor: effectiveStatus === 'REJECTED' ? tokens.danger : tokens.success }}>
               <View style={styles.successHeader}>
                 <CheckCircle2 size={24} color={tokens.success} strokeWidth={2.2} />
-                <AppText variant="h4" bold style={{ color: tokens.successText, flex: 1 }}>
+                <AppText variant="h4" bold style={{ color: tokens.textPrimary, flex: 1 }}>
                   {t('auth:registrationSubmittedTitle')}
                 </AppText>
-                <StatusBadge label={t('auth:pendingApprovalBadge')} variant="warning" size="sm" />
+                <StatusBadge label={effectiveStatus} variant={statusBadgeVariant} size="sm" />
               </View>
               <AppText variant="body" color="secondary" style={{ marginTop: spacing[2] }}>
-                {submittedResult.message}
+                {statusNarrative}
               </AppText>
-              <View
-                style={[
-                  styles.noticeBox,
-                  {
-                    backgroundColor: submittedResult.verificationEmailSent === false ? tokens.warningLight : tokens.infoLight,
-                    borderColor: tokens.border,
-                  },
-                ]}
-              >
-                <AppText variant="caption" bold style={{ color: submittedResult.verificationEmailSent === false ? tokens.warningText : tokens.info }}>
-                  {submittedResult.verificationEmailSent === false
-                    ? (submittedResult.verificationWarning || t('auth:emailVerificationPendingNotice'))
-                    : t('auth:emailVerificationSentNotice')}
-                </AppText>
-                <AppText variant="caption" color="secondary" style={{ marginTop: spacing[1.5] }}>
-                  {t('auth:emailVerificationSteps')}
-                </AppText>
-              </View>
+              {liveStatus?.rejectionReason && (
+                <View style={[styles.noticeBox, { backgroundColor: tokens.dangerLight, borderColor: tokens.danger }]}>
+                  <AppText variant="caption" bold style={{ color: tokens.danger }}>
+                    {t('auth:rejectionReasonPrefix')}: {liveStatus.rejectionReason}
+                  </AppText>
+                </View>
+              )}
               <View style={[styles.summaryBox, { backgroundColor: tokens.surfaceSecondary, borderColor: tokens.border }]}>
-                <AppText variant="caption" color="secondary">
-                  {organizationCode.trim().toUpperCase()} · {factoryCode.trim().toUpperCase()}
-                </AppText>
+                {(liveStatus?.factoryCode || organizationCode.trim() || factoryCode.trim()) && (
+                  <AppText variant="caption" color="secondary">
+                    {liveStatus?.factoryName
+                      ? `${liveStatus.factoryName}${liveStatus.factoryCode ? ` (${liveStatus.factoryCode})` : ''}`
+                      : [organizationCode.trim().toUpperCase(), factoryCode.trim().toUpperCase()].filter(Boolean).join(' · ')}
+                  </AppText>
+                )}
                 <AppText variant="caption" color="secondary" style={{ marginTop: 2 }}>
-                  {t('auth:selectedRoleLabel')}: {t(`common:roles.${selectedRole}`)}
+                  {t('auth:selectedRoleLabel')}: {t(`common:roles.${liveStatus?.role || submittedResult.resolvedRole || selectedRole}`)}
                 </AppText>
                 <AppText variant="code" mono bold style={{ marginTop: 2 }}>
-                  {(submittedResult.employeeId || employeeId.trim().toUpperCase())} · {buildDesignation()}
+                  {liveStatus?.employeeId || submittedResult.employeeId || employeeId.trim().toUpperCase()}
                 </AppText>
                 <AppText variant="caption" color="secondary" style={{ marginTop: 2 }}>
-                  {email.trim().toLowerCase()}
+                  {email.trim().toLowerCase() || savedTracker?.email}
                 </AppText>
               </View>
-              {resendFeedback && (
-                <AppText
-                  variant="caption"
-                  bold
-                  style={{
-                    marginTop: spacing[3],
-                    color: resendFeedback.isError ? tokens.danger : tokens.successText,
-                  }}
-                >
-                  {resendFeedback.text}
+              {statusError && (
+                <AppText variant="caption" color="danger" bold style={{ marginTop: spacing[3] }}>
+                  {statusError}
                 </AppText>
               )}
-              <AppButton
-                title={t('auth:resendVerificationButton')}
-                variant="secondary"
-                loading={resendLoading}
-                style={{ marginTop: spacing[3] }}
-                onPress={handleResendVerification}
-              />
+              {(submittedResult.requestId && submittedResult.statusToken) || savedTracker ? (
+                <AppButton
+                  title={t('auth:checkRequestStatus')}
+                  variant="secondary"
+                  loading={statusLoading}
+                  style={{ marginTop: spacing[3] }}
+                  onPress={handleCheckStatus}
+                />
+              ) : null}
+              {effectiveStatus === 'AWAITING_VERIFICATION' && (
+                <AppButton
+                  title={t('auth:openResetPasswordScreen')}
+                  variant="outline"
+                  style={{ marginTop: spacing[2.5] }}
+                  onPress={() => router.push('/(auth)/reset-password' as never)}
+                />
+              )}
               <AppButton
                 title={t('auth:backToLogin')}
                 variant="outline"
@@ -457,7 +488,39 @@ export default function RegisterScreen() {
             </AppCard>
           ) : (
             <View style={{ gap: spacing[3.5] }}>
-              {/* Step 1: 7-Role Selector */}
+              {savedTracker && (
+                <AppCard padding={spacing[4]} style={{ borderColor: tokens.brand }}>
+                  <AppText variant="label" bold>{t('auth:checkRequestStatus')}</AppText>
+                  <AppText variant="caption" color="secondary" style={{ marginTop: spacing[1] }}>
+                    {savedTracker.employeeId ?? ''} {savedTracker.email ? `· ${savedTracker.email}` : ''}
+                  </AppText>
+                  {liveStatus && (
+                    <View style={{ marginTop: spacing[2], gap: spacing[1] }}>
+                      <StatusBadge label={liveStatus.status} variant={statusBadgeVariant} size="sm" />
+                      <AppText variant="caption" color="secondary">{statusNarrative}</AppText>
+                      {liveStatus.rejectionReason && (
+                        <AppText variant="caption" color="danger" bold>
+                          {t('auth:rejectionReasonPrefix')}: {liveStatus.rejectionReason}
+                        </AppText>
+                      )}
+                    </View>
+                  )}
+                  {statusError && (
+                    <AppText variant="caption" color="danger" bold style={{ marginTop: spacing[2] }}>
+                      {statusError}
+                    </AppText>
+                  )}
+                  <AppButton
+                    title={t('auth:checkRequestStatus')}
+                    size="sm"
+                    variant="secondary"
+                    loading={statusLoading}
+                    style={{ marginTop: spacing[2.5] }}
+                    onPress={handleCheckStatus}
+                  />
+                </AppCard>
+              )}
+              {/* Step 1: Operational Role Selection (Optional Metadata) */}
               <AppCard padding={spacing[4]}>
                 <AppText variant="label" bold style={{ marginBottom: spacing[2.5] }}>
                   {t('auth:selectYourRole')}
@@ -597,14 +660,17 @@ export default function RegisterScreen() {
                 </View>
               </AppCard>
 
-              {/* Step 3: Employee Identity & Security */}
+              {/* Step 3: Employee Identity & Request */}
               <AppCard padding={spacing[4]}>
                 <AppText variant="label" bold style={{ marginBottom: spacing[2] }}>
-                  {t('auth:identityAndCredentials')}
+                  {t('auth:identityAndRequestTitle')}
                 </AppText>
                 <View style={[styles.noticeBox, { backgroundColor: tokens.surfaceSecondary, borderColor: tokens.border, marginTop: 0, marginBottom: spacing[3] }]}>
                   <AppText variant="caption" color="secondary">
-                    {t('auth:rosterPrecheckHint')}
+                    {t('auth:approvalFirstIdentityHint')}
+                  </AppText>
+                  <AppText variant="caption" color="secondary" style={{ marginTop: spacing[1] }}>
+                    {t('auth:approvalFirstPasswordNotice')}
                   </AppText>
                 </View>
                 {error && (
@@ -641,7 +707,7 @@ export default function RegisterScreen() {
                   </AppText>
                 )}
                 <AppInput
-                  label={t('auth:organizationCodeLabel')}
+                  label={`${t('auth:organizationCodeLabel')} (${t('common:optional')})`}
                   value={organizationCode}
                   onChangeText={(v) => setOrganizationCode(v.toUpperCase())}
                   placeholder="ORG-STITCH-DEMO"
@@ -649,7 +715,7 @@ export default function RegisterScreen() {
                   editable={!invitePreview}
                 />
                 <AppInput
-                  label={t('auth:factoryCodeLabel')}
+                  label={`${t('auth:factoryCodeLabel')} (${t('common:optional')})`}
                   value={factoryCode}
                   onChangeText={(v) => setFactoryCode(v.toUpperCase())}
                   placeholder="FAC-TPR-1"
@@ -657,7 +723,7 @@ export default function RegisterScreen() {
                   editable={!invitePreview}
                 />
                 <AppInput
-                  label={t('auth:employeeIdLabel')}
+                  label={`${t('auth:employeeIdLabel')} *`}
                   value={employeeId}
                   onChangeText={(v) => setEmployeeId(v.toUpperCase())}
                   placeholder="EMP-1042"
@@ -668,13 +734,13 @@ export default function RegisterScreen() {
                   {t('auth:employeeIdHint')}
                 </AppText>
                 <AppInput
-                  label={t('fullName')}
+                  label={`${t('fullName')} *`}
                   value={name}
                   onChangeText={setName}
                   placeholder="Full name"
                 />
                 <AppInput
-                  label={t('emailOrId')}
+                  label={`${t('emailOrId')} *`}
                   value={email}
                   onChangeText={setEmail}
                   placeholder="employee@stitchflow.com"
@@ -683,28 +749,14 @@ export default function RegisterScreen() {
                   editable={!invitePreview}
                 />
                 <AppInput
-                  label={t('auth:phoneLabel')}
+                  label={`${t('auth:phoneLabel')} (${t('common:optional')})`}
                   value={phone}
                   onChangeText={setPhone}
                   placeholder="+91 98765 43210"
                   keyboardType="phone-pad"
                 />
-                <AppInput
-                  label={t('password')}
-                  value={password}
-                  onChangeText={setPassword}
-                  secureTextEntry
-                  placeholder="••••••••"
-                />
-                <AppInput
-                  label={t('confirmPassword')}
-                  value={confirmPwd}
-                  onChangeText={setConfirmPwd}
-                  secureTextEntry
-                  placeholder="••••••••"
-                />
                 <AppButton
-                  title={t('registerButton')}
+                  title={t('auth:submitRegistrationButton')}
                   size="lg"
                   fullWidth
                   loading={loading}

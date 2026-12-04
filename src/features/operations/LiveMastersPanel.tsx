@@ -81,8 +81,9 @@ export function LiveMastersPanel({ tab }: { tab: MasterTab }) {
         description: extraA.trim() || undefined,
       };
     }
+    const requiresFactoryOnPatch = tab === 'buyers' || tab === 'styles' || tab === 'locations';
     const base: Record<string, unknown> = {
-      ...(editing === 'new' ? { factoryId: factory } : {}),
+      ...(editing === 'new' || requiresFactoryOnPatch ? { factoryId: factory } : {}),
       code: code.trim(),
       name: name.trim(),
       ...(editing !== 'new' && tab !== 'locations' ? { isActive: active } : {}),
@@ -103,14 +104,21 @@ export function LiveMastersPanel({ tab }: { tab: MasterTab }) {
   };
 
   const save = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (tab === 'configs') {
         return apiRequest('/masters/configs', { method: 'PUT', body: JSON.stringify(buildPayload()) });
       }
-      return apiRequest(editing === 'new' ? `/masters/${tab}` : `/masters/${tab}/${editing}`, {
+      const saved = await apiRequest(editing === 'new' ? `/masters/${tab}` : `/masters/${tab}/${editing}`, {
         method: editing === 'new' ? 'POST' : 'PATCH',
         body: JSON.stringify(buildPayload()),
       });
+      if (editing !== 'new' && tab === 'locations') {
+        await apiRequest(`/masters/locations/${editing}/status`, {
+          method: 'PATCH',
+          body: JSON.stringify({ factoryId: factory, isActive: active }),
+        });
+      }
+      return saved;
     },
     onSuccess: () => {
       setEditing(null);
@@ -219,7 +227,7 @@ export function LiveMastersPanel({ tab }: { tab: MasterTab }) {
             </>
           )}
 
-          {editing !== 'new' && tab !== 'locations' && tab !== 'configs' && (
+          {editing !== 'new' && tab !== 'configs' && (
             <AppButton
               title={t(active ? 'common:active' : 'production:inactiveMaster')}
               variant="outline"

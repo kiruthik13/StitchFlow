@@ -105,12 +105,15 @@ export class JwtAuthGuard implements CanActivate {
 
     const assignRes = await this.db.query<{
       factory_id: string;
+      factory_name: string;
       line_id: string | null;
+      line_name: string | null;
       is_primary: boolean;
     }>(
-      `SELECT a.factory_id, a.line_id, a.is_primary
+      `SELECT a.factory_id, f.name AS factory_name, a.line_id, pl.name AS line_name, a.is_primary
        FROM public.user_assignments a
        JOIN public.factories f ON f.id = a.factory_id AND f.is_active AND f.organization_id = $2
+       LEFT JOIN public.production_lines pl ON pl.id = a.line_id
        WHERE a.profile_id = $1 AND a.is_active`,
       [userId, profile.organization_id],
     );
@@ -127,7 +130,9 @@ export class JwtAuthGuard implements CanActivate {
       organizationId: profile.organization_id,
       assignedFactoryIds: [...new Set(assignRes.rows.map((r) => r.factory_id))],
       primaryFactoryId: primary?.factory_id,
+      primaryFactoryName: primary?.factory_name,
       primaryLineId: primary?.line_id ?? undefined,
+      primaryLineName: primary?.line_name ?? undefined,
       permissions: permRes.rows.map((r) => r.permission_code),
     };
   }

@@ -335,17 +335,19 @@ export default function PhotoEvidenceScreen() {
           </AppCard>
         )}
 
-        {/* Annotation Form */}
-        <AppCard padding={spacing[4]} style={{ marginBottom: spacing[3] }}>
-          <AppInput label="Defect Code & Category" value={defectCode} onChangeText={setDefectCode} />
-          <AppInput
-            label="Inspector Defect Notes"
-            value={notes}
-            onChangeText={setNotes}
-            placeholder="Describe seam defect, location, and corrective note..."
-            multiline
-          />
-        </AppCard>
+        {/* Local Annotation Preview (only in Demo Mode; live uploads attach binary photo + requestId) */}
+        {isDemoMode && (
+          <AppCard padding={spacing[4]} style={{ marginBottom: spacing[3] }}>
+            <AppInput label="Defect Code & Category" value={defectCode} onChangeText={setDefectCode} />
+            <AppInput
+              label="Inspector Defect Notes"
+              value={notes}
+              onChangeText={setNotes}
+              placeholder="Describe seam defect, location, and corrective note..."
+              multiline
+            />
+          </AppCard>
+        )}
 
         <AppButton
           title="Save Evidence to Bundle"

@@ -127,7 +127,6 @@ export function FMDashboard() {
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
       <DashboardHeader
         subtitle={`${user?.factoryName ?? 'Factory'} · ${t('common:roles.factory-manager')}`}
-        unreadCount={(m?.drafts ?? 0) + (m?.pastTarget ?? 0)}
       />
 
       <ScrollView

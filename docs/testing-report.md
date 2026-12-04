@@ -1,8 +1,8 @@
 # StitchFlow — Testing & Verification Report
 
-**Test Execution Date:** 2026-12-03  
-**Git Commit:** Current working tree (`40d8629` + P0 barcode scanner hardening)  
-**Environment:** Windows (local workstation), Node.js v22.23.5, TypeScript 6.0 (frontend), NestJS 10 / Jest 29 (backend)
+**Test Execution Date:** 2026-12-04  
+**Git Commit:** Full-stack audit & remediation working tree  
+**Environment:** Windows (local workstation), Node.js v22.23.5, PostgreSQL 18.7 (isolated local staging), TypeScript 6.0 (frontend), NestJS 10 / Jest 29 (backend)
 
 ---
 
@@ -12,7 +12,8 @@
 |---|---|---|---|
 | **Frontend TypeScript** | `npm run ts-check` (`tsc --noEmit`) | **PASSED** (exit 0) | 0 type errors across `app/` and `src/` |
 | **Backend Build** | `cd backend && npm run build` (`nest build`) | **PASSED** (exit 0) | Clean NestJS compilation |
-| **Backend Unit & Security Suites** | `cd backend && npm test -- --runInBand` | **PASSED** (exit 0) | **30/30 suites passed, 188/188 tests passed** in `26.844 s` (includes `barcode-scanner.spec.ts`, `specialized-barcode-decoder.spec.ts`, and `barcode-pipeline-hardening.spec.ts`) |
+| **Backend Unit & Security Suites** | `cd backend && npm test -- --runInBand` | **PASSED** (exit 0) | **31/31 suites passed, 197/197 tests passed** (includes `wave1-audit-regressions.spec.ts` + `barcode-pipeline-hardening.spec.ts` + `multi-md-isolation.spec.ts` + `approval-registration-recovery.spec.ts`) |
+| **Isolated PostgreSQL 18.7 Staging E2E** | `28/28` migrations + `essential-seed.sql` + `pg18_e2e_verify.js` | **PASSED** (exit 0) | Real PG18 triggers, RLS/revocation (`42501`), Multi-MD portfolio isolation & transfer, `0028` registration/approval/retry/rejection/password-setup, barcode resolution & `409` ambiguity, cutting/cut-stock/stage/QC/rework/release/pack/dispatch/close, and Hamilton bundle split/merge |
 | **Live Infrastructure Verification** | `cd backend && npm run verify:e2e` | **PASSED** (exit 0) | PostgreSQL OK (`27` migrations verified), Redis OK (`PING -> PONG`), Supabase Auth Admin OK |
 
 ### Executed Backend Jest Suites (17 Suites / 79 Tests)

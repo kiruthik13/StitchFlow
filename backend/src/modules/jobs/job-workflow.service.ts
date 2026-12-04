@@ -235,6 +235,7 @@ export class JobWorkflowService {
     }
     const exactCandidates = candidates;
     const upperCandidates = candidates.map((c) => c.toUpperCase());
+    const targetFactoryId = input.factoryId ?? null;
     const matchMetadata = {
       matchedBarcode: cleaned,
       symbology: input.symbology ?? null,
@@ -242,118 +243,128 @@ export class JobWorkflowService {
       gs1: gs1 ?? null,
     };
 
-    // 1. Registered production bundle (exact-case preferred, fallback uppercase prefix/SKU)
-    const { rows: bundleRows } = await this.db.query(
-      `SELECT b.id, b.barcode AS "bundleCode", b.job_id AS "jobId", j.job_code AS "jobCode",
-              j.factory_id AS "factoryId", j.line_id AS "lineId", b.size, b.color, b.quantity,
-              COALESCE(b.status, 'active') AS "bundleStatus",
-              b.created_at AS "createdAt", gen_random_uuid() AS "requestId",
-              bu.name AS "buyerName", s.name AS "styleName", f.name AS "factoryName",
-              u.name AS "unitName", l.name AS "lineName",
-              (SELECT jrs.stage_code FROM public.job_route_steps jrs
-               JOIN public.bundle_route_progress brp ON brp.step_id = jrs.id AND brp.bundle_id = b.id
-               WHERE jrs.job_id = j.id AND brp.completed_at IS NOT NULL
-               ORDER BY jrs.ordinal DESC LIMIT 1) AS "currentStage",
-              (SELECT jrs.stage_code FROM public.job_route_steps jrs
-               JOIN public.bundle_route_progress brp ON brp.step_id = jrs.id AND brp.bundle_id = b.id
-               WHERE jrs.job_id = j.id AND brp.completed_at IS NULL AND brp.available > 0
-               ORDER BY jrs.ordinal ASC LIMIT 1) AS "nextEligibleStage",
-              CASE WHEN qb.bundle_id IS NOT NULL THEN jsonb_build_object(
-                'inspected', qb.inspected,
-                'passed', qb.passed,
-                'rework', qb.rework,
-                'reworked', qb.reworked,
-                'held', qb.held,
-                'rejected', qb.rejected,
-                'released', qb.released
-              ) ELSE NULL END AS "qcBalance"
-       FROM public.bundles b
-       JOIN public.jobs j ON j.id = b.job_id
-       JOIN public.factories f ON f.id = j.factory_id
-       LEFT JOIN public.buyers bu ON bu.id = j.buyer_id
-       LEFT JOIN public.garment_styles s ON s.id = j.style_id
-       LEFT JOIN public.production_lines l ON l.id = j.line_id
-       LEFT JOIN public.departments d ON d.id = l.department_id
-       LEFT JOIN public.units u ON u.id = d.unit_id
-       LEFT JOIN public.bundle_quality_balances qb ON qb.bundle_id = b.id
-       WHERE ${jobReadScope}
-         AND (b.barcode = ANY($4::text[]) OR UPPER(b.barcode) = ANY($5::text[]))
-         AND b.status = 'active'
-       ORDER BY CASE WHEN b.barcode = ANY($4::text[]) THEN 0 ELSE 1 END
-       LIMIT 1`,
-      [...jobScopeParams(user), exactCandidates, upperCandidates],
-    );
-    if (bundleRows[0]) {
-      return {
-        ...bundleRows[0],
-        entityType: 'bundle',
-        ...matchMetadata,
-      };
+    const [bundleRes, cartonRes, jobRes, locRes] = await Promise.all([
+      this.db.query(
+        `SELECT b.id, b.barcode AS "bundleCode", b.job_id AS "jobId", j.job_code AS "jobCode",
+                j.factory_id AS "factoryId", j.line_id AS "lineId", b.size, b.color, b.quantity,
+                COALESCE(b.status, 'active') AS "bundleStatus",
+                b.created_at AS "createdAt", gen_random_uuid() AS "requestId",
+                bu.name AS "buyerName", s.name AS "styleName", f.name AS "factoryName",
+                u.name AS "unitName", l.name AS "lineName",
+                (b.barcode = ANY($4::text[])) AS "isExactMatch",
+                (SELECT jrs.stage_code FROM public.job_route_steps jrs
+                 JOIN public.bundle_route_progress brp ON brp.step_id = jrs.id AND brp.bundle_id = b.id
+                 WHERE jrs.job_id = j.id AND brp.completed_at IS NOT NULL
+                 ORDER BY jrs.ordinal DESC LIMIT 1) AS "currentStage",
+                (SELECT jrs.stage_code FROM public.job_route_steps jrs
+                 JOIN public.bundle_route_progress brp ON brp.step_id = jrs.id AND brp.bundle_id = b.id
+                 WHERE jrs.job_id = j.id AND brp.completed_at IS NULL AND brp.available > 0
+                 ORDER BY jrs.ordinal ASC LIMIT 1) AS "nextEligibleStage",
+                CASE WHEN qb.bundle_id IS NOT NULL THEN jsonb_build_object(
+                  'inspected', qb.inspected,
+                  'passed', qb.passed,
+                  'rework', qb.rework,
+                  'reworked', qb.reworked,
+                  'held', qb.held,
+                  'rejected', qb.rejected,
+                  'released', qb.released
+                ) ELSE NULL END AS "qcBalance"
+         FROM public.bundles b
+         JOIN public.jobs j ON j.id = b.job_id
+         JOIN public.factories f ON f.id = j.factory_id
+         LEFT JOIN public.buyers bu ON bu.id = j.buyer_id
+         LEFT JOIN public.garment_styles s ON s.id = j.style_id
+         LEFT JOIN public.production_lines l ON l.id = j.line_id
+         LEFT JOIN public.departments d ON d.id = l.department_id
+         LEFT JOIN public.units u ON u.id = d.unit_id
+         LEFT JOIN public.bundle_quality_balances qb ON qb.bundle_id = b.id
+         WHERE ${jobReadScope}
+           AND ($6::uuid IS NULL OR f.id = $6)
+           AND (b.barcode = ANY($4::text[]) OR UPPER(b.barcode) = ANY($5::text[]))
+           AND b.status = 'active'
+         ORDER BY CASE WHEN b.barcode = ANY($4::text[]) THEN 0 ELSE 1 END, f.id, b.id
+         LIMIT 5`,
+        [...jobScopeParams(user), exactCandidates, upperCandidates, targetFactoryId],
+      ),
+      this.db.query(
+        `SELECT c.id, c.barcode, c.quantity, c.bundle_id AS "bundleId",
+                b.barcode AS "bundleCode", j.job_code AS "jobCode", f.id AS "factoryId",
+                f.name AS "factoryName",
+                (c.barcode = ANY($4::text[])) AS "isExactMatch"
+         FROM public.bundle_cartons c
+         JOIN public.bundles b ON b.id = c.bundle_id
+         JOIN public.jobs j ON j.id = b.job_id
+         JOIN public.factories f ON f.id = j.factory_id
+         WHERE ${jobReadScope}
+           AND ($6::uuid IS NULL OR f.id = $6)
+           AND (c.barcode = ANY($4::text[]) OR UPPER(c.barcode) = ANY($5::text[]))
+         ORDER BY CASE WHEN c.barcode = ANY($4::text[]) THEN 0 ELSE 1 END, f.id, c.id
+         LIMIT 5`,
+        [...jobScopeParams(user), exactCandidates, upperCandidates, targetFactoryId],
+      ),
+      this.db.query(
+        `SELECT j.id, j.job_code AS "jobCode", j.status, j.order_quantity AS "orderQuantity",
+                j.factory_id AS "factoryId", f.name AS "factoryName",
+                (j.job_code = ANY($4::text[])) AS "isExactMatch"
+         FROM public.jobs j
+         JOIN public.factories f ON f.id = j.factory_id
+         WHERE ${jobReadScope}
+           AND ($6::uuid IS NULL OR f.id = $6)
+           AND (j.job_code = ANY($4::text[]) OR UPPER(j.job_code) = ANY($5::text[]))
+         ORDER BY CASE WHEN j.job_code = ANY($4::text[]) THEN 0 ELSE 1 END, f.id, j.id
+         LIMIT 5`,
+        [...jobScopeParams(user), exactCandidates, upperCandidates, targetFactoryId],
+      ),
+      this.db.query(
+        `SELECT sl.id, sl.code, sl.name, sl.factory_id AS "factoryId", f.name AS "factoryName",
+                (sl.code = ANY($4::text[])) AS "isExactMatch"
+         FROM public.storage_locations sl
+         JOIN public.factories f ON f.id = sl.factory_id
+         WHERE ${factoryScope}
+           AND ($6::uuid IS NULL OR f.id = $6)
+           AND (sl.code = ANY($4::text[]) OR UPPER(sl.code) = ANY($5::text[]))
+         ORDER BY CASE WHEN sl.code = ANY($4::text[]) THEN 0 ELSE 1 END, f.id, sl.id
+         LIMIT 5`,
+        [...jobScopeParams(user), exactCandidates, upperCandidates, targetFactoryId],
+      ),
+    ]);
+
+    const typedMatches = [
+      ...(bundleRes?.rows ?? []).map((row) => ({ entityType: 'bundle' as const, row })),
+      ...(cartonRes?.rows ?? []).map((row) => ({ entityType: 'carton' as const, row })),
+      ...(jobRes?.rows ?? []).map((row) => ({ entityType: 'job' as const, row })),
+      ...(locRes?.rows ?? []).map((row) => ({ entityType: 'location' as const, row })),
+    ];
+
+    if (typedMatches.length === 0) {
+      throw new NotFoundException('Barcode is not registered in StitchFlow');
     }
 
-    // 2. Registered export/packing carton
-    const { rows: cartonRows } = await this.db.query(
-      `SELECT c.id, c.barcode, c.quantity, c.bundle_id AS "bundleId",
-              b.barcode AS "bundleCode", j.job_code AS "jobCode", f.id AS "factoryId",
-              f.name AS "factoryName"
-       FROM public.bundle_cartons c
-       JOIN public.bundles b ON b.id = c.bundle_id
-       JOIN public.jobs j ON j.id = b.job_id
-       JOIN public.factories f ON f.id = j.factory_id
-       WHERE ${jobReadScope}
-         AND (c.barcode = ANY($4::text[]) OR UPPER(c.barcode) = ANY($5::text[]))
-       ORDER BY CASE WHEN c.barcode = ANY($4::text[]) THEN 0 ELSE 1 END
-       LIMIT 1`,
-      [...jobScopeParams(user), exactCandidates, upperCandidates],
-    );
-    if (cartonRows[0]) {
-      return {
-        ...cartonRows[0],
-        entityType: 'carton',
-        ...matchMetadata,
-      };
+    const exactMatches = typedMatches.filter((m) => m.row.isExactMatch === true);
+    const activeTier = exactMatches.length > 0 ? exactMatches : typedMatches;
+
+    if (activeTier.length > 1) {
+      throw new ConflictException({
+        errorCode: 'ERR_AMBIGUOUS_BARCODE',
+        message: 'Multiple matching records found for this barcode. Specify factoryId or scan a unique identifier.',
+        matches: activeTier.map((m) => ({
+          entityType: m.entityType,
+          id: m.row.id,
+          factoryId: m.row.factoryId,
+          factoryName: m.row.factoryName ?? null,
+          code: m.row.bundleCode ?? m.row.barcode ?? m.row.jobCode ?? m.row.code,
+        })),
+      });
     }
 
-    // 3. Registered work order (job_code)
-    const { rows: jobRows } = await this.db.query(
-      `SELECT j.id, j.job_code AS "jobCode", j.status, j.order_quantity AS "orderQuantity",
-              j.factory_id AS "factoryId", f.name AS "factoryName"
-       FROM public.jobs j
-       JOIN public.factories f ON f.id = j.factory_id
-       WHERE ${jobReadScope}
-         AND (j.job_code = ANY($4::text[]) OR UPPER(j.job_code) = ANY($5::text[]))
-       ORDER BY CASE WHEN j.job_code = ANY($4::text[]) THEN 0 ELSE 1 END
-       LIMIT 1`,
-      [...jobScopeParams(user), exactCandidates, upperCandidates],
-    );
-    if (jobRows[0]) {
-      return {
-        ...jobRows[0],
-        entityType: 'job',
-        ...matchMetadata,
-      };
-    }
-
-    // 4. Registered storage location
-    const { rows: locRows } = await this.db.query(
-      `SELECT sl.id, sl.code, sl.name, sl.factory_id AS "factoryId", f.name AS "factoryName"
-       FROM public.storage_locations sl
-       JOIN public.factories f ON f.id = sl.factory_id
-       WHERE ${factoryScope}
-         AND (sl.code = ANY($4::text[]) OR UPPER(sl.code) = ANY($5::text[]))
-       ORDER BY CASE WHEN sl.code = ANY($4::text[]) THEN 0 ELSE 1 END
-       LIMIT 1`,
-      [...jobScopeParams(user), exactCandidates, upperCandidates],
-    );
-    if (locRows[0]) {
-      return {
-        ...locRows[0],
-        entityType: 'location',
-        ...matchMetadata,
-      };
-    }
-
-    throw new NotFoundException('Barcode is not registered in StitchFlow');
+    const winner = activeTier[0];
+    const cleanRow = { ...winner.row };
+    delete cleanRow.isExactMatch;
+    return {
+      ...cleanRow,
+      entityType: winner.entityType,
+      ...matchMetadata,
+    };
   }
 
   async printQueue(user: AuthenticatedUser, query: FactoryQuery) {

@@ -19,6 +19,8 @@ export interface AuthenticatedUser {
   organizationId: string;
   assignedFactoryIds: string[];
   primaryFactoryId?: string;
+  primaryFactoryName?: string;
   primaryLineId?: string;
+  primaryLineName?: string;
   permissions: string[];
 }

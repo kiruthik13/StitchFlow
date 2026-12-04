@@ -1,6 +1,6 @@
 # Frontend Route Inventory
 
-**Last Verified:** 2026-12-03  
+**Last Verified:** 2026-12-04  
 **Source of Truth:** [app/](file:///c:/Users/Kathik/Downloads/StitchFlow-main/app)
 
 All routes use Expo Router v3 file-based routing (`typedRoutes: true` in `app.json`).
@@ -14,8 +14,9 @@ All routes use Expo Router v3 file-based routing (`typedRoutes: true` in `app.js
 | `/` | `app/index.tsx` | Public | Startup auth/language redirect | — | `useAuthStore` | Verified | Verified | Yes |
 | `/(auth)/language-selection` | `app/(auth)/language-selection.tsx` | Public | Select `en` / `ta` / `hi` | — | `useLanguageStore` | Verified | Verified | Yes |
 | `/(auth)/login` | `app/(auth)/login.tsx` | Public | Email/password login + 7-role demo picker | — | `POST /auth/login`, `GET /auth/me`, `useAuthStore` | Verified | Verified | Yes |
-| `/(auth)/register` | `app/(auth)/register.tsx` | Public | Roster-matched employee registration | — | `POST /auth/register` | Verified | Implemented | Yes |
-| `/(auth)/forgot-password` | `app/(auth)/forgot-password.tsx` | Public | Password recovery email | — | `POST /auth/forgot-password` | Verified | Implemented | Yes |
+| `/(auth)/register` | `app/(auth)/register.tsx` | Public | Approval-first registration request (`employeeId`, `name`, `email`) + status tracker | — | `POST /auth/register`, `POST /auth/registration-status` | Verified | Verified (PG18 Staging) | Yes |
+| `/(auth)/forgot-password` | `app/(auth)/forgot-password.tsx` | Public | Password recovery email request with validation & error handling | — | `POST /auth/forgot-password` | Verified | Verified | Yes |
+| `/(auth)/reset-password` | `app/(auth)/reset-password.tsx` | Public | Deep-link (`stitchflow://reset-password#access_token=...`) & manual token password setup | `access_token`, `deepLink` | `POST /auth/complete-password-setup` | Verified | Verified (PG18 Staging) | Yes |
 
 ---
 

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Share, View } from 'react-native';
+import { Alert, Share, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -176,8 +176,8 @@ export function LiveReportsPanel() {
     setExportingFormat(format);
     try {
       await exportRoleReport(format, effectiveFactoryId);
-    } catch {
-      // Handled gracefully
+    } catch (err: any) {
+      Alert.alert(t('errors:serverError'), err?.message || t('errors:serverError'));
     } finally {
       setExportingFormat(null);
     }

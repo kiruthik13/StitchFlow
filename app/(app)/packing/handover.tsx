@@ -44,9 +44,12 @@ export default function PackingHandoverScreen() {
   const [handoverDone, setHandoverDone] = useState(false);
 
   const liveCartonsQuery = useQuery({
-    queryKey: ['dispatch-cartons', user?.id, factoryId],
+    queryKey: ['dispatch-cartons', user?.id, factoryId, user?.role],
     enabled: !isDemoMode && !!factoryId,
-    queryFn: () => apiRequest<LiveCarton[]>(`/packing/cartons?factoryId=${encodeURIComponent(factoryId!)}`),
+    queryFn: () => {
+      const base = user?.role === 'packing-staff' ? '/packing/cartons' : '/dispatch/cartons';
+      return apiRequest<LiveCarton[]>(`${base}?factoryId=${encodeURIComponent(factoryId!)}`);
+    },
   });
 
   const receiveCarton = useMutation({
@@ -57,7 +60,7 @@ export default function PackingHandoverScreen() {
 
   if (!isDemoMode) {
     const pending = (liveCartonsQuery.data ?? []).filter((c) => !c.receivedAt);
-    const canReceive = serverPermissions.includes('CAN_MANAGE_INVENTORY');
+    const canReceive = user?.role === 'store-dispatch' && serverPermissions.includes('CAN_MANAGE_INVENTORY');
     return (
       <View style={[styles.flex, { backgroundColor: tokens.background }]}>
         <AppHeader title={t('packing:storeHandover')} showBack onBack={() => router.back()} />
@@ -73,6 +76,20 @@ export default function PackingHandoverScreen() {
             ]}
           />
           {liveCartonsQuery.isLoading && <AppText>{t('common:loading')}</AppText>}
+          {liveCartonsQuery.isError && (
+            <AppCard padding={spacing[3]}>
+              <AppText variant="caption" color="danger" bold>
+                {(liveCartonsQuery.error as Error)?.message || t('errors:serverError')}
+              </AppText>
+              <AppButton
+                title={t('common:retry')}
+                size="sm"
+                variant="outline"
+                style={{ marginTop: spacing[2] }}
+                onPress={() => void liveCartonsQuery.refetch()}
+              />
+            </AppCard>
+          )}
           {pending.length > 0 && <SectionHeader title={t('packing:storeHandover')} count={pending.length} />}
           {pending.map((c) => (
             <StructuredRecordCard

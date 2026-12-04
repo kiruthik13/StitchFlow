@@ -31,16 +31,17 @@ export default function DressStyleImageScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { tokens } = useThemeStore();
-  const { isDemoMode } = useAuthStore();
-  const { t } = useTranslation(['common', 'production']);
+  const { isDemoMode, user } = useAuthStore();
+  const factoryId = user?.factoryId;
+  const { t } = useTranslation(['common', 'production', 'errors']);
   const [search, setSearch] = useState('');
   const [previewItem, setPreviewItem] = useState<StyleMasterItem | null>(null);
   const [zoomed, setZoomed] = useState(false);
 
   const query = useQuery({
-    queryKey: ['master-styles-images'],
-    enabled: !isDemoMode,
-    queryFn: () => apiRequest<StyleMasterItem[]>('/masters/styles'),
+    queryKey: ['master-styles-images', user?.id, factoryId],
+    enabled: !isDemoMode && !!factoryId,
+    queryFn: () => apiRequest<StyleMasterItem[]>(`/masters/styles?factoryId=${encodeURIComponent(factoryId!)}`),
   });
 
   const previewUrlQuery = useQuery({
@@ -66,7 +67,20 @@ export default function DressStyleImageScreen() {
         <SearchField value={search} onChangeText={setSearch} placeholder={t('common:search', { defaultValue: 'Search style code or name' })} />
       </View>
       <ScrollView contentContainerStyle={{ padding: spacing[4], paddingBottom: insets.bottom + spacing[6] }}>
-        {!items.length ? (
+        {!isDemoMode && query.isError ? (
+          <AppCard padding={spacing[4]}>
+            <AppText variant="bodySmall" color="danger" bold>
+              {(query.error as Error)?.message || t('errors:serverError')}
+            </AppText>
+            <AppButton
+              title={t('common:retry')}
+              size="sm"
+              variant="outline"
+              style={{ marginTop: spacing[2] }}
+              onPress={() => void query.refetch()}
+            />
+          </AppCard>
+        ) : !items.length ? (
           <EmptyState title={t('common:noData')} />
         ) : (
           items.map((item) => (

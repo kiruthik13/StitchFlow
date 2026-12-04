@@ -107,12 +107,20 @@ export default function LoginScreen() {
       return;
     }
 
+    if (
+      rawUrl.includes('#access_token=') &&
+      (rawUrl.includes('type=recovery') || rawUrl.includes('type=invite') || rawUrl.includes('reset-password'))
+    ) {
+      router.replace({ pathname: '/(auth)/reset-password', params: { deepLink: rawUrl } } as never);
+      return;
+    }
+
     if (params.verified === 'true' || rawUrl.includes('type=signup') || rawUrl.includes('#access_token=')) {
       setInfoNotice(t('auth:emailVerifiedSuccessNotice'));
       setAuthError(null);
       setCanResendVerification(false);
     }
-  }, [params.verified, params.error, params.error_code, incomingUrl, t]);
+  }, [params.verified, params.error, params.error_code, incomingUrl, t, router]);
 
   const handleRealLogin = async () => {
     setAuthError(null);

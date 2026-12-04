@@ -1,6 +1,6 @@
 import React from 'react';
 import { View, StyleSheet } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useThemeStore } from '../../../src/store/themeStore';
 import { AppHeader } from '../../../src/design-system/components/AppHeader';
@@ -89,6 +89,8 @@ export default function OperationScreen() {
         return isDemoMode ? <StockMovementView mode="output-in" /> : <CutStockView mode="output-in" />;
       case 'output-out':
         return isDemoMode ? <StockMovementView mode="output-out" /> : <CutStockView mode="output-out" />;
+      case 'tag-reprint':
+        return <Redirect href="/(app)/management/tags" />;
       default:
         return <CuttingEntryView />;
     }

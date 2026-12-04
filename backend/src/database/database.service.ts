@@ -75,6 +75,67 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  async getSchemaCompatibility(): Promise<{
+    appliedCount: number;
+    latestMigration: string | null;
+    approvalFirstReady: boolean;
+    multiMdReady: boolean;
+    mathematicalIntegrityReady: boolean;
+  }> {
+    if (!this.pool) {
+      return {
+        appliedCount: 0,
+        latestMigration: null,
+        approvalFirstReady: false,
+        multiMdReady: false,
+        mathematicalIntegrityReady: false,
+      };
+    }
+    try {
+      const res = await this.pool.query<{
+        applied_count: number;
+        latest_migration: string | null;
+        acr_exists: boolean;
+        intended_role_exists: boolean;
+        md_owner_col_exists: boolean;
+        inline_req_exists: boolean;
+      }>(
+        `SELECT
+           COALESCE((SELECT COUNT(*)::int FROM public.stitchflow_schema_migrations), 0) AS applied_count,
+           (SELECT MAX(filename) FROM public.stitchflow_schema_migrations) AS latest_migration,
+           (to_regclass('public.account_creation_requests') IS NOT NULL) AS acr_exists,
+           EXISTS (
+             SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'employee_enrollment' AND column_name = 'intended_role'
+           ) AS intended_role_exists,
+           EXISTS (
+             SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'user_assignments' AND column_name = 'is_md_owner'
+           ) AS md_owner_col_exists,
+           EXISTS (
+             SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'inline_qc_audits' AND column_name = 'request_id'
+           ) AS inline_req_exists`,
+      );
+      const row = res.rows[0];
+      return {
+        appliedCount: Number(row?.applied_count ?? 0),
+        latestMigration: row?.latest_migration ?? null,
+        approvalFirstReady: Boolean(row?.acr_exists && row?.intended_role_exists),
+        multiMdReady: Boolean(row?.md_owner_col_exists),
+        mathematicalIntegrityReady: Boolean(row?.inline_req_exists),
+      };
+    } catch {
+      return {
+        appliedCount: 0,
+        latestMigration: null,
+        approvalFirstReady: false,
+        multiMdReady: false,
+        mathematicalIntegrityReady: false,
+      };
+    }
+  }
+
   async query<T extends QueryResultRow = QueryResultRow>(
     text: string,
     params: unknown[] = [],

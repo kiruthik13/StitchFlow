@@ -15,6 +15,7 @@ import { NotificationOutboxService } from '../notifications/notification-outbox.
 import { RedisService } from '../redis/redis.service';
 import { AccountRequestsService } from '../users/account-requests.service';
 import {
+  CompletePasswordSetupDto,
   ForgotPasswordDto,
   LoginDto,
   RefreshTokenDto,
@@ -460,6 +461,120 @@ export class AuthService {
     }
 
     return { message: GENERIC_FORGOT_PASSWORD_MESSAGE };
+  }
+
+  async completePasswordSetup(dto: CompletePasswordSetupDto) {
+    const admin = this.db.getSupabaseAdmin();
+    const { data, error } = await admin.auth.getUser(dto.accessToken);
+    const authUser = data?.user as
+      | { id?: string; email?: string; banned_until?: string | null }
+      | undefined;
+
+    if (error || !authUser?.id) {
+      throw new UnauthorizedException({
+        errorCode: 'ERR_INVALID_RECOVERY_TOKEN',
+        message: 'This password setup or recovery link is invalid or has expired.',
+      });
+    }
+
+    const isBanned = Boolean(authUser.banned_until && new Date(authUser.banned_until).getTime() > Date.now());
+    if (isBanned) {
+      throw new ForbiddenException({
+        errorCode: 'ERR_ACCOUNT_INACTIVE',
+        message: 'Account access is suspended. Contact your administrator.',
+      });
+    }
+
+    const allowed = await this.redis.checkRateLimit(`sf:rl:pwd_setup:${authUser.id}`, 5, 300);
+    if (!allowed) {
+      throw new HttpException(
+        { errorCode: 'ERR_RATE_LIMITED', message: 'Too many password update attempts. Please wait a few minutes.' },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    const profileRes = await this.db.query<{
+      id: string;
+      organization_id: string;
+      employee_id: string;
+      name: string;
+      role_code: string;
+      account_status: string;
+    }>(
+      `SELECT id, organization_id, employee_id, name, role_code, account_status
+       FROM public.profiles WHERE id = $1`,
+      [authUser.id],
+    );
+    const profile = profileRes.rows[0];
+    if (!profile) {
+      throw new UnauthorizedException({
+        errorCode: 'ERR_PROFILE_NOT_FOUND',
+        message: 'Employee profile not found',
+      });
+    }
+
+    if (profile.account_status !== 'active' && profile.account_status !== 'pending') {
+      throw new ForbiddenException({
+        errorCode: 'ERR_ACCOUNT_INACTIVE',
+        message: `Account status is ${profile.account_status}. Approval required.`,
+      });
+    }
+
+    if (profile.account_status === 'pending') {
+      const reqCheck = await this.db.query<{ status: string; approved_by: string | null }>(
+        `SELECT status, approved_by
+         FROM public.account_creation_requests
+         WHERE provisioned_profile_id = $1 AND approved_by IS NOT NULL
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [profile.id],
+      );
+      if (!reqCheck.rows.length || reqCheck.rows[0].status !== 'AWAITING_VERIFICATION') {
+        throw new ForbiddenException({
+          errorCode: 'ERR_ACCOUNT_INACTIVE',
+          message: 'Account approval is still pending. Complete approval before setting a password.',
+        });
+      }
+    }
+
+    const { error: updateError } = await admin.auth.admin.updateUserById(authUser.id, {
+      password: dto.password,
+      email_confirm: true,
+    });
+    if (updateError) {
+      throw new HttpException(
+        {
+          errorCode: 'ERR_PASSWORD_UPDATE_FAILED',
+          message: updateError.message || 'Unable to set password right now.',
+        },
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+
+    let accountActivated = profile.account_status === 'active';
+    if (profile.account_status === 'pending') {
+      accountActivated = await this.tryFinalizeApprovedAccountOnVerifiedLogin(profile);
+    }
+
+    await this.redis.invalidateUserAuthCache(profile.id);
+    await this.audit.record({
+      organizationId: profile.organization_id,
+      actorId: profile.id,
+      actorEmployeeId: profile.employee_id,
+      actorName: profile.name,
+      actorRole: profile.role_code,
+      action: 'AUTH_PASSWORD_SETUP_COMPLETED',
+      entityType: 'profile',
+      entityId: profile.id,
+      newValues: { accountActivated },
+      result: 'success',
+    });
+
+    return {
+      updated: true,
+      accountActivated,
+      message: 'Password updated successfully. You can now sign in with your employee email and password.',
+    };
   }
 
   async logout(userId: string, accessToken: string) {

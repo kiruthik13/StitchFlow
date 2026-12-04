@@ -1806,11 +1806,11 @@ export class AccountRequestsService {
     }
     if (actor.role === 'supervisor') {
       return `${base}
-        AND COALESCE(r.approved_role, r.resolved_role) IN ('operator', 'packing-staff')
         AND (
           r.assigned_approver_id = $3
           OR (
-            r.assigned_approver_id IS NULL
+            COALESCE(r.approved_role, r.resolved_role) IN ('operator', 'packing-staff')
+            AND r.assigned_approver_id IS NULL
             AND EXISTS (
               SELECT 1 FROM public.user_assignments sup_ua
               WHERE sup_ua.profile_id = $3

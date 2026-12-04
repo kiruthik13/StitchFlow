@@ -1,4 +1,4 @@
-import { Controller, ForbiddenException, Get, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, ForbiddenException, Get, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { CurrentUser, RequirePermissions } from '../../common/decorators/auth.decorators';
 import { FactoryScopeGuard } from '../../common/guards/factory-scope.guard';
@@ -22,11 +22,21 @@ export class AuditController {
     if (user.assignedFactoryIds.length === 0) {
       throw new ForbiddenException('A factory assignment is required to view audit logs');
     }
+    let parsedLimit = 50;
+    if (limit !== undefined && limit.trim() !== '') {
+      if (!/^\d+$/.test(limit.trim())) {
+        throw new BadRequestException('limit must be an integer between 1 and 200');
+      }
+      parsedLimit = Number(limit.trim());
+      if (parsedLimit < 1 || parsedLimit > 200) {
+        throw new BadRequestException('limit must be between 1 and 200');
+      }
+    }
     const allowedFactoryIds = factoryId ? [factoryId] : user.assignedFactoryIds;
     return this.auditService.list(
       user.organizationId,
       allowedFactoryIds,
-      limit ? parseInt(limit, 10) : 50,
+      parsedLimit,
       user.id,
     );
   }

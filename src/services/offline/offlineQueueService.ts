@@ -19,11 +19,20 @@ export interface ReplayOutcome {
   result?: unknown;
 }
 
+export interface ReplayIssue {
+  requestId: string;
+  status: 'conflict' | 'rejected';
+  code?: string;
+  bundleId: string;
+  quantity: number;
+}
+
 export interface ReplaySummary {
   confirmed: number;
   conflicts: number;
   rejected: number;
   remaining: number;
+  failures: ReplayIssue[];
 }
 
 const QUEUE_STORAGE_KEY = '@stitchflow_offline_production_queue_v1';
@@ -179,12 +188,13 @@ export async function replayProductionQueue(actorId: string): Promise<ReplaySumm
 async function executeReplayProductionQueue(actorId: string): Promise<ReplaySummary> {
   const mine = await getQueuedProductionEvents(actorId);
   if (!mine.length) {
-    return { confirmed: 0, conflicts: 0, rejected: 0, remaining: 0 };
+    return { confirmed: 0, conflicts: 0, rejected: 0, remaining: 0, failures: [] };
   }
 
   let confirmed = 0;
   let conflicts = 0;
   let rejected = 0;
+  const failures: ReplayIssue[] = [];
   const cursorQueue = [...mine];
 
   // Process sequentially in batches of 25 without dropping events missing from server outcome responses
@@ -217,6 +227,19 @@ async function executeReplayProductionQueue(actorId: string): Promise<ReplaySumm
     confirmed += outcomes.filter((o) => o.status === 'confirmed').length;
     conflicts += outcomes.filter((o) => o.status === 'conflict').length;
     rejected += outcomes.filter((o) => o.status === 'rejected').length;
+    const byReq = new Map(batch.map((ev) => [ev.requestId.toLowerCase(), ev]));
+    for (const o of outcomes) {
+      if (o.status === 'conflict' || o.status === 'rejected') {
+        const matched = byReq.get(o.requestId.toLowerCase());
+        failures.push({
+          requestId: o.requestId,
+          status: o.status,
+          code: o.code,
+          bundleId: matched?.bundleId ?? '',
+          quantity: matched?.quantity ?? 0,
+        });
+      }
+    }
 
     const db = await getSqliteDb();
     if (db) {
@@ -243,5 +266,6 @@ async function executeReplayProductionQueue(actorId: string): Promise<ReplaySumm
     conflicts,
     rejected,
     remaining: remainingItems.length,
+    failures,
   };
 }

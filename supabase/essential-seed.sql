@@ -29,7 +29,8 @@ INSERT INTO public.permissions (code, description) VALUES
   ('CAN_CREATE_CARTON', 'Create and seal packing cartons within QC release limits'),
   ('CAN_VIEW_EXECUTIVE_REPORTS', 'View executive and operational reports'),
   ('CAN_VIEW_FINANCIAL_SAM', 'View and configure SAM planning benchmarks'),
-  ('CAN_MANAGE_USERS', 'Approve, suspend, and assign employee accounts')
+  ('CAN_MANAGE_USERS', 'Approve, suspend, and assign employee accounts'),
+  ('CAN_APPROVE_SUBORDINATE_ACCOUNTS', 'Review, approve, and reject pending subordinate account creation requests within assigned scope')
 ON CONFLICT (code) DO NOTHING;
 
 INSERT INTO public.role_permissions (role_code, permission_code) VALUES
@@ -38,6 +39,7 @@ INSERT INTO public.role_permissions (role_code, permission_code) VALUES
   ('md', 'CAN_VIEW_EXECUTIVE_REPORTS'),
   ('md', 'CAN_VIEW_FINANCIAL_SAM'),
   ('md', 'CAN_MANAGE_USERS'),
+  ('md', 'CAN_APPROVE_SUBORDINATE_ACCOUNTS'),
 
   ('factory-manager', 'CAN_LOOKUP_BARCODE'),
   ('factory-manager', 'CAN_MANAGE_JOBS'),
@@ -49,12 +51,14 @@ INSERT INTO public.role_permissions (role_code, permission_code) VALUES
   ('factory-manager', 'CAN_VIEW_EXECUTIVE_REPORTS'),
   ('factory-manager', 'CAN_VIEW_FINANCIAL_SAM'),
   ('factory-manager', 'CAN_MANAGE_USERS'),
+  ('factory-manager', 'CAN_APPROVE_SUBORDINATE_ACCOUNTS'),
 
   ('supervisor', 'CAN_LOOKUP_BARCODE'),
   ('supervisor', 'CAN_SCAN_PRODUCTION'),
   ('supervisor', 'CAN_ASSIGN_WORK'),
   ('supervisor', 'CAN_ENTER_PRODUCTION'),
   ('supervisor', 'CAN_VIEW_EXECUTIVE_REPORTS'),
+  ('supervisor', 'CAN_APPROVE_SUBORDINATE_ACCOUNTS'),
 
   ('operator', 'CAN_LOOKUP_BARCODE'),
   ('operator', 'CAN_SCAN_PRODUCTION'),

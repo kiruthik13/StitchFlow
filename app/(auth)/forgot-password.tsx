@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { View, ScrollView, StyleSheet, KeyboardAvoidingView, Platform } from 'react-native';
+import { View, ScrollView, StyleSheet, KeyboardAvoidingView, Platform, TouchableOpacity } from 'react-native';
+import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useThemeStore } from '../../src/store/themeStore';
 import { useAuthStore } from '../../src/store/authStore';
@@ -9,20 +10,37 @@ import { AppButton } from '../../src/design-system/components/AppButton';
 import { AppText } from '../../src/design-system/components/AppText';
 import { spacing } from '../../src/design-system/tokens/spacing';
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export default function ForgotPasswordScreen() {
   const { tokens } = useThemeStore();
   const { forgotPassword } = useAuthStore();
   const { t } = useTranslation(['auth', 'common']);
+  const router = useRouter();
   const [email, setEmail] = useState('');
   const [sent, setSent] = useState(false);
+  const [serverMsg, setServerMsg] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = async () => {
-    if (!email.trim()) return;
+    const normalized = email.trim().toLowerCase();
+    setError(null);
+    if (!normalized) {
+      setError(t('emailRequired'));
+      return;
+    }
+    if (!EMAIL_RE.test(normalized)) {
+      setError(t('invalidEmailFormat'));
+      return;
+    }
     setLoading(true);
     try {
-      await forgotPassword(email);
+      const res = await forgotPassword(normalized);
+      setServerMsg(res?.message || t('resetPasswordSent'));
       setSent(true);
+    } catch (err: any) {
+      setError(err?.message || t('forgotPasswordFailed'));
     } finally {
       setLoading(false);
     }
@@ -38,6 +56,11 @@ export default function ForgotPasswordScreen() {
               <AppText variant="body" color="secondary" style={{ marginBottom: spacing[4] }}>
                 {t('enterEmailToReset')}
               </AppText>
+              {error && (
+                <AppText variant="caption" color="danger" bold style={{ marginBottom: spacing[2] }}>
+                  {error}
+                </AppText>
+              )}
               <AppInput
                 label={t('emailOrId')}
                 value={email}
@@ -54,15 +77,37 @@ export default function ForgotPasswordScreen() {
                 onPress={handleSubmit}
                 style={{ marginTop: spacing[2] }}
               />
+              <TouchableOpacity
+                onPress={() => router.push('/(auth)/reset-password' as never)}
+                style={styles.resetLinkBtn}
+              >
+                <AppText variant="caption" color="brand" bold>
+                  {t('alreadyHaveResetLink')} {t('openResetPasswordScreen')}
+                </AppText>
+              </TouchableOpacity>
             </View>
           ) : (
             <View style={[styles.card, { backgroundColor: tokens.successLight, borderColor: tokens.success }]}>
-              <AppText variant="h4" style={{ color: tokens.success, marginBottom: spacing[2] }}>
+              <AppText variant="h4" style={{ color: tokens.successText, marginBottom: spacing[2] }}>
                 ✓ {t('common:done')}
               </AppText>
               <AppText variant="body" color="secondary">
-                {t('resetPasswordSent')}
+                {serverMsg || t('resetPasswordSent')}
               </AppText>
+              <AppButton
+                title={t('openResetPasswordScreen')}
+                size="md"
+                variant="secondary"
+                style={{ marginTop: spacing[4] }}
+                onPress={() => router.push('/(auth)/reset-password' as never)}
+              />
+              <AppButton
+                title={t('backToLogin')}
+                size="md"
+                variant="outline"
+                style={{ marginTop: spacing[2] }}
+                onPress={() => router.replace('/(auth)/login')}
+              />
             </View>
           )}
         </ScrollView>
@@ -75,4 +120,10 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   scroll: { padding: spacing[5], flexGrow: 1 },
   card: { borderWidth: 1, borderRadius: 12, padding: spacing[5] },
+  resetLinkBtn: {
+    marginTop: spacing[3],
+    minHeight: 44,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
 });

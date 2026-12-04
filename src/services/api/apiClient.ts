@@ -63,6 +63,13 @@ async function refreshAccessToken(refreshToken: string): Promise<StoredSession |
   }
 }
 
+export async function refreshStoredAccessToken(): Promise<string | null> {
+  const session = await getStoredSession();
+  if (!session?.refreshToken) return null;
+  const refreshed = await refreshAccessToken(session.refreshToken);
+  return refreshed?.accessToken ?? null;
+}
+
 export async function apiRequest<T>(
   path: string,
   options: RequestInit & { skipAuth?: boolean; timeoutMs?: number } = {},

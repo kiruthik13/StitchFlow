@@ -506,14 +506,18 @@ export class RecipientResolverService {
 
   private async findFirstRouteStepAssignees(jobId: string): Promise<string[]> {
     const { rows } = await this.db.query<{ profile_id: string }>(
-      `SELECT DISTINCT ua.profile_id
-       FROM public.job_route_steps s
-       JOIN public.job_step_assignments sa ON sa.step_id = s.id
-       JOIN public.user_assignments ua ON ua.id = sa.assignment_id AND ua.is_active = true
-       JOIN public.profiles p ON p.id = ua.profile_id AND p.account_status = 'active'
-       WHERE s.job_id = $1
-       ORDER BY s.ordinal ASC
-       LIMIT 20`,
+      `SELECT sub.profile_id
+       FROM (
+         SELECT ua.profile_id, MIN(s.ordinal) AS first_ordinal
+         FROM public.job_route_steps s
+         JOIN public.job_step_assignments sa ON sa.step_id = s.id
+         JOIN public.user_assignments ua ON ua.id = sa.assignment_id AND ua.is_active = true
+         JOIN public.profiles p ON p.id = ua.profile_id AND p.account_status = 'active'
+         WHERE s.job_id = $1
+         GROUP BY ua.profile_id
+         ORDER BY first_ordinal ASC
+         LIMIT 20
+       ) sub`,
       [jobId],
     );
     return rows.map((r) => r.profile_id);

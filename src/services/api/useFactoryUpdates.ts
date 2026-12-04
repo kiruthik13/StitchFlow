@@ -26,6 +26,16 @@ const syncedKeys = new Set([
   'live-dashboard-quality',
   'live-dashboard-stock',
   'live-dashboard-cartons',
+  'live-dashboard-manifests',
+  'live-dashboard-transfers',
+  'live-dashboard-counts',
+  'live-dashboard-cut-stock',
+  'live-dashboard-locations',
+  'live-dashboard-task-inbox',
+  'live-dashboard-floor-issues',
+  'live-dashboard-wip-aging',
+  'live-dashboard-line-balance',
+  'live-dashboard-defect-heatmap',
   'cutting-bundles',
   'sewing-bundles',
   'kaja-bundles',
@@ -38,6 +48,7 @@ const syncedKeys = new Set([
   'quality-bundles',
   'reinspection-bundles',
   'packing-released-bundles',
+  'packing-cartons',
   'inspection-bundle',
   'inspection-quality-status',
   'bundle-route',
@@ -50,11 +61,14 @@ const syncedKeys = new Set([
   'raw-stock',
   'raw-counts',
   'raw-transfers',
+  'inventory-raw-materials',
   'shipment-manifests',
   'cut-stock',
+  'cut-stock-handovers',
   'dispatch-cartons',
   'users-accounts',
   'users-roster',
+  'users-registration-requests',
   'photo-evidence-bundles',
   'planning-bottlenecks',
   'planning-predictions',
@@ -137,7 +151,9 @@ export function useFactoryUpdates() {
         invalidate = undefined;
         if (!stopped && AppState.currentState === 'active') {
           void queryClient.invalidateQueries({
-            predicate: ({ queryKey }) => queryKey[1] === userId && syncedKeys.has(queryKey[0] as string),
+            predicate: ({ queryKey }) =>
+              syncedKeys.has(queryKey[0] as string) &&
+              (!queryKey[1] || queryKey[1] === userId),
           });
         }
       }, 300);

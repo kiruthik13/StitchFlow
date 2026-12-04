@@ -49,6 +49,12 @@ export class BarcodeInput {
   @IsOptional()
   @MaxLength(128)
   clientRequestId?: string;
+
+  @IsOptional()
+  @Matches(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, {
+    message: 'factoryId must be a UUID',
+  })
+  factoryId?: string;
 }
 
 export class ReprintInput {

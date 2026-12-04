@@ -19,7 +19,7 @@ const jobProjection = `
         AND NOT EXISTS (SELECT 1 FROM public.job_route_steps earlier
           WHERE earlier.job_id = j.id AND earlier.stage_code = 'sewing-out' AND earlier.ordinal < s.ordinal)), 0)::integer AS "sewingOutQty",
     COALESCE((SELECT SUM(c.quantity) FROM public.bundle_cartons c JOIN public.bundles pb ON pb.id = c.bundle_id
-      WHERE pb.job_id = j.id), 0)::integer AS "packingQty",
+      WHERE pb.job_id = j.id AND pb.status = 'active'), 0)::integer AS "packingQty",
     COALESCE((SELECT SUM(q.rework) FROM public.bundle_quality_balances q JOIN public.bundles qb ON qb.id = q.bundle_id
       WHERE qb.job_id = j.id AND qb.status = 'active'), 0)::integer AS "reworkQty",
     COALESCE((SELECT SUM(q.rejected) FROM public.bundle_quality_balances q JOIN public.bundles qb ON qb.id = q.bundle_id

@@ -1,4 +1,10 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { DatabaseService } from '../../database/database.service';
 import { RedisService } from '../redis/redis.service';
 import { AuditService } from '../audit/audit.service';
@@ -231,7 +237,14 @@ export class UsersService {
           inviteUrl: buildEnrollmentInviteUrl(inviteToken),
         };
       } catch (e: unknown) {
-        if ((e as { code?: string }).code === '23505') {
+        const pgCode = (e as { code?: string }).code;
+        if (pgCode === '42703' || pgCode === '42P01') {
+          throw new ServiceUnavailableException({
+            errorCode: 'ERR_APPROVAL_MIGRATION_REQUIRED',
+            message: 'Extended roster attributes require database migration 202612030028.',
+          });
+        }
+        if (pgCode === '23505') {
           throw new ConflictException('Employee ID or email is already enrolled in this organization');
         }
         throw e;

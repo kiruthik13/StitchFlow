@@ -157,7 +157,6 @@ export function MDDashboard() {
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
       <DashboardHeader
         subtitle={`${t('production:executiveGroupOverview')} · ${t('common:roles.md')}`}
-        unreadCount={m ? m.pastTarget + m.drafts : 0}
       />
 
       <ScrollView
@@ -634,7 +633,7 @@ export function MDWork() {
                         <AppText variant="label" bold mono>{f.activeJobsCount ?? (isDemoMode ? 2 : 0)}</AppText>
                       </View>
                       <View style={{ flex: 1 }}>
-                        <AppText variant="caption" color="secondary">{t('common:efficiency')}</AppText>
+                        <AppText variant="caption" color="secondary">{t('production:completion', { defaultValue: 'Completion' })}</AppText>
                         <AppText
                           variant="label"
                           bold

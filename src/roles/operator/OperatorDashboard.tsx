@@ -211,7 +211,6 @@ export function OperatorDashboard() {
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
       <DashboardHeader
         subtitle={`${t('common:roles.operator')} · ${user?.lineName ?? 'Line 1'}`}
-        unreadCount={analytics.stats.reworkQty + openIssues.length + analytics.urgentTasksCount}
       />
 
       <ScrollView

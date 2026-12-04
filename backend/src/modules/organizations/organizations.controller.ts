@@ -13,7 +13,8 @@ export class OrganizationsController {
   @Get('current')
   async getCurrent(@CurrentUser() user: AuthenticatedUser) {
     const res = await this.db.query(
-      `SELECT id, code, name, is_active, created_at FROM public.organizations WHERE id = $1`,
+      `SELECT id, code, name, is_active AS "isActive", created_at AS "createdAt"
+       FROM public.organizations WHERE id = $1`,
       [user.organizationId],
     );
     return res.rows[0] || null;

@@ -571,6 +571,26 @@ export class MdGovernanceService {
         hasPrimary = true;
       }
 
+      // Synchronize account_creation_requests portfolio ownership & MD-tier approver after MD transfer
+      const acrExists = await client.query<{ exists: boolean }>(
+        `SELECT (to_regclass('public.account_creation_requests') IS NOT NULL) AS exists`,
+      );
+      if (acrExists.rows[0]?.exists) {
+        await client.query(
+          `UPDATE public.account_creation_requests
+           SET portfolio_md_id = $3,
+               assigned_approver_id = CASE
+                 WHEN assigned_approver_id = $4 THEN $3
+                 ELSE assigned_approver_id
+               END,
+               updated_at = NOW()
+           WHERE organization_id = $1
+             AND factory_id = ANY($2::uuid[])
+             AND (portfolio_md_id IS DISTINCT FROM $3 OR assigned_approver_id = $4)`,
+          [fromMd.organization_id, factoryIds, input.toMdId, input.fromMdId],
+        );
+      }
+
       // Clean up any non-MD employee who would now span BOTH transferred and non-transferred portfolios
       const { rows: spanningEmployees } = await client.query<{ profile_id: string }>(
         `SELECT DISTINCT ua.profile_id

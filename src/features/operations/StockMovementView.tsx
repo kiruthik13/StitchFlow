@@ -76,6 +76,7 @@ export function StockMovementView({ mode }: { mode: 'input-in' | 'input-out' | '
     mutationFn: async () => {
       if (mode === 'input-in' || mode === 'input-out') {
         if (!activeMaterial || !activeLoc) throw new Error('Material and location are required');
+        if (!referenceDoc.trim()) throw new Error('Reference document number is required');
         const endpoint = mode === 'input-in' ? '/inventory/raw/receipts' : '/inventory/raw/issues';
         return apiRequest(endpoint, {
           method: 'POST',
@@ -84,12 +85,12 @@ export function StockMovementView({ mode }: { mode: 'input-in' | 'input-out' | '
             locationId: activeLoc.id,
             requestId: newRequestId(),
             quantity: qty,
-            reference: referenceDoc.trim() || undefined,
-            notes: notes.trim() || undefined,
+            reference: referenceDoc.trim(),
           }),
         });
       }
       if (!activeBundle || !activeLoc) throw new Error('Bundle and location are required');
+      if (mode === 'output-out' && !activeLine?.id) throw new Error('Destination production line is required');
       const endpoint = mode === 'output-in' ? '/inventory/output-in' : '/inventory/output-out';
       return apiRequest(endpoint, {
         method: 'POST',
@@ -194,6 +195,8 @@ export function StockMovementView({ mode }: { mode: 'input-in' | 'input-out' | '
                   key={loc.id}
                   onPress={() => setSelectedLocId(loc.id)}
                   style={{
+                    minHeight: 44,
+                    justifyContent: 'center',
                     paddingHorizontal: spacing[3],
                     paddingVertical: spacing[1.5],
                     borderRadius: 6,
@@ -207,11 +210,41 @@ export function StockMovementView({ mode }: { mode: 'input-in' | 'input-out' | '
               );
             })}
           </View>
+          {mode === 'output-out' && liveLines.length > 0 && (
+            <View style={{ marginTop: spacing[3] }}>
+              <AppText variant="caption" color="secondary" uppercase style={{ marginBottom: spacing[1.5] }}>
+                Destination Production Line
+              </AppText>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing[2] }}>
+                {liveLines.map((ln) => {
+                  const selected = activeLine?.id === ln.id;
+                  return (
+                    <TouchableOpacity
+                      key={ln.id}
+                      onPress={() => setSelectedLineId(ln.id)}
+                      style={{
+                        minHeight: 44,
+                        justifyContent: 'center',
+                        paddingHorizontal: spacing[3],
+                        paddingVertical: spacing[1.5],
+                        borderRadius: 6,
+                        borderWidth: 1,
+                        borderColor: selected ? tokens.brand : tokens.border,
+                        backgroundColor: selected ? tokens.brandLight : tokens.surfaceSecondary,
+                      }}
+                    >
+                      <AppText variant="caption" bold={selected}>{ln.name}</AppText>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
         </AppCard>
       )}
 
       <AppCard padding={spacing[4]} style={{ marginBottom: spacing[3] }}>
-        <AppInput label="Reference Document / Invoice / DC No" value={referenceDoc} onChangeText={setReferenceDoc} />
+        <AppInput label={isRawMode ? 'Reference Document / Invoice / DC No *' : 'Reference Document / Invoice / DC No'} value={referenceDoc} onChangeText={setReferenceDoc} />
 
         <View style={{ marginTop: spacing[3] }}>
           <QuantityStepper
@@ -224,15 +257,27 @@ export function StockMovementView({ mode }: { mode: 'input-in' | 'input-out' | '
           />
         </View>
 
-        <AppInput
-          label="Transfer Notes / Vehicle No"
-          value={notes}
-          onChangeText={setNotes}
-          placeholder="E.g. Container TN-09-AB-1234, inspected by Store Incharge"
-        />
+        {isDemoMode && (
+          <AppInput
+            label="Transfer Notes / Vehicle No"
+            value={notes}
+            onChangeText={setNotes}
+            placeholder="E.g. Container TN-09-AB-1234, inspected by Store Incharge"
+          />
+        )}
       </AppCard>
 
-      <AppButton title={`Confirm & Post ${config.title}`} onPress={handleSubmit} loading={mutation.isPending} />
+      <AppButton
+        title={`Confirm & Post ${config.title}`}
+        onPress={handleSubmit}
+        loading={mutation.isPending}
+        disabled={
+          !isDemoMode &&
+          (mutation.isPending ||
+            (isRawMode && !referenceDoc.trim()) ||
+            (mode === 'output-out' && !activeLine?.id))
+        }
+      />
     </ScrollView>
   );
 }

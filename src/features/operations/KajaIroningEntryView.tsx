@@ -85,7 +85,7 @@ export function KajaIroningEntryView({ type }: { type: 'kaja' | 'ironing' }) {
     ?? routeQuery.data?.find((s) => s.ready && !s.completedAt)
     ?? null;
 
-  const remainingForStep = targetStep ? Math.max(0, targetStep.available - targetStep.completed) : 0;
+  const remainingForStep = targetStep ? Math.max(0, targetStep.available) : 0;
 
   useEffect(() => {
     if (isDemoMode || !targetStep) return;
