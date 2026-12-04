@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle2, KeyRound } from 'lucide-react-native';
@@ -11,7 +11,7 @@ import { AppInput } from '../../src/design-system/components/AppInput';
 import { AppText } from '../../src/design-system/components/AppText';
 import { radii } from '../../src/design-system/tokens/radii';
 import { spacing } from '../../src/design-system/tokens/spacing';
-import { useAuthStore } from '../../src/store/authStore';
+import { consumePendingRecoveryDeepLink, useAuthStore } from '../../src/store/authStore';
 import { useThemeStore } from '../../src/store/themeStore';
 
 function extractAccessToken(rawInput: string): string | null {
@@ -29,7 +29,6 @@ export default function ResetPasswordScreen() {
   const { completePasswordSetup } = useAuthStore();
   const { t } = useTranslation(['auth', 'common']);
   const router = useRouter();
-  const params = useLocalSearchParams<{ access_token?: string; deepLink?: string }>();
   const incomingUrl = Linking.useURL();
 
   const [tokenInput, setTokenInput] = useState('');
@@ -48,15 +47,17 @@ export default function ResetPasswordScreen() {
   };
 
   useEffect(() => {
-    const candidate =
-      (typeof params.access_token === 'string' && params.access_token) ||
-      (typeof params.deepLink === 'string' && params.deepLink) ||
-      incomingUrl ||
-      '';
+    const candidate = consumePendingRecoveryDeepLink() || incomingUrl || '';
     if (candidate) {
       applyInput(candidate);
     }
-  }, [params.access_token, params.deepLink, incomingUrl]);
+    return () => {
+      setTokenInput('');
+      setResolvedToken(null);
+      setPassword('');
+      setConfirmPassword('');
+    };
+  }, [incomingUrl]);
 
   const handleSubmit = async () => {
     if (loading) return;
@@ -78,6 +79,10 @@ export default function ResetPasswordScreen() {
     setLoading(true);
     try {
       const res = await completePasswordSetup(token, password);
+      setTokenInput('');
+      setResolvedToken(null);
+      setPassword('');
+      setConfirmPassword('');
       setSuccessMsg(res.message);
     } catch (err: any) {
       setError(err?.message || t('auth:forgotPasswordFailed'));

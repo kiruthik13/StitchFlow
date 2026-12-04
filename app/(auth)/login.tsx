@@ -12,7 +12,7 @@ import * as Linking from 'expo-linking';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { useThemeStore } from '../../src/store/themeStore';
-import { getRecentLogins, RecentLoginEntry, useAuthStore, isDemoModeAvailable } from '../../src/store/authStore';
+import { getRecentLogins, RecentLoginEntry, setPendingRecoveryDeepLink, useAuthStore, isDemoModeAvailable } from '../../src/store/authStore';
 import { UserRole } from '../../src/core/types';
 import { AppText } from '../../src/design-system/components/AppText';
 import { AppButton } from '../../src/design-system/components/AppButton';
@@ -111,7 +111,8 @@ export default function LoginScreen() {
       rawUrl.includes('#access_token=') &&
       (rawUrl.includes('type=recovery') || rawUrl.includes('type=invite') || rawUrl.includes('reset-password'))
     ) {
-      router.replace({ pathname: '/(auth)/reset-password', params: { deepLink: rawUrl } } as never);
+      setPendingRecoveryDeepLink(rawUrl);
+      router.replace('/(auth)/reset-password' as never);
       return;
     }
 

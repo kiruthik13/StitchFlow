@@ -3,7 +3,9 @@ import {
   ConflictException,
   ExecutionContext,
   ForbiddenException,
+  UnauthorizedException,
 } from '@nestjs/common';
+import { loadEnv } from '../src/config/env.config';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
 import { FactoryScopeGuard } from '../src/common/guards/factory-scope.guard';
@@ -14,7 +16,7 @@ import { AuthService } from '../src/modules/auth/auth.service';
 import { HealthController } from '../src/modules/health/health.controller';
 import { JobWorkflowService } from '../src/modules/jobs/job-workflow.service';
 import { RecipientResolverService } from '../src/modules/notifications/recipient-resolver.service';
-import { distributeBoundedTotals } from '../src/modules/planning/phase11-optimization.service';
+import { allocateProportionalDecimal, distributeBoundedTotals } from '../src/modules/planning/phase11-optimization.service';
 import { MdGovernanceService } from '../src/modules/users/md-governance.service';
 import {
   AcknowledgeExceptionInput,
@@ -174,6 +176,25 @@ describe('Wave 1 Full-Stack Audit Regressions', () => {
       expect(rwked[i]).toBeLessThanOrEqual(rwk[i]);
       expect(rel[i]).toBeLessThanOrEqual(pass[i]);
     }
+
+    // Explicitly rejects totals exceeding capacity instead of silently clamping
+    expect(() => distributeBoundedTotals(11, [4, 6])).toThrow(ConflictException);
+  });
+
+  it('allocateProportionalDecimal conserves meter and kilogram fabric allocations to 3 decimal places', () => {
+    // Mandatory test: 10 garments, 12.000 metres, split 4 and 6 -> 4.800 and 7.200 metres
+    const meterSplit = allocateProportionalDecimal('12.000', [4, 6], 3);
+    expect(meterSplit).toEqual([4.8, 7.2]);
+    expect(Number((meterSplit[0] + meterSplit[1]).toFixed(3))).toBe(12);
+
+    // Kilogram uneven fractional split: 1.000 kg across [1, 1, 1] -> 0.334 + 0.333 + 0.333 = 1.000 kg
+    const kgSplit = allocateProportionalDecimal('1.000', [1, 1, 1], 3);
+    expect(kgSplit).toEqual([0.334, 0.333, 0.333]);
+    expect(Number(kgSplit.reduce((s, v) => s + v, 0).toFixed(3))).toBe(1);
+
+    // Large lot precision preservation
+    const multiRoll = allocateProportionalDecimal('1234.567', [3, 7], 3);
+    expect(Number((multiRoll[0] + multiRoll[1]).toFixed(3))).toBe(1234.567);
   });
 
   it('MdGovernanceService.transferFactoryOwnership synchronizes open account_creation_requests in-transaction', async () => {
@@ -240,23 +261,62 @@ describe('Wave 1 Full-Stack Audit Regressions', () => {
     expect(body.compatibility.features.multiMdPortfolioIsolation).toBe(true);
   });
 
-  it('AuthService.completePasswordSetup blocks unapproved pending profiles and activates approved AWAITING_VERIFICATION accounts', async () => {
+  it('AuthService.completePasswordSetup enforces purpose-bound tokens, single-use replay, verified email, factory scope, and approval', async () => {
+    const makeJwt = (overrides: Record<string, unknown> = {}) => {
+      const env = loadEnv();
+      const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+      const payload = Buffer.from(
+        JSON.stringify({
+          iss: env.supabaseUrl ? new URL('/auth/v1', env.supabaseUrl).href : undefined,
+          aud: 'authenticated',
+          sub: 'u-1',
+          exp: Math.floor(Date.now() / 1000) + 3600,
+          session_id: 'sess-1',
+          amr: [{ method: 'recovery', timestamp: Math.floor(Date.now() / 1000) }],
+          ...overrides,
+        }),
+      ).toString('base64url');
+      return `${header}.${payload}.sig`;
+    };
+
     const updateUserById = jest.fn().mockResolvedValue({ error: null });
+    const signOut = jest.fn().mockResolvedValue({ error: null });
     const getUser = jest.fn().mockResolvedValue({
-      data: { user: { id: 'u-1', email: 'worker@stitchflow.test' } },
+      data: { user: { id: 'u-1', email: 'worker@stitchflow.test', email_confirmed_at: new Date().toISOString() } },
       error: null,
     });
+    const usedLocks = new Set<string>();
+    const redisMock: any = {
+      checkRateLimit: jest.fn().mockResolvedValue(true),
+      invalidateUserAuthCache: jest.fn(),
+      acquireOneTimeKey: jest.fn(async (k: string) => {
+        if (usedLocks.has(k)) return false;
+        usedLocks.add(k);
+        return true;
+      }),
+      releaseOneTimeKey: jest.fn(async (k: string) => {
+        usedLocks.delete(k);
+      }),
+    };
+
+    let scenarioMode: 'unapproved' | 'no_factory' | 'approved' = 'unapproved';
     const dbMock: any = {
-      getSupabaseAdmin: () => ({ auth: { getUser, admin: { updateUserById } } }),
-      query: jest.fn(),
+      getSupabaseAdmin: () => ({ auth: { getUser, admin: { updateUserById, signOut } } }),
       withTransaction: jest.fn(async (fn: any) =>
         fn({
           query: jest.fn(async (sql: string) => {
-            if (sql.includes('FROM public.account_creation_requests') && sql.includes('FOR UPDATE')) {
-              return { rows: [{ id: 'req-1', factory_id: FAC_1, approved_by: mdUser.id, status: 'AWAITING_VERIFICATION' }] };
-            }
             if (sql.includes('FROM public.profiles WHERE id = $1 FOR UPDATE')) {
-              return { rows: [{ account_status: 'pending' }] };
+              return { rows: [{ id: 'u-1', organization_id: ORG_ID, employee_id: 'E1', name: 'Worker', role_code: 'operator', account_status: 'pending' }] };
+            }
+            if (sql.includes('FROM public.audit_logs')) {
+              return { rows: [{ exists: false }] };
+            }
+            if (sql.includes('FROM public.user_assignments ua')) {
+              return { rows: scenarioMode === 'no_factory' ? [] : [{ id: 'ua-1' }] };
+            }
+            if (sql.includes('FROM public.account_creation_requests') && sql.includes('FOR UPDATE')) {
+              if (scenarioMode === 'unapproved') return { rows: [] };
+              return { rows: [{ id: 'req-1', factory_id: FAC_1, approved_by: mdUser.id, status: 'AWAITING_VERIFICATION' }] };
             }
             return { rows: [], rowCount: 1 };
           }),
@@ -265,28 +325,62 @@ describe('Wave 1 Full-Stack Audit Regressions', () => {
     };
     const authSvc = new AuthService(
       dbMock,
-      { checkRateLimit: jest.fn().mockResolvedValue(true), invalidateUserAuthCache: jest.fn() } as any,
+      redisMock,
       { record: jest.fn() } as any,
       { enqueueInTransaction: jest.fn(), scheduleDrain: jest.fn() } as any,
       { submitRegistrationRequest: jest.fn(), lookupRequestStatusByToken: jest.fn() } as any,
     );
 
-    // Unapproved pending profile (no AWAITING_VERIFICATION approved request) must fail 403
-    dbMock.query
-      .mockResolvedValueOnce({ rows: [{ id: 'u-1', organization_id: ORG_ID, employee_id: 'E1', name: 'Worker', role_code: 'operator', account_status: 'pending' }] })
-      .mockResolvedValueOnce({ rows: [] });
-    await expect(authSvc.completePasswordSetup({ accessToken: 'tok-1234567890abcdef', password: 'StrongPassword123!' }))
-      .rejects.toThrow(ForbiddenException);
+    // 1. Ordinary login password token is rejected
+    await expect(
+      authSvc.completePasswordSetup({
+        accessToken: makeJwt({ amr: [{ method: 'password', timestamp: 123 }] }),
+        password: 'StrongPassword123!',
+      }),
+    ).rejects.toThrow(ForbiddenException);
+
+    // 2. Expired recovery token is rejected
+    await expect(
+      authSvc.completePasswordSetup({
+        accessToken: makeJwt({ exp: Math.floor(Date.now() / 1000) - 60 }),
+        password: 'StrongPassword123!',
+      }),
+    ).rejects.toThrow(UnauthorizedException);
+
+    // 3. Unverified email is rejected (never forces email_confirm: true)
+    getUser.mockResolvedValueOnce({
+      data: { user: { id: 'u-1', email: 'worker@stitchflow.test', email_confirmed_at: null } },
+      error: null,
+    });
+    await expect(
+      authSvc.completePasswordSetup({ accessToken: makeJwt(), password: 'StrongPassword123!' }),
+    ).rejects.toThrow(ForbiddenException);
+
+    // 4. Unapproved pending profile is rejected
+    scenarioMode = 'unapproved';
+    await expect(
+      authSvc.completePasswordSetup({ accessToken: makeJwt(), password: 'StrongPassword123!' }),
+    ).rejects.toThrow(ForbiddenException);
+
+    // 5. Account without active factory assignment is rejected
+    scenarioMode = 'no_factory';
+    await expect(
+      authSvc.completePasswordSetup({ accessToken: makeJwt(), password: 'StrongPassword123!' }),
+    ).rejects.toThrow(ForbiddenException);
     expect(updateUserById).not.toHaveBeenCalled();
 
-    // Approved AWAITING_VERIFICATION account succeeds and finalizes to active
-    dbMock.query
-      .mockResolvedValueOnce({ rows: [{ id: 'u-1', organization_id: ORG_ID, employee_id: 'E1', name: 'Worker', role_code: 'operator', account_status: 'pending' }] })
-      .mockResolvedValueOnce({ rows: [{ status: 'AWAITING_VERIFICATION', approved_by: mdUser.id }] })
-      .mockResolvedValueOnce({ rows: [{ id: 'req-1', factory_id: FAC_1, approved_by: mdUser.id }] });
-    const res = await authSvc.completePasswordSetup({ accessToken: 'tok-1234567890abcdef', password: 'StrongPassword123!' });
+    // 6. Approved AWAITING_VERIFICATION account succeeds without forcing email_confirm, signs out, and rejects replay
+    scenarioMode = 'approved';
+    const inviteToken = makeJwt({ session_id: 'sess-invite-1', amr: [{ method: 'invite', timestamp: 123 }] });
+    const res = await authSvc.completePasswordSetup({ accessToken: inviteToken, password: 'StrongPassword123!' });
     expect(res.updated).toBe(true);
     expect(res.accountActivated).toBe(true);
-    expect(updateUserById).toHaveBeenCalledWith('u-1', { password: 'StrongPassword123!', email_confirm: true });
+    expect(updateUserById).toHaveBeenCalledWith('u-1', { password: 'StrongPassword123!' });
+    expect(signOut).toHaveBeenCalledWith(inviteToken, 'local');
+
+    // Replay of identical invite token is rejected with 409 ConflictException
+    await expect(
+      authSvc.completePasswordSetup({ accessToken: inviteToken, password: 'OtherPassword123!' }),
+    ).rejects.toThrow(ConflictException);
   });
 });

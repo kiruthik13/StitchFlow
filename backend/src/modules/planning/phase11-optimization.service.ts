@@ -44,24 +44,34 @@ import { factoryScope, jobScopeParams } from '../jobs/jobs.service';
 /**
  * Distribute an integer total across children strictly bounded by per-child capacities,
  * guaranteeing exact conservation (sum === totalToSplit) and never exceeding capacity[i].
+ * Rejects invalid inputs or totals exceeding total capacity rather than silently clamping.
  */
 export function distributeBoundedTotals(totalToSplit: number, capacities: number[]): number[] {
-  const safeTotal = Math.max(0, Math.floor(totalToSplit));
-  const totalCap = capacities.reduce((s, c) => s + Math.max(0, Math.floor(c)), 0);
-  if (safeTotal === 0 || totalCap === 0) return capacities.map(() => 0);
-
-  const boundedTotal = Math.min(safeTotal, totalCap);
-  const allocations = capacities.map((cap) => {
-    const c = Math.max(0, Math.floor(cap));
-    return Math.min(c, Math.floor((boundedTotal * c) / totalCap));
+  if (!Number.isFinite(totalToSplit) || !Number.isInteger(totalToSplit) || totalToSplit < 0) {
+    throw new BadRequestException('Split total must be a non-negative integer');
+  }
+  const cleanCaps = capacities.map((c) => {
+    if (!Number.isFinite(c) || !Number.isInteger(c) || c < 0) {
+      throw new BadRequestException('Split capacities must be non-negative integers');
+    }
+    return c;
   });
-  let remaining = boundedTotal - allocations.reduce((s, a) => s + a, 0);
+  const totalCap = cleanCaps.reduce((s, c) => s + c, 0);
+  if (totalToSplit > totalCap) {
+    throw new ConflictException(`Allocation total (${totalToSplit}) exceeds available capacity (${totalCap})`);
+  }
+  if (totalToSplit === 0 || cleanCaps.length === 0) {
+    return cleanCaps.map(() => 0);
+  }
 
-  const order = capacities
+  const allocations = cleanCaps.map((c) => Math.min(c, Math.floor((totalToSplit * c) / totalCap)));
+  let remaining = totalToSplit - allocations.reduce((s, a) => s + a, 0);
+
+  const order = cleanCaps
     .map((cap, idx) => ({
       idx,
-      cap: Math.max(0, Math.floor(cap)),
-      rem: (boundedTotal * Math.max(0, Math.floor(cap))) % totalCap,
+      cap,
+      rem: (totalToSplit * cap) % totalCap,
     }))
     .sort((a, b) => (b.rem !== a.rem ? b.rem - a.rem : b.cap - a.cap || a.idx - b.idx));
 
@@ -77,7 +87,85 @@ export function distributeBoundedTotals(totalToSplit: number, capacities: number
     }
     if (!allocatedInPass) break;
   }
+  const sum = allocations.reduce((s, a) => s + a, 0);
+  if (sum !== totalToSplit) {
+    throw new ConflictException(`Conservation invariant violated: allocated ${sum} vs expected ${totalToSplit}`);
+  }
   return allocations;
+}
+
+function parseScaledDecimal(value: string | number, decimalPlaces = 3): bigint {
+  const raw = typeof value === 'number' ? value.toFixed(decimalPlaces) : String(value).trim();
+  if (!/^\d+(?:\.\d+)?$/.test(raw)) {
+    throw new BadRequestException(`Invalid non-negative decimal quantity: ${value}`);
+  }
+  const [whole, frac = ''] = raw.split('.');
+  if (frac.length > decimalPlaces) {
+    throw new BadRequestException(`Quantity ${value} exceeds maximum ${decimalPlaces} decimal places`);
+  }
+  const paddedFrac = frac.padEnd(decimalPlaces, '0');
+  return BigInt(whole) * BigInt(10 ** decimalPlaces) + BigInt(paddedFrac);
+}
+
+/**
+ * Proportionally allocate a decimal material quantity (e.g. meters, kilograms, yards)
+ * across garment child weights using exact BigInt Hamilton Largest-Remainder rounding,
+ * preserving unit precision and exact conservation (sum === totalAmount).
+ */
+export function allocateProportionalDecimal(
+  totalAmount: string | number,
+  weights: number[],
+  decimalPlaces = 3,
+): number[] {
+  if (!Array.isArray(weights) || weights.length === 0) {
+    throw new BadRequestException('At least one split weight is required');
+  }
+  const cleanWeights = weights.map((w) => {
+    if (!Number.isFinite(w) || !Number.isInteger(w) || w <= 0) {
+      throw new BadRequestException('Split garment weights must be positive integers');
+    }
+    return BigInt(w);
+  });
+  const totalWeight = cleanWeights.reduce((s, w) => s + w, 0n);
+  if (totalWeight <= 0n) {
+    throw new BadRequestException('Total split weight must be positive');
+  }
+
+  const totalScaled = parseScaledDecimal(totalAmount, decimalPlaces);
+  if (totalScaled === 0n) {
+    return cleanWeights.map(() => 0);
+  }
+
+  const base = cleanWeights.map((w) => (totalScaled * w) / totalWeight);
+  let remaining = totalScaled - base.reduce((s, v) => s + v, 0n);
+
+  const order = cleanWeights
+    .map((w, idx) => ({
+      idx,
+      w,
+      rem: (totalScaled * w) % totalWeight,
+    }))
+    .sort((a, b) => {
+      if (b.rem !== a.rem) return b.rem > a.rem ? 1 : -1;
+      if (b.w !== a.w) return b.w > a.w ? 1 : -1;
+      return a.idx - b.idx;
+    });
+
+  let cursor = 0;
+  while (remaining > 0n) {
+    const target = order[cursor % order.length];
+    base[target.idx] += 1n;
+    remaining -= 1n;
+    cursor += 1;
+  }
+
+  const conserved = base.reduce((s, v) => s + v, 0n);
+  if (conserved !== totalScaled) {
+    throw new ConflictException('Material allocation conservation invariant failed');
+  }
+
+  const divisor = 10 ** decimalPlaces;
+  return base.map((v) => Number(v) / divisor);
 }
 
 export function optimizeCartonPlan(availableQty: number, maxPerCarton: number) {
@@ -678,13 +766,9 @@ export class Phase11OptimizationService {
       const childHandoverMatrix = handoverRows.map((hr) =>
         distributeBoundedTotals(Number(hr.qty), input.quantities),
       );
-      const childLotMatrix = lotRows.map((lr) => {
-        const milliShares = distributeBoundedTotals(
-          Math.round(Number(lr.allocated_quantity) * 1000),
-          input.quantities.map((q) => q * 1000),
-        );
-        return milliShares.map((m) => Number((m / 1000).toFixed(3)));
-      });
+      const childLotMatrix = lotRows.map((lr) =>
+        allocateProportionalDecimal(lr.allocated_quantity, input.quantities, 3),
+      );
 
       const qcInspectedShares = qb ? distributeBoundedTotals(qb.inspected, input.quantities) : [];
       const qcPassedShares = qb ? distributeBoundedTotals(qb.passed, qcInspectedShares) : [];

@@ -1,4 +1,5 @@
 import {
+  ConflictException,
   ForbiddenException,
   HttpException,
   HttpStatus,
@@ -463,25 +464,108 @@ export class AuthService {
     return { message: GENERIC_FORGOT_PASSWORD_MESSAGE };
   }
 
-  async completePasswordSetup(dto: CompletePasswordSetupDto) {
-    const admin = this.db.getSupabaseAdmin();
-    const { data, error } = await admin.auth.getUser(dto.accessToken);
-    const authUser = data?.user as
-      | { id?: string; email?: string; banned_until?: string | null }
-      | undefined;
-
-    if (error || !authUser?.id) {
+  private parseRecoveryOrInviteClaims(token: string): {
+    sub: string;
+    exp: number;
+    sessionId: string | null;
+    amrMethods: string[];
+  } {
+    const parts = token.split('.');
+    if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
       throw new UnauthorizedException({
         errorCode: 'ERR_INVALID_RECOVERY_TOKEN',
         message: 'This password setup or recovery link is invalid or has expired.',
       });
     }
 
+    let payload: Record<string, unknown>;
+    try {
+      payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as Record<string, unknown>;
+    } catch {
+      throw new UnauthorizedException({
+        errorCode: 'ERR_INVALID_RECOVERY_TOKEN',
+        message: 'This password setup or recovery link is invalid or has expired.',
+      });
+    }
+
+    const env = loadEnv();
+    if (env.supabaseUrl) {
+      const expectedIssuer = new URL('/auth/v1', env.supabaseUrl).href;
+      if (payload.iss !== expectedIssuer) {
+        throw new UnauthorizedException({
+          errorCode: 'ERR_INVALID_RECOVERY_TOKEN',
+          message: 'This password setup or recovery link is invalid or has expired.',
+        });
+      }
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const exp = typeof payload.exp === 'number' ? payload.exp : Number(payload.exp);
+    if (
+      payload.aud !== 'authenticated' ||
+      typeof payload.sub !== 'string' ||
+      !Number.isInteger(exp) ||
+      exp <= nowSec
+    ) {
+      throw new UnauthorizedException({
+        errorCode: 'ERR_INVALID_RECOVERY_TOKEN',
+        message: 'This password setup or recovery link is invalid or has expired.',
+      });
+    }
+
+    const amrRaw = Array.isArray(payload.amr) ? payload.amr : [];
+    const amrMethods = amrRaw
+      .map((entry) => (entry && typeof entry === 'object' ? String((entry as { method?: unknown }).method ?? '').toLowerCase() : ''))
+      .filter(Boolean);
+
+    const allowedMethods = new Set(['recovery', 'otp', 'invite', 'magiclink']);
+    if (amrMethods.length === 0 || !amrMethods.every((m) => allowedMethods.has(m))) {
+      throw new ForbiddenException({
+        errorCode: 'ERR_INVALID_RECOVERY_TOKEN',
+        message: 'Ordinary login sessions cannot be used for password setup or recovery. Use the link sent to your email.',
+      });
+    }
+
+    const sessionId = typeof payload.session_id === 'string' && payload.session_id.trim()
+      ? payload.session_id.trim()
+      : null;
+
+    return {
+      sub: payload.sub,
+      exp,
+      sessionId,
+      amrMethods,
+    };
+  }
+
+  async completePasswordSetup(dto: CompletePasswordSetupDto) {
+    const claims = this.parseRecoveryOrInviteClaims(dto.accessToken);
+    const admin = this.db.getSupabaseAdmin();
+    const { data, error } = await admin.auth.getUser(dto.accessToken);
+    const authUser = data?.user as
+      | { id?: string; email?: string; email_confirmed_at?: string | null; banned_until?: string | null }
+      | undefined;
+
+    if (error || !authUser?.id || authUser.id !== claims.sub) {
+      throw new UnauthorizedException({
+        errorCode: 'ERR_INVALID_RECOVERY_TOKEN',
+        message: 'This password setup or recovery link is invalid or has expired.',
+      });
+    }
+    const verifiedUserId = authUser.id;
+
     const isBanned = Boolean(authUser.banned_until && new Date(authUser.banned_until).getTime() > Date.now());
     if (isBanned) {
       throw new ForbiddenException({
         errorCode: 'ERR_ACCOUNT_INACTIVE',
         message: 'Account access is suspended. Contact your administrator.',
+      });
+    }
+
+    if (!authUser.email_confirmed_at) {
+      throw new ForbiddenException({
+        errorCode: 'ERR_EMAIL_UNVERIFIED',
+        message: 'Verify your email through the setup or recovery link before setting a password.',
       });
     }
 
@@ -493,86 +577,224 @@ export class AuthService {
       );
     }
 
-    const profileRes = await this.db.query<{
-      id: string;
-      organization_id: string;
-      employee_id: string;
-      name: string;
-      role_code: string;
-      account_status: string;
-    }>(
-      `SELECT id, organization_id, employee_id, name, role_code, account_status
-       FROM public.profiles WHERE id = $1`,
-      [authUser.id],
-    );
-    const profile = profileRes.rows[0];
-    if (!profile) {
-      throw new UnauthorizedException({
-        errorCode: 'ERR_PROFILE_NOT_FOUND',
-        message: 'Employee profile not found',
-      });
-    }
+    const tokenDigest = crypto.createHash('sha256').update(dto.accessToken).digest('hex');
+    const lockTtl = Math.max(300, claims.exp - Math.floor(Date.now() / 1000) + 86400);
+    const tokenLockKey = `sf:pwd_setup:token:${tokenDigest}`;
+    const sessionLockKey = claims.sessionId ? `sf:pwd_setup:session:${claims.sessionId}` : null;
 
-    if (profile.account_status !== 'active' && profile.account_status !== 'pending') {
-      throw new ForbiddenException({
-        errorCode: 'ERR_ACCOUNT_INACTIVE',
-        message: `Account status is ${profile.account_status}. Approval required.`,
-      });
-    }
+    const claimedToken =
+      typeof this.redis.acquireOneTimeKey === 'function'
+        ? await this.redis.acquireOneTimeKey(tokenLockKey, lockTtl)
+        : true;
+    const claimedSession =
+      claimedToken && sessionLockKey && typeof this.redis.acquireOneTimeKey === 'function'
+        ? await this.redis.acquireOneTimeKey(sessionLockKey, lockTtl)
+        : claimedToken;
 
-    if (profile.account_status === 'pending') {
-      const reqCheck = await this.db.query<{ status: string; approved_by: string | null }>(
-        `SELECT status, approved_by
-         FROM public.account_creation_requests
-         WHERE provisioned_profile_id = $1 AND approved_by IS NOT NULL
-         ORDER BY created_at DESC
-         LIMIT 1`,
-        [profile.id],
-      );
-      if (!reqCheck.rows.length || reqCheck.rows[0].status !== 'AWAITING_VERIFICATION') {
-        throw new ForbiddenException({
-          errorCode: 'ERR_ACCOUNT_INACTIVE',
-          message: 'Account approval is still pending. Complete approval before setting a password.',
-        });
+    if (!claimedToken || !claimedSession) {
+      if (claimedToken && !claimedSession && typeof this.redis.releaseOneTimeKey === 'function') {
+        await this.redis.releaseOneTimeKey(tokenLockKey);
       }
+      throw new ConflictException({
+        errorCode: 'ERR_RECOVERY_TOKEN_USED',
+        message: 'This setup or recovery link has already been used. Request a new link if needed.',
+      });
     }
 
-    const { error: updateError } = await admin.auth.admin.updateUserById(authUser.id, {
-      password: dto.password,
-      email_confirm: true,
-    });
-    if (updateError) {
-      throw new HttpException(
-        {
-          errorCode: 'ERR_PASSWORD_UPDATE_FAILED',
-          message: updateError.message || 'Unable to set password right now.',
-        },
-        HttpStatus.BAD_REQUEST,
-      );
+    let outcome: { profileId: string; accountActivated: boolean };
+    try {
+      outcome = await this.db.withTransaction(async (client) => {
+        const profileRes = await client.query<{
+          id: string;
+          organization_id: string;
+          employee_id: string;
+          name: string;
+          role_code: string;
+          account_status: string;
+        }>(
+          `SELECT id, organization_id, employee_id, name, role_code, account_status
+           FROM public.profiles WHERE id = $1 FOR UPDATE`,
+          [authUser.id],
+        );
+        const profile = profileRes.rows[0];
+        if (!profile) {
+          throw new UnauthorizedException({
+            errorCode: 'ERR_PROFILE_NOT_FOUND',
+            message: 'Employee profile not found',
+          });
+        }
+
+        const replayCheck = await client.query<{ exists: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM public.audit_logs
+             WHERE entity_id = $1
+               AND action = 'AUTH_PASSWORD_SETUP_COMPLETED'
+               AND result = 'success'
+               AND (
+                 new_values->>'tokenDigest' = $2
+                 OR ($3::text IS NOT NULL AND new_values->>'sessionId' = $3)
+               )
+           ) AS exists`,
+          [profile.id, tokenDigest, claims.sessionId],
+        );
+        if (replayCheck.rows[0]?.exists) {
+          throw new ConflictException({
+            errorCode: 'ERR_RECOVERY_TOKEN_USED',
+            message: 'This setup or recovery link has already been used. Request a new link if needed.',
+          });
+        }
+
+        if (profile.account_status !== 'active' && profile.account_status !== 'pending') {
+          throw new ForbiddenException({
+            errorCode: 'ERR_ACCOUNT_INACTIVE',
+            message: `Account status is ${profile.account_status}. Approval required.`,
+          });
+        }
+
+        const assignCheck = await client.query<{ id: string }>(
+          `SELECT ua.id
+           FROM public.user_assignments ua
+           JOIN public.factories f ON f.id = ua.factory_id AND f.is_active = TRUE
+           WHERE ua.profile_id = $1 AND ua.is_active = TRUE
+           LIMIT 1`,
+          [profile.id],
+        );
+        if (!assignCheck.rows.length) {
+          throw new ForbiddenException({
+            errorCode: 'ERR_ACCOUNT_INACTIVE',
+            message: 'No active factory assignment found for this account.',
+          });
+        }
+
+        let pendingReq: { id: string; factory_id: string; approved_by: string | null; status: string } | null = null;
+        if (profile.account_status === 'pending') {
+          const reqCheck = await client.query<{
+            id: string;
+            factory_id: string;
+            approved_by: string | null;
+            status: string;
+          }>(
+            `SELECT id, factory_id, approved_by, status
+             FROM public.account_creation_requests
+             WHERE provisioned_profile_id = $1 AND approved_by IS NOT NULL
+             ORDER BY created_at DESC
+             LIMIT 1
+             FOR UPDATE`,
+            [profile.id],
+          );
+          pendingReq = reqCheck.rows[0] ?? null;
+          if (!pendingReq || pendingReq.status !== 'AWAITING_VERIFICATION') {
+            throw new ForbiddenException({
+              errorCode: 'ERR_ACCOUNT_INACTIVE',
+              message: 'Account approval is still pending. Complete approval before setting a password.',
+            });
+          }
+        }
+
+        const { error: updateError } = await admin.auth.admin.updateUserById(verifiedUserId, {
+          password: dto.password,
+        });
+        if (updateError) {
+          throw new HttpException(
+            {
+              errorCode: 'ERR_PASSWORD_UPDATE_FAILED',
+              message: 'Unable to update password right now. Ensure it meets security requirements and request a fresh link if needed.',
+            },
+            HttpStatus.BAD_REQUEST,
+          );
+        }
+
+        let accountActivated = profile.account_status === 'active';
+        if (profile.account_status === 'pending' && pendingReq) {
+          await client.query(
+            `UPDATE public.profiles
+             SET account_status = 'active', updated_by = $2, updated_at = NOW()
+             WHERE id = $1`,
+            [profile.id, profile.id],
+          );
+          await client.query(
+            `UPDATE public.account_creation_requests
+             SET status = 'ACTIVE', activated_at = NOW()
+             WHERE id = $1`,
+            [pendingReq.id],
+          );
+          await this.audit.record(
+            {
+              organizationId: profile.organization_id,
+              factoryId: pendingReq.factory_id,
+              actorId: profile.id,
+              actorEmployeeId: profile.employee_id,
+              actorName: profile.name,
+              actorRole: profile.role_code,
+              action: 'ACCOUNT_ACTIVATED_ON_VERIFIED_LOGIN',
+              entityType: 'account_creation_request',
+              entityId: pendingReq.id,
+              previousValues: { accountStatus: 'pending', requestStatus: 'AWAITING_VERIFICATION' },
+              newValues: { accountStatus: 'active', requestStatus: 'ACTIVE', provisionedProfileId: profile.id },
+              result: 'success',
+            },
+            client,
+          );
+          if (this.outbox) {
+            await this.outbox.enqueueInTransaction(client, {
+              organizationId: profile.organization_id,
+              factoryId: pendingReq.factory_id,
+              eventType: 'ACCOUNT_ACTIVATED',
+              actorUserId: null,
+              entityType: 'account_creation_request',
+              entityId: pendingReq.id,
+              idempotencyKey: `ACCOUNT_ACTIVATED:${pendingReq.id}`,
+              payload: {
+                requestId: pendingReq.id,
+                provisionedProfileId: profile.id,
+                employeeId: profile.employee_id,
+                approvedBy: pendingReq.approved_by,
+              },
+            });
+          }
+          accountActivated = true;
+        }
+
+        await this.audit.record(
+          {
+            organizationId: profile.organization_id,
+            actorId: profile.id,
+            actorEmployeeId: profile.employee_id,
+            actorName: profile.name,
+            actorRole: profile.role_code,
+            action: 'AUTH_PASSWORD_SETUP_COMPLETED',
+            entityType: 'profile',
+            entityId: profile.id,
+            newValues: {
+              accountActivated,
+              tokenDigest,
+              sessionId: claims.sessionId,
+              authMethods: claims.amrMethods,
+            },
+            result: 'success',
+          },
+          client,
+        );
+
+        return { profileId: profile.id, accountActivated };
+      });
+    } catch (err) {
+      if (typeof this.redis.releaseOneTimeKey === 'function') {
+        await this.redis.releaseOneTimeKey(tokenLockKey);
+        if (sessionLockKey) await this.redis.releaseOneTimeKey(sessionLockKey);
+      }
+      throw err;
     }
 
-    let accountActivated = profile.account_status === 'active';
-    if (profile.account_status === 'pending') {
-      accountActivated = await this.tryFinalizeApprovedAccountOnVerifiedLogin(profile);
+    await admin.auth.admin.signOut?.(dto.accessToken, 'local').catch(() => {});
+    await this.redis.invalidateUserAuthCache(outcome.profileId);
+    if (outcome.accountActivated) {
+      this.outbox?.scheduleDrain();
     }
-
-    await this.redis.invalidateUserAuthCache(profile.id);
-    await this.audit.record({
-      organizationId: profile.organization_id,
-      actorId: profile.id,
-      actorEmployeeId: profile.employee_id,
-      actorName: profile.name,
-      actorRole: profile.role_code,
-      action: 'AUTH_PASSWORD_SETUP_COMPLETED',
-      entityType: 'profile',
-      entityId: profile.id,
-      newValues: { accountActivated },
-      result: 'success',
-    });
 
     return {
       updated: true,
-      accountActivated,
+      accountActivated: outcome.accountActivated,
       message: 'Password updated successfully. You can now sign in with your employee email and password.',
     };
   }

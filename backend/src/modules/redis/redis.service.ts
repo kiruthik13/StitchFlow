@@ -110,4 +110,38 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     existing.count += 1;
     return existing.count <= limit;
   }
+
+  /**
+   * Atomically claims a single-use token or session key via SET NX EX,
+   * with bounded in-memory fallback when Redis is unavailable.
+   */
+  async acquireOneTimeKey(key: string, ttlSeconds: number): Promise<boolean> {
+    const safeTtl = Math.max(60, Math.floor(ttlSeconds));
+    if (this.isAvailable() && this.client) {
+      try {
+        const res = await this.client.set(key, '1', 'EX', safeTtl, 'NX');
+        return res === 'OK';
+      } catch {
+        // Fall through to in-memory lock
+      }
+    }
+
+    const now = Date.now();
+    const existing = this.fallbackLimits.get(key);
+    if (existing && existing.resetAt > now) {
+      return false;
+    }
+    if (this.fallbackLimits.size > 5000) {
+      for (const [k, v] of this.fallbackLimits.entries()) {
+        if (v.resetAt <= now) this.fallbackLimits.delete(k);
+      }
+    }
+    this.fallbackLimits.set(key, { count: 1, resetAt: now + safeTtl * 1000 });
+    return true;
+  }
+
+  async releaseOneTimeKey(key: string): Promise<void> {
+    this.fallbackLimits.delete(key);
+    await this.del(key);
+  }
 }

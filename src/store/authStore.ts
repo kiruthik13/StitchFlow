@@ -93,6 +93,16 @@ interface AuthState {
 const AUTH_STORAGE_KEY = '@stitchflow_auth';
 const RECENT_LOGINS_KEY = '@stitchflow_recent_logins_v1';
 
+let ephemeralRecoveryLink: string | null = null;
+export function setPendingRecoveryDeepLink(url: string | null): void {
+  ephemeralRecoveryLink = url;
+}
+export function consumePendingRecoveryDeepLink(): string | null {
+  const val = ephemeralRecoveryLink;
+  ephemeralRecoveryLink = null;
+  return val;
+}
+
 export interface RecentLoginEntry {
   email: string;
   name: string;
