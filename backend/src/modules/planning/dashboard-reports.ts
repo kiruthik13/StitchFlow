@@ -4,11 +4,27 @@ import { IsDateString, IsOptional, Matches } from 'class-validator';
 import { CurrentUser } from '../../common/decorators/auth.decorators';
 import { FactoryScopeGuard } from '../../common/guards/factory-scope.guard';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
-import { buildExcelXml, buildPdfBuffer } from '../../common/utilities/document-export';
+import { buildExcelXml } from '../../common/utilities/document-export';
+import { formatReportDate, renderEnterprisePdf } from '../../common/utilities/enterprise-pdf-renderer';
 import { buildXlsxBuffer } from '../../common/utilities/xlsx-builder';
 import { DatabaseService } from '../../database/database.service';
 import { JobListQuery } from '../jobs/jobs.dto';
 import { factoryScope, jobReadScope, jobScopeParams } from '../jobs/jobs.service';
+import {
+  buildExecutiveJobsReportSpec,
+  buildOperatorReportSpec,
+  buildPackingStaffReportSpec,
+  buildQcInspectorReportSpec,
+  buildStoreDispatchReportSpec,
+  buildSupervisorReportSpec,
+  DashboardSummaryMetrics,
+  DispatchManifestRecord,
+  JobReportRecord,
+  OperatorEventRecord,
+  PackingCartonRecord,
+  ReportContextInfo,
+  SupervisorBundleRecord,
+} from './enterprise-report-builder';
 
 class ReportQuery extends JobListQuery {
   @IsOptional()
@@ -266,6 +282,166 @@ export class DashboardService {
     };
   }
 
+  private async resolveReportContext(user: AuthenticatedUser, query: ReportQuery): Promise<ReportContextInfo> {
+    const orgRes = await this.db.query<{ name: string }>(
+      `SELECT name FROM public.organizations WHERE id = $1 LIMIT 1`,
+      [user.organizationId],
+    );
+    const facRes = await this.db.query<{ id: string; name: string }>(
+      `SELECT f.id, f.name
+       FROM public.factories f
+       WHERE ${factoryScope} AND ($4::uuid IS NULL OR f.id = $4)
+       ORDER BY f.name ASC`,
+      [...jobScopeParams(user), query.factoryId ?? null],
+    );
+
+    const organizationName = orgRes.rows[0]?.name || 'StitchFlow Organization';
+    const factoryNames = facRes.rows.map((f) => f.name);
+    const factoryScopeLabel =
+      factoryNames.length === 0
+        ? 'No Authorized Factories'
+        : factoryNames.length <= 2
+        ? factoryNames.join(', ')
+        : `${factoryNames[0]}, ${factoryNames[1]} (+${factoryNames.length - 2} more)`;
+
+    let reportingPeriod = 'All Active & Historical Dates';
+    if (query.targetFrom && query.targetTo) {
+      reportingPeriod = `${formatReportDate(query.targetFrom)} – ${formatReportDate(query.targetTo)}`;
+    } else if (query.targetFrom) {
+      reportingPeriod = `From ${formatReportDate(query.targetFrom)}`;
+    } else if (query.targetTo) {
+      reportingPeriod = `Through ${formatReportDate(query.targetTo)}`;
+    }
+
+    return {
+      user,
+      organizationName,
+      factoryScope: factoryScopeLabel,
+      reportingPeriod,
+      generatedAt: new Date(),
+    };
+  }
+
+  private async allScopedJobsForPdf(user: AuthenticatedUser, query: ReportQuery): Promise<JobReportRecord[]> {
+    const { rows } = await this.db.query<JobReportRecord>(
+      `WITH scoped AS (${scopedJobRows} AND ($5::uuid IS NULL OR j.id > $5) ORDER BY j.target_date ASC, j.job_code ASC LIMIT 5000)
+       ${dashboardMetrics} ORDER BY j.target_date ASC, j.job_code ASC`,
+      this.params(user, query),
+    );
+    return rows;
+  }
+
+  async jobsPdf(user: AuthenticatedUser, query: ReportQuery): Promise<Buffer> {
+    const [ctx, summaryMetrics, allJobs] = await Promise.all([
+      this.resolveReportContext(user, query),
+      this.summary(user, query),
+      this.allScopedJobsForPdf(user, query),
+    ]);
+    const variant = user.role === 'md' ? 'md' : user.role === 'factory-manager' ? 'factory-manager' : 'jobs';
+    const spec = buildExecutiveJobsReportSpec(ctx, summaryMetrics as unknown as DashboardSummaryMetrics, allJobs, variant);
+    return renderEnterprisePdf(spec);
+  }
+
+  async roleExportPdf(user: AuthenticatedUser, query: ReportQuery): Promise<Buffer> {
+    const ctx = await this.resolveReportContext(user, query);
+
+    if (user.role === 'supervisor') {
+      const { rows } = await this.db.query<SupervisorBundleRecord>(
+        `SELECT b.barcode, j.job_code, l.name AS line_name, b.size, b.color, b.quantity,
+                COALESCE(q.inspected, 0)::integer AS inspected,
+                COALESCE(q.passed, 0)::integer AS passed,
+                COALESCE(q.rework, 0)::integer AS rework,
+                COALESCE(q.rejected, 0)::integer AS rejected,
+                COALESCE(q.released, 0)::integer AS released
+         FROM public.bundles b
+         JOIN public.jobs j ON j.id = b.job_id
+         JOIN public.factories f ON f.id = j.factory_id
+         LEFT JOIN public.lines l ON l.id = j.line_id
+         LEFT JOIN public.bundle_quality_balances q ON q.bundle_id = b.id
+         WHERE ${jobReadScope} AND b.status = 'active' AND ($4::uuid IS NULL OR j.factory_id = $4)
+         ORDER BY b.created_at DESC LIMIT 2000`,
+        [...jobScopeParams(user), query.factoryId ?? null],
+      );
+      return renderEnterprisePdf(buildSupervisorReportSpec(ctx, rows));
+    }
+
+    if (user.role === 'operator') {
+      const { rows } = await this.db.query<OperatorEventRecord>(
+        `SELECT b.barcode, j.job_code, l.name AS line_name, s.stage_code, e.quantity, e.created_at::text AS completed_at
+         FROM public.bundle_stage_events e
+         JOIN public.bundles b ON b.id = e.bundle_id
+         JOIN public.jobs j ON j.id = b.job_id
+         JOIN public.job_route_steps s ON s.id = e.step_id
+         LEFT JOIN public.lines l ON l.id = j.line_id
+         WHERE e.actor_id = $1 AND b.status = 'active' AND ($2::uuid IS NULL OR j.factory_id = $2)
+         ORDER BY e.created_at DESC LIMIT 2000`,
+        [user.id, query.factoryId ?? null],
+      );
+      return renderEnterprisePdf(buildOperatorReportSpec(ctx, rows));
+    }
+
+    if (user.role === 'qc-inspector') {
+      const { rows } = await this.db.query<SupervisorBundleRecord>(
+        `SELECT b.barcode, j.job_code, b.size, b.color, b.quantity,
+                COALESCE(q.inspected, 0)::integer AS inspected,
+                COALESCE(q.passed, 0)::integer AS passed,
+                COALESCE(q.rework, 0)::integer AS rework,
+                COALESCE(q.rejected, 0)::integer AS rejected,
+                COALESCE(q.released, 0)::integer AS released
+         FROM public.bundles b
+         JOIN public.jobs j ON j.id = b.job_id
+         JOIN public.factories f ON f.id = j.factory_id
+         LEFT JOIN public.bundle_quality_balances q ON q.bundle_id = b.id
+         WHERE ${jobReadScope} AND b.status = 'active' AND ($4::uuid IS NULL OR j.factory_id = $4)
+         ORDER BY b.created_at DESC LIMIT 2000`,
+        [...jobScopeParams(user), query.factoryId ?? null],
+      );
+      return renderEnterprisePdf(buildQcInspectorReportSpec(ctx, rows));
+    }
+
+    if (user.role === 'store-dispatch') {
+      const { rows } = await this.db.query<DispatchManifestRecord>(
+        `SELECT m.carrier, m.vehicle, m.seal, m.destination,
+                (SELECT COUNT(*)::integer FROM public.shipment_manifest_cartons mc WHERE mc.manifest_id = m.id) AS cartons,
+                (SELECT COALESCE(SUM(c.quantity),0)::integer FROM public.shipment_manifest_cartons mc
+                 JOIN public.bundle_cartons c ON c.id = mc.carton_id WHERE mc.manifest_id = m.id) AS quantity,
+                m.approved_at::text AS approved_at, m.dispatched_at::text AS dispatched_at, m.gate_pass
+         FROM public.shipment_manifests m
+         JOIN public.factories f ON f.id = m.factory_id
+         WHERE ${factoryScope} AND ($4::uuid IS NULL OR f.id = $4)
+         ORDER BY m.created_at DESC LIMIT 2000`,
+        [...jobScopeParams(user), query.factoryId ?? null],
+      );
+      return renderEnterprisePdf(buildStoreDispatchReportSpec(ctx, rows));
+    }
+
+    if (user.role === 'packing-staff') {
+      const { rows } = await this.db.query<PackingCartonRecord>(
+        `SELECT c.barcode, j.job_code, b.size, b.color, c.quantity,
+                r.received_at::text AS received_at, d.dispatched_at::text AS dispatched_at, d.gate_pass
+         FROM public.bundle_cartons c
+         JOIN public.bundles b ON b.id = c.bundle_id
+         JOIN public.jobs j ON j.id = b.job_id
+         JOIN public.factories f ON f.id = j.factory_id
+         LEFT JOIN public.carton_store_receipts r ON r.carton_id = c.id
+         LEFT JOIN public.carton_dispatch d ON d.carton_id = c.id
+         WHERE ${factoryScope} AND ($4::uuid IS NULL OR f.id = $4)
+         ORDER BY c.created_at DESC LIMIT 2000`,
+        [...jobScopeParams(user), query.factoryId ?? null],
+      );
+      return renderEnterprisePdf(buildPackingStaffReportSpec(ctx, rows));
+    }
+
+    const [summaryMetrics, allJobs] = await Promise.all([
+      this.summary(user, query),
+      this.allScopedJobsForPdf(user, query),
+    ]);
+    const variant = user.role === 'md' ? 'md' : 'factory-manager';
+    return renderEnterprisePdf(
+      buildExecutiveJobsReportSpec(ctx, summaryMetrics as unknown as DashboardSummaryMetrics, allJobs, variant),
+    );
+  }
+
   private params(user: AuthenticatedUser, query: ReportQuery) {
     if (query.targetFrom && query.targetTo && query.targetFrom > query.targetTo) {
       throw new BadRequestException('Target date range is reversed');
@@ -293,9 +469,7 @@ export class DashboardController {
   @Get('reports/jobs.pdf')
   @Header('Content-Type', 'application/pdf')
   async exportPdf(@CurrentUser() user: AuthenticatedUser, @Query() query: ReportQuery) {
-    const jobs = await this.dashboard.jobs(user, query);
-    const lines = jobs.map(j => `${j.job_code} | ${j.factory_name} | ${j.status} | Order ${j.order_quantity} | Cut ${j.cut} | Packed ${j.packed} | Dispatched ${j.dispatched}`);
-    const pdf = buildPdfBuffer('StitchFlow Jobs Production Report', lines.length ? lines : ['No jobs found for filter']);
+    const pdf = await this.dashboard.jobsPdf(user, query);
     return new StreamableFile(pdf, { disposition: 'attachment; filename="stitchflow-jobs-report.pdf"' });
   }
 
@@ -319,11 +493,7 @@ export class DashboardController {
   @Get('reports/role-export.pdf')
   @Header('Content-Type', 'application/pdf')
   async roleExportPdf(@CurrentUser() user: AuthenticatedUser, @Query() query: ReportQuery) {
-    const doc = await this.dashboard.roleExport(user, query);
-    const lines = doc.rows.length
-      ? doc.summaryText.split('\n').slice(1)
-      : [`Role: ${doc.role.toUpperCase()}`, `Employee: ${doc.userName} (${doc.employeeId})`, 'No records found for this role.'];
-    const pdf = buildPdfBuffer(doc.title, lines);
+    const pdf = await this.dashboard.roleExportPdf(user, query);
     return new StreamableFile(pdf, { disposition: `attachment; filename="stitchflow-${user.role}-report.pdf"` });
   }
 
