@@ -32,8 +32,8 @@ export function StockMovementView({ mode }: { mode: 'input-in' | 'input-out' | '
   const titles: Record<string, { title: string; subtitle: string; source: string; dest: string }> = {
     'input-in': { title: 'Raw Material Goods Inward', subtitle: 'Receive fabric/trims into store', source: 'Supplier / Mill', dest: 'Main Store' },
     'input-out': { title: 'Issue Inputs to Production', subtitle: 'Dispatch materials to cutting/lines', source: 'Main Store', dest: 'Cutting Bay / Line 1' },
-    'output-in': { title: 'Receive Output in Store', subtitle: 'Receive finished cartons from packing', source: 'Packing Department', dest: 'Finished Goods Bay' },
-    'output-out': { title: 'Finished Goods Dispatch Out', subtitle: 'Ship packed orders to buyer freight', source: 'Finished Goods Bay', dest: 'Buyer Logistic Hub' },
+    'output-in': { title: 'Receive Cut Stock in Store', subtitle: 'Receive cut bundles from cutting section', source: 'Cutting Section', dest: 'Cut Stock Store' },
+    'output-out': { title: 'Issue Cut Stock to Line', subtitle: 'Issue stored cut bundles to sewing line', source: 'Cut Stock Store', dest: 'Sewing Line' },
   };
 
   const config = titles[mode] || titles['input-in'];
@@ -106,7 +106,9 @@ export function StockMovementView({ mode }: { mode: 'input-in' | 'input-out' | '
     },
     onSuccess: () => {
       invalidateOperationalFlow(queryClient);
-      queryClient.invalidateQueries({ queryKey: ['cut-stock-handovers'] });
+      void queryClient.invalidateQueries({ queryKey: ['cut-stock'] });
+      void queryClient.invalidateQueries({ queryKey: ['raw-stock'] });
+      void queryClient.invalidateQueries({ queryKey: ['cut-stock-handovers'] });
       const unitLabel = isRawMode ? activeMaterial?.baseUnit ?? 'units' : 'pcs';
       const details = [
         { label: 'Operation', value: config.title },

@@ -1,5 +1,5 @@
-import React, { useCallback, useState } from 'react';
-import { useFocusEffect } from 'expo-router';
+import React, { useCallback, useMemo, useState } from 'react';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { ScrollView, View } from 'react-native';
 import { showActionFeedback, showConfirmSheet, showSuccessWithShare } from '../../store/actionFeedbackStore';
 import { useTranslation } from 'react-i18next';
@@ -9,14 +9,22 @@ import { AppCard } from '../../design-system/components/AppCard';
 import { AppInput } from '../../design-system/components/AppInput';
 import { AppText } from '../../design-system/components/AppText';
 import { spacing } from '../../design-system/tokens/spacing';
-import { apiRequest } from '../../services/api/apiClient';
+import { ApiError, apiRequest } from '../../services/api/apiClient';
+import { invalidateOperationalFlow } from '../../services/api/useFactoryUpdates';
 import { classifyResolutionError, recordScannerDiagnostic } from '../../services/barcode/scanDiagnostics';
 import { useAuthStore } from '../../store/authStore';
 
 interface Option { id: string; name: string; isActive?: boolean }
-interface BundleLookup { id: string; bundleCode: string; requestId: string }
+interface BundleLookup {
+  id: string;
+  bundleCode: string;
+  requestId: string;
+  entityType?: 'bundle' | 'carton' | 'job' | 'location';
+}
 interface Handover {
   id: string;
+  bundle_id: string;
+  location_id: string;
   direction: 'output-in' | 'output-out';
   status: 'pending' | 'received' | 'rejected';
   quantity: number;
@@ -27,8 +35,27 @@ interface Handover {
   returnApprovedAt: string | null;
 }
 
+function createUuidV4(): string {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
+    const r = (Math.random() * 16) | 0;
+    const v = ch === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function showCutStockError(err: unknown, t: (k: string) => string) {
+  const isClientErr = err instanceof ApiError && err.statusCode >= 400 && err.statusCode < 500;
+  const message = err instanceof ApiError && err.message ? err.message : t('errors:serverError');
+  showActionFeedback({
+    tone: 'error',
+    title: isClientErr ? t('errors:validationError') : t('errors:serverError'),
+    message,
+  });
+}
+
 export function CutStockView({ mode }: { mode: 'output-in' | 'output-out' }) {
   const { t } = useTranslation(['common', 'inventory', 'errors', 'production']);
+  const router = useRouter();
   const user = useAuthStore(state => state.user);
   const queryClient = useQueryClient();
   const factory = user?.factoryId ?? '';
@@ -67,9 +94,15 @@ export function CutStockView({ mode }: { mode: 'output-in' | 'output-out' }) {
     queryFn: () => apiRequest<Handover[]>(`/inventory/cut-stock/handovers?factoryId=${encodeURIComponent(factory)}`),
   });
   const lookup = useMutation({
-    mutationFn: () => apiRequest<BundleLookup>('/barcodes/resolve', {
-      method: 'POST', body: JSON.stringify({ barcode: barcode.trim() }),
-    }),
+    mutationFn: async () => {
+      const resolved = await apiRequest<BundleLookup>('/barcodes/resolve', {
+        method: 'POST', body: JSON.stringify({ barcode: barcode.trim() }),
+      });
+      if (resolved.entityType && resolved.entityType !== 'bundle') {
+        throw new ApiError(400, 'INVALID_ENTITY_TYPE', 'Please scan or select a Bundle barcode');
+      }
+      return { ...resolved, requestId: createUuidV4() };
+    },
     onSuccess: setBundle,
     onError: (err) => {
       const classified = classifyResolutionError(err);
@@ -101,6 +134,7 @@ export function CutStockView({ mode }: { mode: 'output-in' | 'output-out' }) {
       setBarcode('');
       setQuantity('');
       void queryClient.invalidateQueries({ queryKey: key });
+      invalidateOperationalFlow(queryClient);
       const details = [
         { label: 'Bundle', value: selected.bundleCode },
         { label: t('common:quantity'), value: sentQty },
@@ -119,7 +153,7 @@ export function CutStockView({ mode }: { mode: 'output-in' | 'output-out' }) {
         },
       });
     },
-    onError: () => showActionFeedback({ tone: 'error', title: t('errors:serverError'), message: t('errors:serverError') }),
+    onError: (err) => showCutStockError(err, t),
   });
   const decide = useMutation({
     mutationFn: ({ id, status, actualQuantity }: { id: string; status: 'received' | 'rejected'; actualQuantity: number }) =>
@@ -131,8 +165,9 @@ export function CutStockView({ mode }: { mode: 'output-in' | 'output-out' }) {
       setReason('');
       setActual('');
       void queryClient.invalidateQueries({ queryKey: key });
+      invalidateOperationalFlow(queryClient);
     },
-    onError: () => showActionFeedback({ tone: 'error', title: t('errors:serverError'), message: t('errors:serverError') }),
+    onError: (err) => showCutStockError(err, t),
   });
 
   const resolve = useMutation({
@@ -145,9 +180,26 @@ export function CutStockView({ mode }: { mode: 'output-in' | 'output-out' }) {
       setActual('');
       setReason('');
       void queryClient.invalidateQueries({ queryKey: key });
+      invalidateOperationalFlow(queryClient);
     },
-    onError: () => showActionFeedback({ tone: 'error', title: t('errors:serverError'), message: t('errors:serverError') }),
+    onError: (err) => showCutStockError(err, t),
   });
+
+  const availableCutStock = useMemo(() => {
+    if (mode !== 'output-out' || !handovers.data?.length) return [];
+    const map = new Map<string, { bundleId: string; bundleCode: string; locationId: string; balance: number }>();
+    for (const h of handovers.data) {
+      const k = `${h.bundle_id}:${h.location_id}`;
+      const cur = map.get(k) ?? { bundleId: h.bundle_id, bundleCode: h.bundleCode, locationId: h.location_id, balance: 0 };
+      if (h.direction === 'output-in' && h.status === 'received') {
+        cur.balance += h.quantity;
+      } else if (h.direction === 'output-out' && !h.returnApprovedAt) {
+        cur.balance -= h.quantity;
+      }
+      map.set(k, cur);
+    }
+    return Array.from(map.values()).filter((item) => item.balance > 0);
+  }, [handovers.data, mode]);
 
   const canReceive = (item: Handover) => item.sender_id !== user?.id &&
     (mode === 'output-in' ? user?.role === 'store-dispatch' : user?.role === 'operator');
@@ -156,8 +208,38 @@ export function CutStockView({ mode }: { mode: 'output-in' | 'output-out' }) {
   return (
     <ScrollView contentContainerStyle={{ padding: spacing[4], gap: spacing[3] }}>
       {canSend && <AppCard padding={spacing[4]}>
+        {mode === 'output-out' && availableCutStock.length > 0 && (
+          <View style={{ marginBottom: spacing[3], gap: spacing[1] }}>
+            <AppText variant="label">{t('inventory:availableCutStock', { defaultValue: 'Available Cut Stock Bundles' })}</AppText>
+            {availableCutStock.map((item) => {
+              const locName = source.data?.locations.find((l) => l.id === item.locationId)?.name ?? 'Store';
+              const isSelected = bundle?.id === item.bundleId && locationId === item.locationId;
+              return (
+                <AppButton
+                  key={`${item.bundleId}:${item.locationId}`}
+                  title={`${item.bundleCode} · ${locName} (${item.balance} pcs)`}
+                  variant={isSelected ? 'primary' : 'outline'}
+                  size="sm"
+                  onPress={() => {
+                    setBarcode(item.bundleCode);
+                    setBundle({ id: item.bundleId, bundleCode: item.bundleCode, requestId: createUuidV4() });
+                    setLocation(item.locationId);
+                    setQuantity(String(item.balance));
+                  }}
+                />
+              );
+            })}
+          </View>
+        )}
         <AppInput label={t('common:scanBarcode')} value={barcode} onChangeText={value => { setBarcode(value); setBundle(null); }} />
-        <AppButton title={t('common:search')} onPress={() => lookup.mutate()} disabled={lookup.isPending || !barcode.trim()} />
+        <View style={{ flexDirection: 'row', gap: spacing[2] }}>
+          <View style={{ flex: 1 }}>
+            <AppButton title={t('common:search')} onPress={() => lookup.mutate()} disabled={lookup.isPending || !barcode.trim()} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <AppButton title={t('common:scan', { defaultValue: 'Camera Scan' })} variant="outline" onPress={() => router.push('/(app)/(tabs)/scan')} />
+          </View>
+        </View>
         {bundle && <AppText variant="code">{bundle.bundleCode}</AppText>}
         {source.isError && <AppButton title={t('common:refresh')} onPress={() => void source.refetch()} />}
         <AppText variant="label">{t('inventory:cutStockLocation')}</AppText>
