@@ -32,7 +32,7 @@ function escapeXml(value: string): string {
     .replace(/'/g, '&apos;');
 }
 
-function buildDemoExcelXml(
+export function buildDemoExcelXml(
   sheetName: string,
   headers: string[],
   rows: Array<Array<string | number>>,
@@ -132,7 +132,7 @@ function buildDemoRoleExport(role: UserRole, userName: string, employeeId: strin
   };
 }
 
-function triggerWebDownload(filename: string, content: BlobPart, mimeType: string) {
+export function triggerWebDownload(filename: string, content: BlobPart, mimeType: string) {
   if (typeof document === 'undefined' || typeof URL === 'undefined') return;
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
@@ -218,7 +218,7 @@ function buildDemoPdfContent(title: string, lines: string[]): string {
   return body + xref + trailer;
 }
 
-async function shareFileOnDevice(
+export async function shareFileOnDevice(
   fileUri: string,
   mimeType: string,
   dialogTitle: string,

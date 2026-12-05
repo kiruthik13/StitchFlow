@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { View, ScrollView, StyleSheet, Alert, TouchableOpacity } from 'react-native';
+import { View, ScrollView, StyleSheet, TouchableOpacity } from 'react-native';
+import { showActionFeedback, showSuccessWithShare } from '../../../src/store/actionFeedbackStore';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -103,17 +104,37 @@ export default function CreateCartonScreen() {
       });
     },
     onSuccess: (created) => {
+      const packedQty = Math.min(Math.max(1, liveQty), maxPackable);
       setRequestId(createUuidV4());
       invalidateOperationalFlow(queryClient);
-      Alert.alert(
-        t('packing:cartonCreation'),
-        `Carton ${created.barcode} created (${formatQuantity(Math.min(Math.max(1, liveQty), maxPackable))}).`,
-        [{ text: t('common:confirm'), onPress: () => router.replace(`/(app)/cartons/${created.id}`) }],
-      );
+      const details = [
+        { label: 'Carton Barcode', value: created.barcode },
+        { label: 'Job Code', value: activeBundle?.jobCode ?? '-' },
+        { label: 'Size / Color', value: `${activeBundle?.size ?? '-'} · ${activeBundle?.color ?? '-'}` },
+        { label: 'Packed Quantity', value: formatQuantity(packedQty) },
+      ];
+      showSuccessWithShare({
+        title: t('packing:cartonCreation'),
+        message: `Carton ${created.barcode} created (${formatQuantity(packedQty)}).`,
+        details,
+        shareRecord: {
+          title: t('packing:cartonCreation'),
+          subtitle: 'Packed Carton Record',
+          category: 'Packing Carton',
+          referenceId: created.barcode,
+          status: 'Sealed',
+          rows: details,
+        },
+        onClose: () => router.replace(`/(app)/cartons/${created.id}`),
+      });
     },
     onError: (err: Error) => {
       const isConflict = err instanceof ApiError && err.statusCode >= 400 && err.statusCode < 500;
-      Alert.alert(isConflict ? t('errors:validationError') : t('errors:serverError'), err.message);
+      showActionFeedback({
+        tone: 'error',
+        title: isConflict ? t('errors:validationError') : t('errors:serverError'),
+        message: err.message,
+      });
     },
   });
 
@@ -246,11 +267,27 @@ export default function CreateCartonScreen() {
       packedBy: 'Anitha Raj',
     });
 
-    Alert.alert(
-      t('packing:cartonCreation'),
-      `${newCarton.cartonCode} · ${formatQuantity(quantity)}`,
-      [{ text: t('common:confirm'), onPress: () => router.replace(`/(app)/cartons/${newCarton.id}`) }],
-    );
+    const details = [
+      { label: 'Carton Code', value: newCarton.cartonCode },
+      { label: 'Job Code', value: selectedJob.jobCode },
+      { label: 'Style', value: selectedJob.styleName },
+      { label: 'Size / Color', value: `${selectedSize} · ${selectedColor}` },
+      { label: 'Quantity', value: formatQuantity(quantity) },
+    ];
+    showSuccessWithShare({
+      title: t('packing:cartonCreation'),
+      message: `${newCarton.cartonCode} created (${formatQuantity(quantity)}).`,
+      details,
+      shareRecord: {
+        title: t('packing:cartonCreation'),
+        subtitle: 'Packed Carton Record',
+        category: 'Packing Carton',
+        referenceId: newCarton.cartonCode,
+        status: 'Open',
+        rows: details,
+      },
+      onClose: () => router.replace(`/(app)/cartons/${newCarton.id}`),
+    });
   };
 
   return (

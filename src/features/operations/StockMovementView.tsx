@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { View, ScrollView, StyleSheet, Alert, TouchableOpacity, ActivityIndicator } from 'react-native';
+import { View, ScrollView, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
+import { showActionFeedback, showSuccessWithShare } from '../../store/actionFeedbackStore';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -106,26 +107,60 @@ export function StockMovementView({ mode }: { mode: 'input-in' | 'input-out' | '
     onSuccess: () => {
       invalidateOperationalFlow(queryClient);
       queryClient.invalidateQueries({ queryKey: ['cut-stock-handovers'] });
-      Alert.alert(
-        `${config.title} Successful`,
-        `Saved ${qty} ${isRawMode ? activeMaterial?.baseUnit ?? 'units' : 'pcs'} to server.`,
-        [{ text: 'OK', onPress: () => router.back() }],
-      );
+      const unitLabel = isRawMode ? activeMaterial?.baseUnit ?? 'units' : 'pcs';
+      const details = [
+        { label: 'Operation', value: config.title },
+        { label: 'Quantity', value: `${qty} ${unitLabel}` },
+        ...(activeBundle ? [{ label: 'Bundle', value: activeBundle.bundleCode }] : []),
+        ...(activeLoc ? [{ label: 'Location', value: activeLoc.name }] : []),
+      ];
+      showSuccessWithShare({
+        title: `${config.title} Successful`,
+        message: `Saved ${qty} ${unitLabel} to server.`,
+        details,
+        shareRecord: {
+          title: `${config.title} Receipt`,
+          category: 'Stock Movement',
+          referenceId: activeBundle?.bundleCode ?? activeMaterial?.sku ?? 'STOCK',
+          status: 'Completed',
+          rows: details,
+        },
+        onClose: () => router.back(),
+      });
     },
     onError: (err: Error) => {
       const isClientErr = err instanceof ApiError && err.statusCode >= 400 && err.statusCode < 500;
-      Alert.alert(isClientErr ? t('errors:validationError') : t('errors:serverError'), err.message);
+      showActionFeedback({
+        tone: 'error',
+        title: isClientErr ? t('errors:validationError') : t('errors:serverError'),
+        message: err.message,
+      });
     },
   });
 
   const handleSubmit = () => {
     if (isDemoMode) {
       const demoItem = STOCK_ITEMS[0];
-      Alert.alert(
-        `${config.title} Successful`,
-        `Recorded movement of ${qty} ${demoItem.unit} of ${demoItem.name} from ${config.source} to ${config.dest}. Reference: ${referenceDoc}.`,
-        [{ text: 'OK', onPress: () => router.back() }]
-      );
+      const details = [
+        { label: 'Item', value: demoItem.name },
+        { label: 'Quantity', value: `${qty} ${demoItem.unit}` },
+        { label: 'From', value: config.source },
+        { label: 'To', value: config.dest },
+        { label: 'Reference', value: referenceDoc },
+      ];
+      showSuccessWithShare({
+        title: `${config.title} Successful`,
+        message: `Recorded movement of ${qty} ${demoItem.unit} of ${demoItem.name}.`,
+        details,
+        shareRecord: {
+          title: `${config.title} Receipt`,
+          category: 'Stock Movement',
+          referenceId: referenceDoc,
+          status: 'Completed',
+          rows: details,
+        },
+        onClose: () => router.back(),
+      });
       return;
     }
     mutation.mutate();

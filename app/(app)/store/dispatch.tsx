@@ -1,7 +1,8 @@
 import React, { useCallback, useState } from 'react';
-import { View, ScrollView, StyleSheet, Alert } from 'react-native';
+import { View, ScrollView, StyleSheet } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '../../../src/store/authStore';
+import { showActionFeedback, showConfirmSheet, showSuccessWithShare } from '../../../src/store/actionFeedbackStore';
 import { ManifestCarton, ShipmentsPanel } from '../../../src/features/operations/ShipmentsPanel';
 import { ApiError, apiRequest } from '../../../src/services/api/apiClient';
 import { invalidateOperationalFlow } from '../../../src/services/api/useFactoryUpdates';
@@ -59,12 +60,43 @@ export default function DispatchScreen() {
     refetchIntervalInBackground: false,
   });
   const update = useMutation({
-    mutationFn: ({ id, action }: { id: string; action: 'receive' | 'approve' | 'execute' }) =>
+    mutationFn: ({ id, action }: { id: string; action: 'receive' | 'approve' | 'execute'; carton?: LiveCarton }) =>
       apiRequest(`/dispatch/cartons/${id}/${action}`, { method: 'POST' }),
-    onSuccess: () => invalidateOperationalFlow(queryClient),
+    onSuccess: (_res, vars) => {
+      invalidateOperationalFlow(queryClient);
+      const label =
+        vars.action === 'receive'
+          ? t('inventory:receiveFinishedCarton')
+          : vars.action === 'approve'
+          ? t('inventory:approveCartonDispatch')
+          : t('inventory:executeShipment');
+      const details = [
+        { label: t('packing:cartonCode', { defaultValue: 'Carton' }), value: vars.carton?.barcode ?? vars.id },
+        ...(vars.carton?.jobCode ? [{ label: t('common:job'), value: vars.carton.jobCode }] : []),
+        ...(vars.carton?.quantity ? [{ label: t('common:quantity'), value: formatQuantity(vars.carton.quantity) }] : []),
+        { label: t('common:status'), value: label },
+      ];
+      showSuccessWithShare({
+        title: label,
+        message: `${vars.carton?.barcode ?? vars.id} updated successfully.`,
+        details,
+        shareRecord: {
+          title: label,
+          subtitle: 'Finished Goods Store Operation',
+          category: 'Finished Goods',
+          referenceId: vars.carton?.barcode ?? vars.id,
+          status: label,
+          rows: details,
+        },
+      });
+    },
     onError: (err: Error) => {
       const isClientErr = err instanceof ApiError && err.statusCode >= 400 && err.statusCode < 500;
-      Alert.alert(isClientErr ? t('errors:validationError') : t('errors:serverError'), err.message);
+      showActionFeedback({
+        tone: 'error',
+        title: isClientErr ? t('errors:validationError') : t('errors:serverError'),
+        message: err.message,
+      });
     },
   });
 
@@ -76,11 +108,28 @@ export default function DispatchScreen() {
   const totalGarments = sealedCartons.reduce((acc, c) => acc + c.quantity, 0);
 
   const handleDispatch = () => {
-    Alert.alert(
-      'Export Shipment Dispatched',
-      `Manifest #DSP-7721 created. ${sealedCartons.length} cartons (${totalGarments} garments) loaded onto ${truckNo}. Seal: ${containerSeal}.`,
-      [{ text: 'OK', onPress: () => router.back() }]
-    );
+    const details = [
+      { label: 'Manifest', value: 'DSP-7721' },
+      { label: 'Cartons', value: sealedCartons.length },
+      { label: 'Total Quantity', value: formatQuantity(totalGarments) },
+      { label: 'Vehicle', value: truckNo },
+      { label: 'Seal', value: containerSeal },
+      { label: 'Carrier', value: forwarder },
+    ];
+    showSuccessWithShare({
+      title: 'Export Shipment Dispatched',
+      message: `Manifest #DSP-7721 created. ${sealedCartons.length} cartons (${totalGarments} garments) loaded onto ${truckNo}.`,
+      details,
+      shareRecord: {
+        title: 'Export Shipment Dispatched',
+        subtitle: 'Finished Goods Dispatch Manifest',
+        category: 'Dispatch Manifest',
+        referenceId: 'DSP-7721',
+        status: 'Dispatched',
+        rows: details,
+      },
+      onClose: () => router.back(),
+    });
   };
 
   return (
@@ -179,10 +228,23 @@ export default function DispatchScreen() {
                       title={t('inventory:receiveFinishedCarton')}
                       disabled={update.isPending}
                       onPress={() =>
-                        Alert.alert(t('inventory:receiveFinishedCarton'), carton.barcode, [
-                          { text: t('common:cancel'), style: 'cancel' },
-                          { text: t('common:confirm'), onPress: () => update.mutate({ id: carton.id, action: 'receive' }) },
-                        ])
+                        showConfirmSheet({
+                          title: t('inventory:receiveFinishedCarton'),
+                          message: t('inventory:confirmReceiveCartonDesc', {
+                            defaultValue: 'Confirm receipt of this sealed carton into the Finished Goods warehouse.',
+                          }),
+                          details: [
+                            { label: t('packing:cartonCode', { defaultValue: 'Carton' }), value: carton.barcode },
+                            { label: t('common:job'), value: carton.jobCode || '—' },
+                            { label: t('common:quantity'), value: formatQuantity(carton.quantity) },
+                            { label: `${t('common:size')} / ${t('common:color')}`, value: `${carton.size || '—'} · ${carton.color || '—'}` },
+                          ],
+                          confirmLabel: t('common:confirm'),
+                          cancelLabel: t('common:cancel'),
+                          onConfirm: async () => {
+                            await update.mutateAsync({ id: carton.id, action: 'receive', carton });
+                          },
+                        })
                       }
                     />
                   )}
@@ -190,7 +252,7 @@ export default function DispatchScreen() {
                     <AppButton
                       title={t('inventory:approveCartonDispatch')}
                       disabled={update.isPending}
-                      onPress={() => update.mutate({ id: carton.id, action: 'approve' })}
+                      onPress={() => update.mutate({ id: carton.id, action: 'approve', carton })}
                     />
                   )}
                   {!carton.manifestId && !!carton.approvedAt && !carton.dispatchedAt && serverPermissions.includes('CAN_EXECUTE_DISPATCH') && (
@@ -198,10 +260,20 @@ export default function DispatchScreen() {
                       title={t('inventory:confirmCartonDispatch')}
                       disabled={update.isPending}
                       onPress={() =>
-                        Alert.alert(t('inventory:confirmCartonDispatch'), carton.barcode, [
-                          { text: t('common:cancel'), style: 'cancel' },
-                          { text: t('common:confirm'), onPress: () => update.mutate({ id: carton.id, action: 'execute' }) },
-                        ])
+                        showConfirmSheet({
+                          title: t('inventory:confirmCartonDispatch'),
+                          message: 'Confirm dispatch of this approved carton from Finished Goods store.',
+                          details: [
+                            { label: t('packing:cartonCode', { defaultValue: 'Carton' }), value: carton.barcode },
+                            { label: t('common:job'), value: carton.jobCode || '—' },
+                            { label: t('common:quantity'), value: formatQuantity(carton.quantity) },
+                          ],
+                          confirmLabel: t('common:confirm'),
+                          cancelLabel: t('common:cancel'),
+                          onConfirm: async () => {
+                            await update.mutateAsync({ id: carton.id, action: 'execute', carton });
+                          },
+                        })
                       }
                     />
                   )}

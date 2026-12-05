@@ -1,7 +1,8 @@
 import { RawInventoryPanel } from '../../../src/features/operations/RawInventoryPanel';
 import { useAuthStore } from '../../../src/store/authStore';
 import React, { useState } from 'react';
-import { View, ScrollView, StyleSheet, Alert, TouchableOpacity } from 'react-native';
+import { View, ScrollView, StyleSheet, TouchableOpacity } from 'react-native';
+import { showSuccessWithShare } from '../../../src/store/actionFeedbackStore';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -29,10 +30,24 @@ export default function InterFactoryTransferScreen() {
   const handleReceiverConfirm = () => {
     setReceiverConfirmed(true);
     setTransferState('received');
-    Alert.alert(
-      'Transfer Receipt Confirmed',
-      'Receiver confirmed physical count of 400m Chino fabric. Goods added to Factory B inventory.'
-    );
+    const details = [
+      { label: 'Transfer Ref', value: 'TRF-2026-0042' },
+      { label: 'Origin', value: 'Factory A (Chennai)' },
+      { label: 'Destination', value: 'Factory B' },
+      { label: 'Quantity', value: `${transferMeters} m` },
+    ];
+    showSuccessWithShare({
+      title: 'Transfer Receipt Confirmed',
+      message: `Receiver confirmed physical count of ${transferMeters}m Chino fabric. Goods added to Factory B inventory.`,
+      details,
+      shareRecord: {
+        title: 'Inter-Factory Transfer Confirmed',
+        category: 'Inter-Factory Transfer',
+        referenceId: 'TRF-2026-0042',
+        status: 'Received',
+        rows: details,
+      },
+    });
   };
 
   return (

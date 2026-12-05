@@ -1,6 +1,7 @@
 import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useState } from 'react';
-import { Alert, View } from 'react-native';
+import { View } from 'react-native';
+import { showActionFeedback, showConfirmSheet } from '../../store/actionFeedbackStore';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { AppButton } from '../../design-system/components/AppButton';
@@ -88,7 +89,11 @@ export function RawInventoryPanel({ mode }: { mode: 'receipt' | 'transfer' | 'co
   };
   const showErr = (err: Error) => {
     const isClientErr = err instanceof ApiError && err.statusCode >= 400 && err.statusCode < 500;
-    Alert.alert(isClientErr ? t('errors:validationError') : t('errors:serverError'), err.message);
+    showActionFeedback({
+      tone: 'error',
+      title: isClientErr ? t('errors:validationError') : t('errors:serverError'),
+      message: err.message,
+    });
   };
   const create = useMutation({
     mutationFn: () => apiRequest('/inventory/raw/materials', { method: 'POST',
@@ -231,10 +236,20 @@ export function RawInventoryPanel({ mode }: { mode: 'receipt' | 'transfer' | 'co
                     title={t('inventory:approveStockCount')}
                     disabled={approveCount.isPending}
                     onPress={() =>
-                      Alert.alert(t('inventory:approveStockCount'), item.sku, [
-                        { text: t('common:cancel'), style: 'cancel' },
-                        { text: t('common:confirm'), onPress: () => approveCount.mutate(item.id) },
-                      ])
+                      showConfirmSheet({
+                        title: t('inventory:approveStockCount'),
+                        message: 'Approve physical stock count variance for this material.',
+                        details: [
+                          { label: 'SKU', value: item.sku },
+                          { label: t('inventory:availableStock'), value: formatQuantity(item.expectedQuantity, unitLabel) },
+                          { label: t('inventory:physicalCount'), value: formatQuantity(item.observedQuantity, unitLabel) },
+                        ],
+                        confirmLabel: t('common:confirm'),
+                        cancelLabel: t('common:cancel'),
+                        onConfirm: async () => {
+                          await approveCount.mutateAsync(item.id);
+                        },
+                      })
                     }
                   />
                 )}

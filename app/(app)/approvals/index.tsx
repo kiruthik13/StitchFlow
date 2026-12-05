@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { View, ScrollView, StyleSheet, Alert } from 'react-native';
+import { View, ScrollView, StyleSheet } from 'react-native';
+import { showActionFeedback, showSuccessWithShare } from '../../../src/store/actionFeedbackStore';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '../../../src/store/authStore';
 import { apiRequest } from '../../../src/services/api/apiClient';
@@ -65,12 +66,32 @@ export default function ApprovalsScreen() {
       setRejecting(null);
       setReason('');
     },
-    onError: () => Alert.alert(t('errors:serverError')),
+    onError: () =>
+      showActionFeedback({
+        tone: 'error',
+        title: t('errors:serverError'),
+        message: t('errors:serverError'),
+      }),
   });
 
   const handleApprove = (id: string, title: string) => {
     setItems(items.filter((i) => i.id !== id));
-    Alert.alert('Approved', `"${title}" has been authorized.`);
+    const details = [
+      { label: 'Request', value: title },
+      { label: 'Status', value: 'Authorized' },
+    ];
+    showSuccessWithShare({
+      title: 'Approved',
+      message: `"${title}" has been authorized.`,
+      details,
+      shareRecord: {
+        title: 'Approval Authorized',
+        category: 'Approval',
+        referenceId: id,
+        status: 'Authorized',
+        rows: details,
+      },
+    });
   };
 
   return (

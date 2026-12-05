@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { View, ScrollView, StyleSheet, TouchableOpacity, Alert } from 'react-native';
+import { View, ScrollView, StyleSheet, TouchableOpacity } from 'react-native';
+import { showActionFeedback, showSuccessWithShare } from '../../../src/store/actionFeedbackStore';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -127,24 +128,57 @@ export default function InlineQCScreen() {
       }),
     }),
     onSuccess: () => {
+      const details = [
+        { label: 'Checked Pieces', value: checkedPieces },
+        { label: 'Defects Found', value: defectsFound },
+      ];
       setDefectsFound(0);
       setDefectOccurrences(0);
       setDefectNotes('');
       setRequestId(createUuidV4());
       void queryClient.invalidateQueries({ queryKey: ['inline-audits', user?.id, factoryId] });
-      Alert.alert(t('quality:inlineQC'), `${checkedPieces} · ${defectsFound}`, [
-        { text: t('common:confirm'), onPress: () => router.back() },
-      ]);
+      showSuccessWithShare({
+        title: t('quality:inlineQC'),
+        message: `${checkedPieces} checked · ${defectsFound} defect(s) recorded.`,
+        details,
+        shareRecord: {
+          title: t('quality:inlineQC'),
+          category: 'Inline QC',
+          referenceId: 'INLINE-QC',
+          status: 'Recorded',
+          rows: details,
+        },
+        onClose: () => router.back(),
+      });
     },
-    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+    onError: (err: Error) =>
+      showActionFeedback({
+        tone: 'error',
+        title: t('errors:serverError'),
+        message: err.message,
+      }),
   });
 
   const handleDemoSubmit = () => {
-    Alert.alert(
-      t('quality:inlineQC'),
-      `${selectedDemo.name} (${selectedDemo.operator}) · ${checkedPieces} / ${defectsFound}`,
-      [{ text: t('common:confirm'), onPress: () => router.back() }],
-    );
+    const details = [
+      { label: 'Station', value: selectedDemo.name },
+      { label: 'Operator', value: selectedDemo.operator },
+      { label: 'Checked Pieces', value: checkedPieces },
+      { label: 'Defects Found', value: defectsFound },
+    ];
+    showSuccessWithShare({
+      title: t('quality:inlineQC'),
+      message: `${selectedDemo.name} (${selectedDemo.operator}) · ${checkedPieces} checked / ${defectsFound} defects`,
+      details,
+      shareRecord: {
+        title: t('quality:inlineQC'),
+        category: 'Inline QC',
+        referenceId: selectedDemo.name,
+        status: 'Recorded',
+        rows: details,
+      },
+      onClose: () => router.back(),
+    });
   };
 
   return (

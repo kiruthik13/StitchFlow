@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { View, FlatList, StyleSheet, Alert, TouchableOpacity, ScrollView, Share } from 'react-native';
+import { showConfirmSheet } from '../../../src/store/actionFeedbackStore';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -1108,13 +1109,21 @@ export default function UserManagementScreen() {
                             variant="outline"
                             disabled={approveAccount.isPending}
                             onPress={() =>
-                              Alert.alert(t('common:reject'), u.name, [
-                                { text: t('common:cancel'), style: 'cancel' },
-                                {
-                                  text: t('common:confirm'),
-                                  onPress: () => approveAccount.mutate({ id: u.id, decision: 'rejected', targetFactoryId: u.factory_id }),
+                              showConfirmSheet({
+                                title: t('common:reject'),
+                                message: 'Reject this employee account request? They will not be granted system access.',
+                                details: [
+                                  { label: 'Employee', value: u.name },
+                                  { label: 'Employee ID', value: u.employee_id },
+                                  { label: 'Role', value: u.role_code },
+                                ],
+                                variant: 'danger',
+                                confirmLabel: t('common:reject'),
+                                cancelLabel: t('common:cancel'),
+                                onConfirm: async () => {
+                                  await approveAccount.mutateAsync({ id: u.id, decision: 'rejected', targetFactoryId: u.factory_id });
                                 },
-                              ])
+                              })
                             }
                           />
                         </View>

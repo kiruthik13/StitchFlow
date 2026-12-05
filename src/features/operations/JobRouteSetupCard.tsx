@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Alert, View } from 'react-native';
+import { View } from 'react-native';
+import { showActionFeedback, showConfirmSheet, showSuccessWithShare } from '../../store/actionFeedbackStore';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { AppButton } from '../../design-system/components/AppButton';
@@ -67,7 +68,7 @@ export function JobRouteSetupCard({ jobId, canConfigureClosing }: { jobId: strin
       setBundleQuantity('');
       void cache.invalidateQueries({ queryKey: allocationKey });
     },
-    onError: () => Alert.alert(t('errors:serverError')),
+    onError: () => showActionFeedback({ tone: 'error', title: t('errors:serverError'), message: t('errors:serverError') }),
   });
   const [open, setOpen] = useState(false);
   const [stage, setStage] = useState('');
@@ -94,8 +95,24 @@ export function JobRouteSetupCard({ jobId, canConfigureClosing }: { jobId: strin
     onSuccess: () => {
       setOpen(false);
       void cache.invalidateQueries({ queryKey: key });
+      const details = [
+        { label: 'Job ID', value: jobId },
+        { label: 'Route Steps', value: steps.length },
+      ];
+      showSuccessWithShare({
+        title: t('production:saveJobRoute'),
+        message: 'Production route and duty assignments saved.',
+        details,
+        shareRecord: {
+          title: t('production:saveJobRoute'),
+          category: 'Job Route',
+          referenceId: jobId,
+          status: 'Active',
+          rows: details,
+        },
+      });
     },
-    onError: () => Alert.alert(t('errors:serverError')),
+    onError: () => showActionFeedback({ tone: 'error', title: t('errors:serverError'), message: t('errors:serverError') }),
   });
 
   const savePolicy = useMutation({
@@ -107,7 +124,7 @@ export function JobRouteSetupCard({ jobId, canConfigureClosing }: { jobId: strin
       setReason('');
       void cache.invalidateQueries({ queryKey: key });
     },
-    onError: () => Alert.alert(t('errors:serverError')),
+    onError: () => showActionFeedback({ tone: 'error', title: t('errors:serverError'), message: t('errors:serverError') }),
   });
 
   const all = assignments.data ?? [];
@@ -163,10 +180,21 @@ export function JobRouteSetupCard({ jobId, canConfigureClosing }: { jobId: strin
             </View>
           ))}
           <AppButton title={t('production:saveJobRoute')} disabled={!steps.length || !cutting.length || Object.values(duties).some(duty => !duty.length) || save.isPending}
-            onPress={() => Alert.alert(t('production:saveJobRoute'), t('production:routeCannotEdit'), [
-              { text: t('common:cancel'), style: 'cancel' },
-              { text: t('common:confirm'), onPress: () => save.mutate() },
-            ])} />
+            onPress={() =>
+              showConfirmSheet({
+                title: t('production:saveJobRoute'),
+                message: t('production:routeCannotEdit'),
+                details: [
+                  { label: 'Route Steps', value: steps.length },
+                  { label: 'Cutting Assignees', value: cutting.length },
+                ],
+                confirmLabel: t('common:confirm'),
+                cancelLabel: t('common:cancel'),
+                onConfirm: async () => {
+                  await save.mutateAsync();
+                },
+              })
+            } />
         </>}
         {details.data?.status === 'active' && allocation.data && <>
           <AppText variant="label">{t('production:allocateBundle')} · {allocation.data.remaining}</AppText>

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { View, ScrollView, StyleSheet, Alert, TouchableOpacity } from 'react-native';
+import { View, ScrollView, StyleSheet, TouchableOpacity } from 'react-native';
+import { showActionFeedback, showSuccessWithShare } from '../../store/actionFeedbackStore';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -107,22 +108,33 @@ export function CuttingEntryView() {
     },
     onSuccess: () => {
       invalidateOperationalFlow(queryClient);
-      useNotificationStore.getState().showOperationToast({
+      const details = [
+        { label: 'Job Code', value: activeBundle?.jobCode ?? '-' },
+        { label: 'Bundle', value: activeBundle?.bundleCode ?? '-' },
+        { label: 'Cutting Quantity', value: formatQuantity(liveQty) },
+      ];
+      showSuccessWithShare({
         title: t('production:cuttingEntry'),
         message: `${activeBundle?.bundleCode ?? ''} · ${formatQuantity(liveQty)} pcs confirmed`,
-        category: 'production',
-        priority: 'SUCCESS',
-        params: {
-          jobCode: activeBundle?.jobCode,
-          bundleCode: activeBundle?.bundleCode,
-          quantity: liveQty,
+        details,
+        shareRecord: {
+          title: t('production:cuttingEntry'),
+          subtitle: 'Cutting Output Entry',
+          category: 'Cutting Output',
+          referenceId: activeBundle?.bundleCode ?? 'CUT',
+          status: 'Confirmed',
+          rows: details,
         },
+        onClose: () => router.back(),
       });
-      router.back();
     },
     onError: (err: Error) => {
       const isClientErr = err instanceof ApiError && err.statusCode >= 400 && err.statusCode < 500;
-      Alert.alert(isClientErr ? t('errors:validationError') : t('errors:serverError'), err.message);
+      showActionFeedback({
+        tone: 'error',
+        title: isClientErr ? t('errors:validationError') : t('errors:serverError'),
+        message: err.message,
+      });
     },
   });
 
@@ -209,11 +221,26 @@ export function CuttingEntryView() {
   }
 
   const handleDemoSubmit = () => {
-    Alert.alert(
-      t('production:cuttingEntry'),
-      `${selectedJob.jobCode} · ${cutPieces} · ${rollNo} · ${plyCount}`,
-      [{ text: t('common:confirm'), onPress: () => router.back() }],
-    );
+    const details = [
+      { label: 'Job Code', value: selectedJob.jobCode },
+      { label: 'Cut Pieces', value: cutPieces },
+      { label: 'Roll No.', value: rollNo },
+      { label: 'Ply Count', value: plyCount },
+    ];
+    showSuccessWithShare({
+      title: t('production:cuttingEntry'),
+      message: `${selectedJob.jobCode} · ${cutPieces} pcs recorded.`,
+      details,
+      shareRecord: {
+        title: t('production:cuttingEntry'),
+        subtitle: 'Cutting Output Entry',
+        category: 'Cutting Output',
+        referenceId: selectedJob.jobCode,
+        status: 'Recorded',
+        rows: details,
+      },
+      onClose: () => router.back(),
+    });
   };
 
   return (

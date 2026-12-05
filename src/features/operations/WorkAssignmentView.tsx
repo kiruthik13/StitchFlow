@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { View, ScrollView, StyleSheet, Alert, TouchableOpacity } from 'react-native';
+import { View, ScrollView, StyleSheet, TouchableOpacity } from 'react-native';
+import { showActionFeedback, showSuccessWithShare } from '../../store/actionFeedbackStore';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -117,15 +118,32 @@ export function WorkAssignmentView() {
     },
     onSuccess: () => {
       invalidateOperationalFlow(queryClient);
-      Alert.alert(
-        t('production:workAssignment'),
-        `${activeBundle?.bundleCode ?? ''} → ${operatorName.trim()} (${stageName.trim()})`,
-        [{ text: t('common:confirm'), onPress: () => router.back() }],
-      );
+      const details = [
+        { label: 'Bundle Code', value: activeBundle?.bundleCode ?? '-' },
+        { label: 'Operator', value: operatorName.trim() },
+        { label: 'Stage', value: stageName.trim() },
+      ];
+      showSuccessWithShare({
+        title: t('production:workAssignment'),
+        message: `${activeBundle?.bundleCode ?? ''} assigned to ${operatorName.trim()} (${stageName.trim()}).`,
+        details,
+        shareRecord: {
+          title: t('production:workAssignment'),
+          category: 'Work Assignment',
+          referenceId: activeBundle?.bundleCode ?? 'ASSIGN',
+          status: 'Assigned',
+          rows: details,
+        },
+        onClose: () => router.back(),
+      });
     },
     onError: (err: Error) => {
       const isClientErr = err instanceof ApiError && err.statusCode >= 400 && err.statusCode < 500;
-      Alert.alert(isClientErr ? t('errors:validationError') : t('errors:serverError'), err.message);
+      showActionFeedback({
+        tone: 'error',
+        title: isClientErr ? t('errors:validationError') : t('errors:serverError'),
+        message: err.message,
+      });
     },
   });
 
@@ -285,11 +303,23 @@ export function WorkAssignmentView() {
   }
 
   const handleDemoAssign = () => {
-    Alert.alert(
-      t('production:workAssignment'),
-      `${selectedDemoBundle.bundleCode} → ${selectedDemoOp.name}`,
-      [{ text: t('common:confirm'), onPress: () => router.back() }],
-    );
+    const details = [
+      { label: 'Bundle Code', value: selectedDemoBundle.bundleCode },
+      { label: 'Operator', value: selectedDemoOp.name },
+    ];
+    showSuccessWithShare({
+      title: t('production:workAssignment'),
+      message: `${selectedDemoBundle.bundleCode} assigned to ${selectedDemoOp.name}.`,
+      details,
+      shareRecord: {
+        title: t('production:workAssignment'),
+        category: 'Work Assignment',
+        referenceId: selectedDemoBundle.bundleCode,
+        status: 'Assigned',
+        rows: details,
+      },
+      onClose: () => router.back(),
+    });
   };
 
   return (

@@ -1,6 +1,7 @@
 import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useState } from 'react';
-import { Alert, View } from 'react-native';
+import { View } from 'react-native';
+import { showActionFeedback, showConfirmSheet, showSuccessWithShare } from '../../store/actionFeedbackStore';
 import { downloadAndShareDocument } from '../../utils/exportService';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -78,7 +79,11 @@ export function ShipmentsPanel({ cartons }: { cartons: ManifestCarton[] }) {
   };
   const showErr = (err: Error) => {
     const isClientErr = err instanceof ApiError && err.statusCode >= 400 && err.statusCode < 500;
-    Alert.alert(isClientErr ? t('errors:validationError') : t('errors:serverError'), err.message);
+    showActionFeedback({
+      tone: 'error',
+      title: isClientErr ? t('errors:validationError') : t('errors:serverError'),
+      message: err.message,
+    });
   };
   const create = useMutation({
     mutationFn: () => apiRequest('/dispatch/manifests', {
@@ -86,6 +91,13 @@ export function ShipmentsPanel({ cartons }: { cartons: ManifestCarton[] }) {
       body: JSON.stringify({ factoryId: factory, requestId, cartonIds: selected, carrier, vehicle, seal, destination }),
     }),
     onSuccess: () => {
+      const details = [
+        { label: t('inventory:carrier'), value: carrier },
+        { label: t('inventory:vehicle'), value: vehicle },
+        { label: t('inventory:seal'), value: seal || '—' },
+        { label: t('inventory:destination'), value: destination },
+        { label: t('inventory:cartonsCount'), value: selected.length },
+      ];
       setSelected([]);
       setRequestId('');
       setCarrier('');
@@ -93,6 +105,19 @@ export function ShipmentsPanel({ cartons }: { cartons: ManifestCarton[] }) {
       setSeal('');
       setDestination('');
       refresh();
+      showSuccessWithShare({
+        title: t('inventory:createShipment'),
+        message: 'Shipment manifest created and queued for dispatch approval.',
+        details,
+        shareRecord: {
+          title: t('inventory:createShipment'),
+          subtitle: 'Outbound Shipment Manifest',
+          category: 'Shipment Manifest',
+          referenceId: vehicle || carrier || 'MANIFEST',
+          status: 'Created',
+          rows: details,
+        },
+      });
     },
     onError: showErr,
   });
@@ -256,7 +281,11 @@ export function ShipmentsPanel({ cartons }: { cartons: ManifestCarton[] }) {
                       `StitchFlow Gate Pass · ${item.gatePass}`,
                     );
                   } catch {
-                    Alert.alert(t('errors:serverError'));
+                    showActionFeedback({
+                      tone: 'error',
+                      title: t('errors:serverError'),
+                      message: t('errors:serverError'),
+                    });
                   }
                 }}
               />
@@ -273,10 +302,42 @@ export function ShipmentsPanel({ cartons }: { cartons: ManifestCarton[] }) {
                 title={t('inventory:executeShipment')}
                 disabled={update.isPending}
                 onPress={() =>
-                  Alert.alert(t('inventory:executeShipment'), `${item.carrier} · ${item.vehicle}`, [
-                    { text: t('common:cancel'), style: 'cancel' },
-                    { text: t('common:confirm'), onPress: () => update.mutate({ id: item.id, action: 'execute' }) },
-                  ])
+                  showConfirmSheet({
+                    title: t('inventory:executeShipment'),
+                    message: 'Confirm vehicle departure and mark this shipment manifest as dispatched.',
+                    details: [
+                      { label: t('inventory:carrier'), value: item.carrier },
+                      { label: t('inventory:vehicle'), value: item.vehicle },
+                      { label: t('inventory:destination'), value: item.destination },
+                      { label: t('inventory:cartonsCount'), value: item.cartons },
+                      { label: t('common:quantity'), value: formatQuantity(item.quantity) },
+                    ],
+                    confirmLabel: t('common:confirm'),
+                    cancelLabel: t('common:cancel'),
+                    onConfirm: async () => {
+                      await update.mutateAsync({ id: item.id, action: 'execute' });
+                      const details = [
+                        { label: t('inventory:carrier'), value: item.carrier },
+                        { label: t('inventory:vehicle'), value: item.vehicle },
+                        { label: t('inventory:destination'), value: item.destination },
+                        { label: t('inventory:cartonsCount'), value: item.cartons },
+                        { label: t('common:quantity'), value: formatQuantity(item.quantity) },
+                      ];
+                      showSuccessWithShare({
+                        title: t('inventory:executeShipment'),
+                        message: `${item.carrier} · ${item.vehicle} dispatched.`,
+                        details,
+                        shareRecord: {
+                          title: t('inventory:executeShipment'),
+                          subtitle: 'Dispatched Shipment Manifest',
+                          category: 'Dispatch Executed',
+                          referenceId: item.gatePass || item.vehicle,
+                          status: 'Dispatched',
+                          rows: details,
+                        },
+                      });
+                    },
+                  })
                 }
               />
             )}

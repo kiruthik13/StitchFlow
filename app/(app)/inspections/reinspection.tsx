@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { View, ScrollView, StyleSheet, Alert, TouchableOpacity } from 'react-native';
+import { View, ScrollView, StyleSheet, TouchableOpacity } from 'react-native';
+import { showActionFeedback, showSuccessWithShare } from '../../../src/store/actionFeedbackStore';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -207,29 +208,68 @@ export default function ReinspectionScreen() {
       setReinspectRequestId(createUuidV4());
       setReleaseRequestId(createUuidV4());
       invalidateOperationalFlow(queryClient);
-      Alert.alert(
-        t('quality:reinspection'),
-        `${activeLive?.bundleCode ?? ''} · ${passedReworkQty} passed, ${furtherReworkQty} rework, ${holdQty} held, ${scrapQty} rejected, ${releaseQty} released`,
-        [{ text: t('common:confirm'), onPress: () => router.back() }],
-      );
+      const details = [
+        { label: 'Bundle Code', value: activeLive?.bundleCode ?? '-' },
+        { label: 'Passed Rework', value: passedReworkQty },
+        { label: 'Further Rework', value: furtherReworkQty },
+        { label: 'Held', value: holdQty },
+        { label: 'Rejected / Scrap', value: scrapQty },
+        { label: 'Released', value: releaseQty },
+      ];
+      showSuccessWithShare({
+        title: t('quality:reinspection'),
+        message: `${activeLive?.bundleCode ?? ''} reinspection saved.`,
+        details,
+        shareRecord: {
+          title: t('quality:reinspection'),
+          category: 'QC Reinspection',
+          referenceId: activeLive?.bundleCode ?? 'REINSPECT',
+          status: 'Completed',
+          rows: details,
+        },
+        onClose: () => router.back(),
+      });
     },
     onError: (err: Error) => {
       const isClientErr = err instanceof ApiError && err.statusCode >= 400 && err.statusCode < 500;
-      Alert.alert(isClientErr ? t('errors:validationError') : t('errors:serverError'), err.message);
+      showActionFeedback({
+        tone: 'error',
+        title: isClientErr ? t('errors:validationError') : t('errors:serverError'),
+        message: err.message,
+      });
     },
   });
 
   const handleReleaseRework = () => {
     if (!validation.isValid) {
-      Alert.alert(t('errors:validationError'), validation.error || 'Invalid quantities');
+      showActionFeedback({
+        tone: 'warning',
+        title: t('errors:validationError'),
+        message: validation.error || 'Invalid quantities',
+      });
       return;
     }
     if (isDemoMode) {
-      Alert.alert(
-        t('quality:reinspection'),
-        `${passedReworkQty} passed · ${furtherReworkQty} rework · ${holdQty} held · ${scrapQty} rejected · ${releaseQty} released`,
-        [{ text: t('common:confirm'), onPress: () => router.back() }],
-      );
+      const details = [
+        { label: 'Passed Rework', value: passedReworkQty },
+        { label: 'Further Rework', value: furtherReworkQty },
+        { label: 'Held', value: holdQty },
+        { label: 'Rejected', value: scrapQty },
+        { label: 'Released', value: releaseQty },
+      ];
+      showSuccessWithShare({
+        title: t('quality:reinspection'),
+        message: `${passedReworkQty} passed · ${furtherReworkQty} rework · ${releaseQty} released`,
+        details,
+        shareRecord: {
+          title: t('quality:reinspection'),
+          category: 'QC Reinspection',
+          referenceId: 'DEMO-REINSPECT',
+          status: 'Completed',
+          rows: details,
+        },
+        onClose: () => router.back(),
+      });
       return;
     }
     submitReinspection.mutate();

@@ -1,5 +1,6 @@
 import React from 'react';
-import { Alert, FlatList, StyleSheet, View } from 'react-native';
+import { FlatList, StyleSheet, View } from 'react-native';
+import { showActionFeedback, showSuccessWithShare } from '../../../src/store/actionFeedbackStore';
 import { useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -49,9 +50,29 @@ export default function ExceptionCenterScreen() {
       }),
     onSuccess: (_data, vars) => {
       invalidateOperationalFlow(queryClient);
-      Alert.alert(t('common:success'), `Exception ${vars.status}`);
+      const details = [
+        { label: 'Exception ID', value: vars.exceptionId },
+        { label: 'New Status', value: vars.status.toUpperCase() },
+      ];
+      showSuccessWithShare({
+        title: t('common:success'),
+        message: `Exception updated to ${vars.status}.`,
+        details,
+        shareRecord: {
+          title: 'Exception Status Updated',
+          category: 'Exception',
+          referenceId: vars.exceptionId,
+          status: vars.status.toUpperCase(),
+          rows: details,
+        },
+      });
     },
-    onError: (err: Error) => Alert.alert(t('common:error', { defaultValue: 'Error' }), err.message),
+    onError: (err: Error) =>
+      showActionFeedback({
+        tone: 'error',
+        title: t('common:error', { defaultValue: 'Error' }),
+        message: err.message,
+      }),
   });
 
   return (

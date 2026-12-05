@@ -1,5 +1,6 @@
 import React from 'react';
-import { Alert, Share, View } from 'react-native';
+import { View } from 'react-native';
+import { showActionFeedback, showShareFormatPicker } from '../../store/actionFeedbackStore';
 import { useRouter } from 'expo-router';
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -177,7 +178,11 @@ export function LiveReportsPanel() {
     try {
       await exportRoleReport(format, effectiveFactoryId);
     } catch (err: any) {
-      Alert.alert(t('errors:serverError'), err?.message || t('errors:serverError'));
+      showActionFeedback({
+        tone: 'error',
+        title: t('errors:serverError'),
+        message: err?.message || t('errors:serverError'),
+      });
     } finally {
       setExportingFormat(null);
     }
@@ -203,10 +208,19 @@ export function LiveReportsPanel() {
     },
     onSuccess: csv => {
       const formatted = formatProfessionalJobReport(csv);
-      void Share.share({
+      const lineCount = Math.max(0, csv.split(/\r?\n/).filter(Boolean).length - 1);
+      showShareFormatPicker({
         title: 'StitchFlow Production Jobs Report',
-        message: formatted,
-      }).catch(() => {});
+        subtitle: `${lineCount} job record(s) in current scope`,
+        category: 'Jobs Report',
+        referenceId: effectiveFactoryId || 'PORTFOLIO',
+        status: 'Generated',
+        rows: [
+          { label: 'Total Jobs Exported', value: lineCount },
+          { label: 'Scope', value: effectiveFactoryId ? 'Selected Factory' : 'Authorized Portfolio' },
+        ],
+        notes: formatted,
+      });
     },
   });
   return (

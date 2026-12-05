@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { View, ScrollView, StyleSheet, Alert, TouchableOpacity } from 'react-native';
+import { View, ScrollView, StyleSheet, TouchableOpacity } from 'react-native';
+import { showActionFeedback, showSuccessWithShare } from '../../store/actionFeedbackStore';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -126,22 +127,34 @@ export function SewingEntryView() {
     },
     onSuccess: () => {
       invalidateOperationalFlow(queryClient);
-      useNotificationStore.getState().showOperationToast({
+      const details = [
+        { label: 'Bundle Code', value: activeLive?.bundleCode ?? '-' },
+        { label: 'Job Code', value: activeLive?.jobCode ?? '-' },
+        { label: 'Stage', value: 'Sewing' },
+        { label: 'Quantity', value: formatQuantity(liveQty) },
+      ];
+      showSuccessWithShare({
         title: t('production:sewingEntry'),
         message: `${activeLive?.bundleCode ?? ''} · ${formatQuantity(liveQty)} pcs confirmed`,
-        category: 'production',
-        priority: 'SUCCESS',
-        params: {
-          jobCode: activeLive?.jobCode,
-          bundleCode: activeLive?.bundleCode,
-          quantity: liveQty,
+        details,
+        shareRecord: {
+          title: t('production:sewingEntry'),
+          subtitle: 'Sewing Stage Output',
+          category: 'Sewing Output',
+          referenceId: activeLive?.bundleCode ?? 'SEW',
+          status: 'Confirmed',
+          rows: details,
         },
+        onClose: () => router.back(),
       });
-      router.back();
     },
     onError: (err: Error) => {
       const isClientErr = err instanceof ApiError && err.statusCode >= 400 && err.statusCode < 500;
-      Alert.alert(isClientErr ? t('errors:validationError') : t('errors:serverError'), err.message);
+      showActionFeedback({
+        tone: 'error',
+        title: isClientErr ? t('errors:validationError') : t('errors:serverError'),
+        message: err.message,
+      });
     },
   });
 
@@ -259,11 +272,24 @@ export function SewingEntryView() {
 
   const handleDemoSubmit = () => {
     submitProductionQty(selectedDemoBundle.id, demoQty, 'Sewing');
-    Alert.alert(
-      t('production:sewingEntry'),
-      `${selectedDemoBundle.bundleCode} · ${demoQty}`,
-      [{ text: t('common:confirm'), onPress: () => router.back() }],
-    );
+    const details = [
+      { label: 'Bundle Code', value: selectedDemoBundle.bundleCode },
+      { label: 'Stage', value: 'Sewing' },
+      { label: 'Quantity', value: demoQty },
+    ];
+    showSuccessWithShare({
+      title: t('production:sewingEntry'),
+      message: `${selectedDemoBundle.bundleCode} · ${demoQty} pcs recorded.`,
+      details,
+      shareRecord: {
+        title: t('production:sewingEntry'),
+        category: 'Sewing Output',
+        referenceId: selectedDemoBundle.bundleCode,
+        status: 'Confirmed',
+        rows: details,
+      },
+      onClose: () => router.back(),
+    });
   };
 
   return (

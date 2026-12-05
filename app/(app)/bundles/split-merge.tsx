@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, View } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
+import { showActionFeedback, showSuccessWithShare } from '../../../src/store/actionFeedbackStore';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -60,9 +61,29 @@ export default function BundleSplitMergeScreen() {
       setSplitReqId(createRequestUuid());
       invalidateOperationalFlow(queryClient);
       lineageQuery.refetch();
-      Alert.alert(t('common:success'), t('production:bundleSplitSuccess', { defaultValue: 'Bundle split completed' }));
+      const details = [
+        { label: 'Parent Bundle', value: bundleId || '—' },
+        { label: 'Split Quantities', value: splitText },
+      ];
+      showSuccessWithShare({
+        title: t('common:success'),
+        message: t('production:bundleSplitSuccess', { defaultValue: 'Bundle split completed' }),
+        details,
+        shareRecord: {
+          title: t('production:bundleSplitMerge', { defaultValue: 'Bundle Split Completed' }),
+          category: 'Bundle Split',
+          referenceId: bundleId || 'SPLIT',
+          status: 'Completed',
+          rows: details,
+        },
+      });
     },
-    onError: (err: Error) => Alert.alert(t('common:error', { defaultValue: 'Error' }), err.message),
+    onError: (err: Error) =>
+      showActionFeedback({
+        tone: 'error',
+        title: t('common:error', { defaultValue: 'Error' }),
+        message: err.message,
+      }),
   });
 
   const parsedMergeIds = useMemo(
@@ -80,9 +101,28 @@ export default function BundleSplitMergeScreen() {
       setMergeReqId(createRequestUuid());
       invalidateOperationalFlow(queryClient);
       lineageQuery.refetch();
-      Alert.alert(t('common:success'), t('production:bundleMergeSuccess', { defaultValue: 'Bundles merged completed' }));
+      const details = [
+        { label: 'Merged Bundles', value: parsedMergeIds.join(', ') || '—' },
+      ];
+      showSuccessWithShare({
+        title: t('common:success'),
+        message: t('production:bundleMergeSuccess', { defaultValue: 'Bundles merged completed' }),
+        details,
+        shareRecord: {
+          title: t('production:bundleSplitMerge', { defaultValue: 'Bundles Merged' }),
+          category: 'Bundle Merge',
+          referenceId: parsedMergeIds[0] || 'MERGE',
+          status: 'Completed',
+          rows: details,
+        },
+      });
     },
-    onError: (err: Error) => Alert.alert(t('common:error', { defaultValue: 'Error' }), err.message),
+    onError: (err: Error) =>
+      showActionFeedback({
+        tone: 'error',
+        title: t('common:error', { defaultValue: 'Error' }),
+        message: err.message,
+      }),
   });
 
   return (

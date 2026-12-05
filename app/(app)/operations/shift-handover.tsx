@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Alert, ScrollView, StyleSheet, View } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
+import { showSuccessWithShare } from '../../../src/store/actionFeedbackStore';
 import { useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -59,7 +60,22 @@ export default function ShiftHandoverScreen() {
       }),
     onSuccess: () => {
       invalidateOperationalFlow(queryClient);
-      Alert.alert(t('common:success'), t('production:shiftHandoverAck', { defaultValue: 'Shift handover acknowledged' }));
+      const details = [
+        { label: 'Shift', value: `${shift} shift` },
+        { label: 'Status', value: 'Acknowledged' },
+      ];
+      showSuccessWithShare({
+        title: t('common:success'),
+        message: t('production:shiftHandoverAck', { defaultValue: 'Shift handover acknowledged' }),
+        details,
+        shareRecord: {
+          title: 'Shift Handover Acknowledged',
+          category: 'Shift Handover',
+          referenceId: shift.toUpperCase(),
+          status: 'Acknowledged',
+          rows: details,
+        },
+      });
     },
   });
 

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { View, ScrollView, StyleSheet, TouchableOpacity, Alert } from 'react-native';
+import { View, ScrollView, StyleSheet, TouchableOpacity } from 'react-native';
+import { showActionFeedback, showSuccessWithShare } from '../../../src/store/actionFeedbackStore';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -92,14 +93,50 @@ export default function SamEntryScreen() {
     }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['sam-plans', user?.id, factoryId] });
-      Alert.alert(t('production:samPlan'), `${totalSam} SAM (${targetPcsPerHour} pcs/hr)`);
+      const details = [
+        { label: 'Total SAM', value: `${totalSam} min` },
+        { label: 'Target Output', value: `${targetPcsPerHour} pcs/hr` },
+      ];
+      showSuccessWithShare({
+        title: t('production:samPlan'),
+        message: `${totalSam} SAM (${targetPcsPerHour} pcs/hr) saved.`,
+        details,
+        shareRecord: {
+          title: t('production:samPlan'),
+          category: 'SAM Plan',
+          referenceId: activeStyleId || 'SAM',
+          status: 'Saved',
+          rows: details,
+        },
+      });
     },
-    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+    onError: (err: Error) =>
+      showActionFeedback({
+        tone: 'error',
+        title: t('errors:serverError'),
+        message: err.message,
+      }),
   });
 
   const handleSave = () => {
     if (isDemoMode) {
-      Alert.alert(t('production:samPlan'), `${selectedDemoStyle.name} · ${totalSam} SAM · ${targetPcsPerHour} pcs/hr`);
+      const details = [
+        { label: 'Style', value: selectedDemoStyle.name },
+        { label: 'Total SAM', value: `${totalSam} min` },
+        { label: 'Target Output', value: `${targetPcsPerHour} pcs/hr` },
+      ];
+      showSuccessWithShare({
+        title: t('production:samPlan'),
+        message: `${selectedDemoStyle.name} · ${totalSam} SAM · ${targetPcsPerHour} pcs/hr`,
+        details,
+        shareRecord: {
+          title: t('production:samPlan'),
+          category: 'SAM Plan',
+          referenceId: selectedDemoStyle.name,
+          status: 'Saved',
+          rows: details,
+        },
+      });
       return;
     }
     if (!activeStyleId || totalSamNum <= 0) return;

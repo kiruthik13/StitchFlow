@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { View, ScrollView, StyleSheet, Alert } from 'react-native';
+import { View, ScrollView, StyleSheet } from 'react-native';
+import { showActionFeedback, showConfirmSheet, showSuccessWithShare } from '../../../src/store/actionFeedbackStore';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -53,9 +54,34 @@ export default function PackingHandoverScreen() {
   });
 
   const receiveCarton = useMutation({
-    mutationFn: (id: string) => apiRequest(`/dispatch/cartons/${id}/receive`, { method: 'POST' }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['dispatch-cartons', user?.id, factoryId] }),
-    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+    mutationFn: (carton: LiveCarton) => apiRequest(`/dispatch/cartons/${carton.id}/receive`, { method: 'POST' }),
+    onSuccess: (_res, carton) => {
+      void queryClient.invalidateQueries({ queryKey: ['dispatch-cartons', user?.id, factoryId] });
+      const details = [
+        { label: 'Carton', value: carton.barcode },
+        { label: t('common:job'), value: carton.jobCode || '—' },
+        { label: t('common:quantity'), value: formatQuantity(carton.quantity ?? 0) },
+      ];
+      showSuccessWithShare({
+        title: t('packing:storeHandover'),
+        message: `Carton ${carton.barcode} received into Finished Goods store.`,
+        details,
+        shareRecord: {
+          title: t('packing:storeHandover'),
+          subtitle: 'Carton Store Handover',
+          category: 'Packing Handover',
+          referenceId: carton.barcode,
+          status: 'Received',
+          rows: details,
+        },
+      });
+    },
+    onError: (err: Error) =>
+      showActionFeedback({
+        tone: 'error',
+        title: t('errors:serverError'),
+        message: err.message,
+      }),
   });
 
   if (!isDemoMode) {
@@ -105,7 +131,26 @@ export default function PackingHandoverScreen() {
               ]}
             >
               {canReceive && (
-                <AppButton title={t('common:confirm')} size="sm" onPress={() => receiveCarton.mutate(c.id)} />
+                <AppButton
+                  title={t('common:confirm')}
+                  size="sm"
+                  onPress={() =>
+                    showConfirmSheet({
+                      title: t('packing:storeHandover'),
+                      message: 'Confirm handover and receipt of this carton into Finished Goods store.',
+                      details: [
+                        { label: 'Carton', value: c.barcode },
+                        { label: t('common:job'), value: c.jobCode || '—' },
+                        { label: t('common:quantity'), value: formatQuantity(c.quantity ?? 0) },
+                      ],
+                      confirmLabel: t('common:confirm'),
+                      cancelLabel: t('common:cancel'),
+                      onConfirm: async () => {
+                        await receiveCarton.mutateAsync(c);
+                      },
+                    })
+                  }
+                />
               )}
             </StructuredRecordCard>
           ))}
@@ -117,9 +162,25 @@ export default function PackingHandoverScreen() {
   const sealedCartons = cartons.filter((c) => c.status === 'sealed');
   const handleHandover = () => {
     setHandoverDone(true);
-    Alert.alert(t('packing:storeHandover'), `${sealedCartons.length}`, [
-      { text: t('common:confirm'), onPress: () => router.back() },
-    ]);
+    const details = [
+      { label: 'Sealed Cartons', value: sealedCartons.length },
+      { label: 'Total Quantity', value: formatQuantity(sealedCartons.reduce((s, c) => s + c.quantity, 0)) },
+      { label: 'Destination', value: 'Finished Goods Store' },
+    ];
+    showSuccessWithShare({
+      title: t('packing:storeHandover'),
+      message: `${sealedCartons.length} sealed carton(s) handed over to Finished Goods store.`,
+      details,
+      shareRecord: {
+        title: t('packing:storeHandover'),
+        subtitle: 'Packing Handover Receipt',
+        category: 'Packing Handover',
+        referenceId: `HND-${sealedCartons.length}`,
+        status: 'Transferred',
+        rows: details,
+      },
+      onClose: () => router.back(),
+    });
   };
 
   return (

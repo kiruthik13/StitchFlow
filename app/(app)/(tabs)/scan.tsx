@@ -11,6 +11,7 @@ import {
   Linking,
   Share,
 } from 'react-native';
+import { showActionFeedback, showConfirmSheet, showShareFormatPicker, showSuccessWithShare } from '../../../src/store/actionFeedbackStore';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
@@ -558,16 +559,23 @@ export default function ScanTabScreen() {
         ? { ...item, ready: false, completed: item.completed + quantity } : item));
       setSteps(await apiRequest<LiveStep[]>(`/production/bundles/${liveBundle.id}/route`));
       invalidateOperationalFlow(queryClient);
-      useNotificationStore.getState().showOperationToast({
+      const details = [
+        { label: 'Bundle Code', value: liveBundle.bundleCode },
+        { label: 'Job Code', value: liveBundle.jobCode },
+        { label: 'Stage', value: step.stageCode },
+        { label: 'Quantity', value: `${quantity} pcs` },
+      ];
+      showSuccessWithShare({
         title: t('production:confirmRouteStep'),
         message: `${liveBundle.bundleCode} · ${step.stageCode} · ${quantity} pcs confirmed`,
-        category: 'production',
-        priority: 'SUCCESS',
-        params: {
-          jobCode: liveBundle.jobCode,
-          bundleCode: liveBundle.bundleCode,
-          stageCode: step.stageCode,
-          quantity,
+        details,
+        shareRecord: {
+          title: t('production:confirmRouteStep'),
+          subtitle: `${liveBundle.jobCode} · ${step.stageCode}`,
+          category: 'Production Stage',
+          referenceId: liveBundle.bundleCode,
+          status: 'Confirmed',
+          rows: details,
         },
       });
     } catch (error) {
@@ -583,7 +591,11 @@ export default function ScanTabScreen() {
         });
         setSteps(current => current.map(item => item.id === step.id
           ? { ...item, ready: false, completed: item.completed + quantity } : item));
-        Alert.alert(t('common:sync'), `${liveBundle.bundleCode} · ${step.stageCode} · ${quantity} (Pending Sync)`);
+        showActionFeedback({
+          tone: 'warning',
+          title: t('common:sync'),
+          message: `${liveBundle.bundleCode} · ${step.stageCode} · ${quantity} (Queued Offline)`,
+        });
       } else {
         const classified = classifyProductionUpdateError(error);
         const msg = t(classified.translationKey);
@@ -595,7 +607,7 @@ export default function ScanTabScreen() {
           requestId: classified.requestId,
           summary: `Stage completion failed (${classified.errorCode})`,
         });
-        Alert.alert(t('production:confirmRouteStep'), msg);
+        showActionFeedback({ tone: 'error', title: t('production:confirmRouteStep'), message: msg });
       }
     } finally {
       inFlight.current = false;
@@ -1109,7 +1121,22 @@ export default function ScanTabScreen() {
                     operatorName: user?.name,
                     factoryName: user?.factoryName,
                   });
-                  void Share.share({ title: report.title, message: report.message });
+                  showShareFormatPicker({
+                    title: report.title,
+                    subtitle: liveBundle ? `${liveBundle.jobCode} · ${liveBundle.styleName ?? ''}` : lastProcessed.symbology,
+                    category: 'Barcode Scan',
+                    referenceId: lastProcessed.normalizedValue,
+                    status: unregisteredDecode ? 'Unregistered' : 'Resolved',
+                    rows: [
+                      { label: 'Barcode', value: lastProcessed.normalizedValue },
+                      { label: 'Symbology', value: lastProcessed.symbology },
+                      ...(liveBundle ? [
+                        { label: 'Job Code', value: liveBundle.jobCode },
+                        { label: 'Color / Size', value: `${liveBundle.color} · ${liveBundle.size}` },
+                        { label: 'Quantity', value: liveBundle.quantity },
+                      ] : []),
+                    ],
+                  });
                 }}
               />
               {!isDemoMode && (
@@ -1174,11 +1201,23 @@ export default function ScanTabScreen() {
                       onChangeText={text => setStageQuantities(current => ({ ...current, [step.id]: text }))} />
                     <AppButton title={t('production:confirmRouteStep')}
                       disabled={busy || !Number.isInteger(amount) || amount < 1 || amount > step.available}
-                      onPress={() => Alert.alert(t('production:confirmRouteStep'),
-                        `${liveBundle.bundleCode} · ${step.stageCode} · ${amount}`, [
-                          { text: t('common:cancel'), style: 'cancel' },
-                          { text: t('common:confirm'), onPress: () => void completeLive(step, amount) },
-                        ])}
+                      onPress={() =>
+                        showConfirmSheet({
+                          title: t('production:confirmRouteStep'),
+                          message: 'Confirm completed quantity for this production route step.',
+                          details: [
+                            { label: 'Bundle', value: liveBundle.bundleCode },
+                            { label: 'Job', value: liveBundle.jobCode },
+                            { label: 'Stage', value: step.stageCode },
+                            { label: 'Quantity', value: `${amount} pcs` },
+                          ],
+                          confirmLabel: t('common:confirm'),
+                          cancelLabel: t('common:cancel'),
+                          onConfirm: async () => {
+                            await completeLive(step, amount);
+                          },
+                        })
+                      }
                     />
                   </>}
                 </View>

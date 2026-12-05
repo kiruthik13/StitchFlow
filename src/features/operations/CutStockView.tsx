@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
-import { Alert, ScrollView, View } from 'react-native';
+import { ScrollView, View } from 'react-native';
+import { showActionFeedback, showConfirmSheet, showSuccessWithShare } from '../../store/actionFeedbackStore';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AppButton } from '../../design-system/components/AppButton';
@@ -80,7 +81,11 @@ export function CutStockView({ mode }: { mode: 'output-in' | 'output-out' }) {
         inputSource: 'manual',
         summary: `CutStockView lookup failed (${classified.errorCode})`,
       });
-      Alert.alert(t(classified.translationKey));
+      showActionFeedback({
+        tone: 'error',
+        title: t('errors:validationError'),
+        message: t(classified.translationKey),
+      });
     },
   });
   const send = useMutation({
@@ -90,13 +95,31 @@ export function CutStockView({ mode }: { mode: 'output-in' | 'output-out' }) {
         ...(mode === 'output-out' ? { destinationLineId } : {}),
       }),
     }),
-    onSuccess: () => {
+    onSuccess: (_res, selected) => {
+      const sentQty = quantity;
       setBundle(null);
       setBarcode('');
       setQuantity('');
       void queryClient.invalidateQueries({ queryKey: key });
+      const details = [
+        { label: 'Bundle', value: selected.bundleCode },
+        { label: t('common:quantity'), value: sentQty },
+        { label: 'Mode', value: mode },
+      ];
+      showSuccessWithShare({
+        title: t('inventory:sendCutStock'),
+        message: `Cut stock handover created for ${selected.bundleCode} (${sentQty}).`,
+        details,
+        shareRecord: {
+          title: t('inventory:sendCutStock'),
+          category: 'Cut Stock Handover',
+          referenceId: selected.bundleCode,
+          status: 'Pending Receipt',
+          rows: details,
+        },
+      });
     },
-    onError: () => Alert.alert(t('errors:serverError')),
+    onError: () => showActionFeedback({ tone: 'error', title: t('errors:serverError'), message: t('errors:serverError') }),
   });
   const decide = useMutation({
     mutationFn: ({ id, status, actualQuantity }: { id: string; status: 'received' | 'rejected'; actualQuantity: number }) =>
@@ -109,7 +132,7 @@ export function CutStockView({ mode }: { mode: 'output-in' | 'output-out' }) {
       setActual('');
       void queryClient.invalidateQueries({ queryKey: key });
     },
-    onError: () => Alert.alert(t('errors:serverError')),
+    onError: () => showActionFeedback({ tone: 'error', title: t('errors:serverError'), message: t('errors:serverError') }),
   });
 
   const resolve = useMutation({
@@ -123,7 +146,7 @@ export function CutStockView({ mode }: { mode: 'output-in' | 'output-out' }) {
       setReason('');
       void queryClient.invalidateQueries({ queryKey: key });
     },
-    onError: () => Alert.alert(t('errors:serverError')),
+    onError: () => showActionFeedback({ tone: 'error', title: t('errors:serverError'), message: t('errors:serverError') }),
   });
 
   const canReceive = (item: Handover) => item.sender_id !== user?.id &&
@@ -162,10 +185,21 @@ export function CutStockView({ mode }: { mode: 'output-in' | 'output-out' }) {
         <AppText variant="bodySmall">{item.quantity}</AppText>
         {item.status === 'pending' && canReceive(item) && <>
           <AppButton title={t('common:confirm')} disabled={decide.isPending}
-            onPress={() => Alert.alert(t('common:confirm'), `${item.bundleCode} · ${item.quantity}`, [
-              { text: t('common:cancel'), style: 'cancel' },
-              { text: t('common:confirm'), onPress: () => decide.mutate({ id: item.id, status: 'received', actualQuantity: item.quantity }) },
-            ])} />
+            onPress={() =>
+              showConfirmSheet({
+                title: t('common:confirm'),
+                message: 'Confirm receipt of cut stock handover.',
+                details: [
+                  { label: 'Bundle', value: item.bundleCode },
+                  { label: t('common:quantity'), value: item.quantity },
+                ],
+                confirmLabel: t('common:confirm'),
+                cancelLabel: t('common:cancel'),
+                onConfirm: async () => {
+                  await decide.mutateAsync({ id: item.id, status: 'received', actualQuantity: item.quantity });
+                },
+              })
+            } />
           {exception === item.id ? <>
             <AppInput label={t('production:enterQuantity')} value={actual} onChangeText={setActual} keyboardType="numeric" />
             <AppInput label={t('production:jobRejectionReason')} value={reason} onChangeText={setReason} />
@@ -188,10 +222,21 @@ export function CutStockView({ mode }: { mode: 'output-in' | 'output-out' }) {
           )}
           {!!item.returnVerifiedAt && user?.role === 'factory-manager' && <AppButton
             title={t('inventory:approveStockReturn')} disabled={resolve.isPending}
-            onPress={() => Alert.alert(t('inventory:approveStockReturn'), `${item.bundleCode} · ${item.quantity}`, [
-              { text: t('common:cancel'), style: 'cancel' },
-              { text: t('common:confirm'), onPress: () => resolve.mutate({ id: item.id, approve: true }) },
-            ])} />}
+            onPress={() =>
+              showConfirmSheet({
+                title: t('inventory:approveStockReturn'),
+                message: 'Approve verified cut stock return.',
+                details: [
+                  { label: 'Bundle', value: item.bundleCode },
+                  { label: t('common:quantity'), value: item.quantity },
+                ],
+                confirmLabel: t('common:confirm'),
+                cancelLabel: t('common:cancel'),
+                onConfirm: async () => {
+                  await resolve.mutateAsync({ id: item.id, approve: true });
+                },
+              })
+            } />}
         </>}
       </AppCard>)}
     </ScrollView>

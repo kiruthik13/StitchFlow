@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { View, ScrollView, StyleSheet, Share } from 'react-native';
+import { View, ScrollView, StyleSheet } from 'react-native';
+import { showShareFormatPicker } from '../../../src/store/actionFeedbackStore';
 import { useLocalSearchParams } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -198,22 +199,21 @@ export default function CartonDetailScreen() {
           <AppButton
             title={t('common:share')}
             onPress={() =>
-              void Share.share({
+              showShareFormatPicker({
                 title: `Carton Label · ${liveCarton.barcode}`,
-                message: formatCartonShareText({
-                  barcode: liveCarton.barcode,
-                  status: statusInfo.label,
-                  jobCode: liveCarton.jobCode,
-                  styleName: liveCarton.styleName,
-                  buyerName: liveCarton.buyerName,
-                  factoryName: liveCarton.factoryName,
-                  bundleCode: liveCarton.bundleCode,
-                  size: liveCarton.size,
-                  color: liveCarton.color,
-                  quantity: liveCarton.quantity ?? 0,
-                  packedBy: liveCarton.packedByName,
-                  gatePass: liveCarton.gatePass,
-                }),
+                subtitle: liveCarton.styleName || liveCarton.jobCode || undefined,
+                category: 'Carton Label',
+                referenceId: liveCarton.barcode,
+                status: statusInfo.label,
+                rows: [
+                  { label: t('common:job'), value: liveCarton.jobCode || '—' },
+                  { label: t('common:style'), value: liveCarton.styleName || '—' },
+                  { label: t('common:size'), value: liveCarton.size || '—' },
+                  { label: t('common:color'), value: liveCarton.color || '—' },
+                  { label: t('common:quantity'), value: formatQuantity(liveCarton.quantity ?? 0) },
+                  ...(liveCarton.packedByName ? [{ label: 'Packed By', value: liveCarton.packedByName }] : []),
+                  ...(liveCarton.gatePass ? [{ label: t('inventory:gatePass'), value: liveCarton.gatePass }] : []),
+                ],
               })
             }
           />
@@ -273,18 +273,20 @@ export default function CartonDetailScreen() {
           title={t('common:share')}
           variant="outline"
           onPress={() =>
-            void Share.share({
+            showShareFormatPicker({
               title: `Carton Label · ${carton.cartonCode}`,
-              message: formatCartonShareText({
-                barcode: carton.cartonCode,
-                status: demoStatus,
-                jobCode: carton.jobCode,
-                styleName: carton.styleName,
-                size: carton.size,
-                color: carton.color,
-                quantity: carton.quantity,
-                packedBy: carton.packedBy,
-              }),
+              subtitle: carton.styleName,
+              category: 'Carton Label',
+              referenceId: carton.cartonCode,
+              status: demoStatus,
+              rows: [
+                { label: t('common:job'), value: carton.jobCode },
+                { label: t('common:style'), value: carton.styleName },
+                { label: t('common:size'), value: carton.size },
+                { label: t('common:color'), value: carton.color },
+                { label: t('common:quantity'), value: formatQuantity(carton.quantity) },
+                { label: 'Packed By', value: carton.packedBy },
+              ],
             })
           }
         />

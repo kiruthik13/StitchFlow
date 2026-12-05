@@ -3,6 +3,7 @@ import React, { useEffect, useRef } from 'react';
 import { useFactoryUpdates } from '../src/services/api/useFactoryUpdates';
 import { useNotificationUpdates } from '../src/services/api/useNotificationUpdates';
 import { ForegroundNotificationBanner } from '../src/design-system/components/notifications/ForegroundNotificationBanner';
+import { ActionFeedbackHost } from '../src/design-system/components/ActionFeedbackHost';
 import { AppState, Platform } from 'react-native';
 import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
@@ -94,6 +95,7 @@ export default function RootLayout() {
             <Stack.Screen name="(app)" />
           </Stack>
           <ForegroundNotificationBanner />
+          <ActionFeedbackHost />
         </QueryClientProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>

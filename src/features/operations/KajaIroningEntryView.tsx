@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { View, ScrollView, StyleSheet, Alert, TouchableOpacity } from 'react-native';
+import { View, ScrollView, StyleSheet, TouchableOpacity } from 'react-native';
+import { showActionFeedback, showSuccessWithShare } from '../../store/actionFeedbackStore';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -127,13 +128,32 @@ export function KajaIroningEntryView({ type }: { type: 'kaja' | 'ironing' }) {
     },
     onSuccess: () => {
       invalidateOperationalFlow(queryClient);
-      Alert.alert(title, `${activeLive?.bundleCode ?? ''} · ${formatQuantity(liveQty)}`, [
-        { text: t('common:confirm'), onPress: () => router.back() },
-      ]);
+      const details = [
+        { label: 'Bundle Code', value: activeLive?.bundleCode ?? '-' },
+        { label: 'Stage', value: stageName },
+        { label: 'Quantity', value: formatQuantity(liveQty) },
+      ];
+      showSuccessWithShare({
+        title,
+        message: `${activeLive?.bundleCode ?? ''} · ${formatQuantity(liveQty)} confirmed.`,
+        details,
+        shareRecord: {
+          title,
+          category: stageName,
+          referenceId: activeLive?.bundleCode ?? stageName,
+          status: 'Confirmed',
+          rows: details,
+        },
+        onClose: () => router.back(),
+      });
     },
     onError: (err: Error) => {
       const isClientErr = err instanceof ApiError && err.statusCode >= 400 && err.statusCode < 500;
-      Alert.alert(isClientErr ? t('errors:validationError') : t('errors:serverError'), err.message);
+      showActionFeedback({
+        tone: 'error',
+        title: isClientErr ? t('errors:validationError') : t('errors:serverError'),
+        message: err.message,
+      });
     },
   });
 
@@ -251,9 +271,24 @@ export function KajaIroningEntryView({ type }: { type: 'kaja' | 'ironing' }) {
 
   const handleDemoSubmit = () => {
     submitProductionQty(selectedDemoBundle.id, completedQty, stageName);
-    Alert.alert(title, `${selectedDemoBundle.bundleCode} · ${completedQty}`, [
-      { text: t('common:confirm'), onPress: () => router.back() },
-    ]);
+    const details = [
+      { label: 'Bundle Code', value: selectedDemoBundle.bundleCode },
+      { label: 'Stage', value: stageName },
+      { label: 'Quantity', value: completedQty },
+    ];
+    showSuccessWithShare({
+      title,
+      message: `${selectedDemoBundle.bundleCode} · ${completedQty} pcs recorded.`,
+      details,
+      shareRecord: {
+        title,
+        category: stageName,
+        referenceId: selectedDemoBundle.bundleCode,
+        status: 'Confirmed',
+        rows: details,
+      },
+      onClose: () => router.back(),
+    });
   };
 
   return (

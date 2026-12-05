@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { View, ScrollView, StyleSheet, Alert, TouchableOpacity } from 'react-native';
+import { View, ScrollView, StyleSheet, TouchableOpacity } from 'react-native';
+import { showActionFeedback, showSuccessWithShare } from '../../store/actionFeedbackStore';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -93,15 +94,32 @@ export function ReportIssueView() {
     onSuccess: () => {
       setDescription('');
       invalidateOperationalFlow(queryClient);
-      Alert.alert(
-        t('production:reportMachineStoppage'),
-        `${machineNo.trim().toUpperCase()} · ${parsedMinutes} min downtime logged.`,
-        [{ text: t('common:confirm'), onPress: () => router.back() }],
-      );
+      const details = [
+        { label: 'Machine', value: machineNo.trim().toUpperCase() },
+        { label: 'Category', value: category },
+        { label: 'Downtime', value: `${parsedMinutes} min` },
+      ];
+      showSuccessWithShare({
+        title: t('production:reportMachineStoppage'),
+        message: `${machineNo.trim().toUpperCase()} · ${parsedMinutes} min downtime logged.`,
+        details,
+        shareRecord: {
+          title: t('production:reportMachineStoppage'),
+          category: 'Machine Stoppage',
+          referenceId: machineNo.trim().toUpperCase(),
+          status: 'Logged',
+          rows: details,
+        },
+        onClose: () => router.back(),
+      });
     },
     onError: (err: Error) => {
       const isClientErr = err instanceof ApiError && err.statusCode >= 400 && err.statusCode < 500;
-      Alert.alert(isClientErr ? t('errors:validationError') : t('errors:serverError'), err.message);
+      showActionFeedback({
+        tone: 'error',
+        title: isClientErr ? t('errors:validationError') : t('errors:serverError'),
+        message: err.message,
+      });
     },
   });
 
@@ -110,25 +128,42 @@ export function ReportIssueView() {
     onSuccess: () => invalidateOperationalFlow(queryClient),
     onError: (err: Error) => {
       const isClientErr = err instanceof ApiError && err.statusCode >= 400 && err.statusCode < 500;
-      Alert.alert(isClientErr ? t('errors:validationError') : t('errors:serverError'), err.message);
+      showActionFeedback({
+        tone: 'error',
+        title: isClientErr ? t('errors:validationError') : t('errors:serverError'),
+        message: err.message,
+      });
     },
   });
 
   const handleSubmit = () => {
     if (!machineNo.trim()) {
-      Alert.alert(t('errors:validationError'), 'Please enter or select a machine code.');
+      showActionFeedback({ tone: 'warning', title: t('errors:validationError'), message: 'Please enter or select a machine code.' });
       return;
     }
     if (!validMinutes) {
-      Alert.alert(t('errors:validationError'), 'Stoppage minutes must be a whole number between 0 and 1440.');
+      showActionFeedback({ tone: 'warning', title: t('errors:validationError'), message: 'Stoppage minutes must be a whole number between 0 and 1440.' });
       return;
     }
     if (isDemoMode) {
-      Alert.alert(
-        t('production:reportMachineStoppage'),
-        `${machineNo.trim().toUpperCase()} · ${category} · ${stoppageMinutes} min`,
-        [{ text: t('common:confirm'), onPress: () => router.back() }],
-      );
+      const details = [
+        { label: 'Machine', value: machineNo.trim().toUpperCase() },
+        { label: 'Category', value: category },
+        { label: 'Downtime', value: `${stoppageMinutes} min` },
+      ];
+      showSuccessWithShare({
+        title: t('production:reportMachineStoppage'),
+        message: `${machineNo.trim().toUpperCase()} · ${category} · ${stoppageMinutes} min`,
+        details,
+        shareRecord: {
+          title: t('production:reportMachineStoppage'),
+          category: 'Machine Stoppage',
+          referenceId: machineNo.trim().toUpperCase(),
+          status: 'Logged',
+          rows: details,
+        },
+        onClose: () => router.back(),
+      });
       return;
     }
     submitIssue.mutate();

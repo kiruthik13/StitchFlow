@@ -1,7 +1,8 @@
 import { RawInventoryPanel } from '../../../src/features/operations/RawInventoryPanel';
 import { useAuthStore } from '../../../src/store/authStore';
 import React, { useState } from 'react';
-import { View, ScrollView, StyleSheet, Alert } from 'react-native';
+import { View, ScrollView, StyleSheet } from 'react-native';
+import { showSuccessWithShare } from '../../../src/store/actionFeedbackStore';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -33,11 +34,24 @@ export default function PhysicalStockCountScreen() {
   };
 
   const handleReconcile = () => {
-    Alert.alert(
-      'Stock Audit Posted',
-      'Cyclic inventory count recorded. Discrepancy report filed for manager review.',
-      [{ text: 'OK', onPress: () => router.back() }]
-    );
+    const variances = counts.filter((c) => c.counted !== c.bookQty).length;
+    const details = counts.map((c) => ({
+      label: c.code,
+      value: `${c.counted} ${c.unit} (book ${c.bookQty})`,
+    }));
+    showSuccessWithShare({
+      title: 'Stock Audit Posted',
+      message: `Cyclic inventory count recorded (${variances} variance item(s) flagged).`,
+      details,
+      shareRecord: {
+        title: 'Physical Stock Count Audit',
+        category: 'Stock Count',
+        referenceId: `AUDIT-${counts.length}`,
+        status: 'Posted',
+        rows: details,
+      },
+      onClose: () => router.back(),
+    });
   };
 
   return (

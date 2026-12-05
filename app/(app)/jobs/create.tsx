@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { View, ScrollView, StyleSheet, TouchableOpacity, Alert } from 'react-native';
+import { View, ScrollView, StyleSheet, TouchableOpacity } from 'react-native';
+import { showActionFeedback, showSuccessWithShare } from '../../../src/store/actionFeedbackStore';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '../../../src/store/authStore';
 import { apiRequest } from '../../../src/services/api/apiClient';
@@ -61,15 +62,45 @@ export default function CreateJobScreen() {
     mutationFn: (body: object) => apiRequest<{ id: string }>('/jobs', { method: 'POST', body: JSON.stringify(body) }),
     onSuccess: ({ id }) => {
       void queryClient.invalidateQueries({ queryKey: ['jobs', user?.id] });
-      router.replace(`/(app)/jobs/${id}`);
+      const selectedBuyer = buyers.find((b) => b.id === buyerId);
+      const selectedStyle = garmentStyles.find((s) => s.id === styleId);
+      const selectedLine = lines.find((l) => l.id === lineId);
+      const details = [
+        { label: 'Job Code', value: jobNumber.trim() },
+        ...(selectedBuyer ? [{ label: 'Buyer', value: selectedBuyer.name }] : []),
+        ...(selectedStyle ? [{ label: 'Style', value: selectedStyle.name }] : []),
+        ...(selectedLine ? [{ label: 'Line', value: selectedLine.name }] : []),
+        { label: 'Order Quantity', value: targetQuantity },
+        { label: 'Start Date', value: startDate },
+        { label: 'Target Date', value: targetDate },
+      ];
+      showSuccessWithShare({
+        title: t('createJob') || 'Production Job Created',
+        message: `Job ${jobNumber.trim()} created and queued for production.`,
+        details,
+        shareRecord: {
+          title: 'Production Job Order Created',
+          subtitle: selectedStyle?.name || 'New Production Order',
+          category: 'Job Order',
+          referenceId: jobNumber.trim(),
+          status: 'Active',
+          rows: details,
+        },
+        onClose: () => router.replace(`/(app)/jobs/${id}`),
+      });
     },
-    onError: () => Alert.alert(te('serverError')),
+    onError: (err: Error) =>
+      showActionFeedback({
+        tone: 'error',
+        title: te('serverError'),
+        message: err?.message || te('serverError'),
+      }),
   });
 
   const handleCreate = () => {
     const qty = Number(targetQuantity);
     if (!Number.isInteger(qty) || qty <= 0 || qty > 100000000) {
-      Alert.alert(te('validationError'));
+      showActionFeedback({ tone: 'warning', title: te('validationError'), message: 'Enter a valid order quantity.' });
       return;
     }
     if (!isDemoMode) {
@@ -79,7 +110,7 @@ export default function CreateJobScreen() {
       if (mutation.isPending || !canCreate || !factory) return;
       if (!jobNumber.trim() || !buyers.some(b => b.id === buyerId) || !garmentStyles.some(s => s.id === styleId)
         || !lines.some(l => l.id === lineId) || !startDate || !targetDate || !sizes.length || !colors.length) {
-        Alert.alert(te('validationError'));
+        showActionFeedback({ tone: 'warning', title: te('validationError'), message: 'Complete all required job specification fields.' });
         return;
       }
       const variantRows = variantInput.split(/\r?\n/).filter(row => row.trim());
@@ -90,7 +121,7 @@ export default function CreateJobScreen() {
       if (items.length && (items.some(item => item.extra !== undefined || !sizes.includes(item.size)
         || !colors.includes(item.color) || !Number.isInteger(item.quantity) || item.quantity <= 0)
         || items.reduce((total, item) => total + item.quantity, 0) !== qty)) {
-        Alert.alert(te('validationError'));
+        showActionFeedback({ tone: 'warning', title: te('validationError'), message: 'Variant breakdown quantities must match total order quantity.' });
         return;
       }
       mutation.mutate({ factoryId: factory, jobCode: jobNumber.trim(), buyerId, styleId, lineId,
@@ -106,8 +137,28 @@ export default function CreateJobScreen() {
       jobNumber, buyerName: selectedBuyer.name, styleName: selectedStyle.name, lineName: selectedLine.name,
       targetQuantity: qty, completedQuantity: 0, sam: parseFloat(sam) || 18.5, targetDate, status: 'active',
     });
-    Alert.alert('Job Created', `Job ${jobNumber} successfully queued for production.`,
-      [{ text: 'OK', onPress: () => router.back() }]);
+    const details = [
+      { label: 'Job Number', value: jobNumber },
+      { label: 'Buyer', value: selectedBuyer.name },
+      { label: 'Style', value: selectedStyle.name },
+      { label: 'Line', value: selectedLine.name },
+      { label: 'Order Quantity', value: qty },
+      { label: 'Target Date', value: targetDate },
+    ];
+    showSuccessWithShare({
+      title: 'Job Created',
+      message: `Job ${jobNumber} successfully queued for production.`,
+      details,
+      shareRecord: {
+        title: 'Production Job Created',
+        subtitle: selectedStyle.name,
+        category: 'Job Order',
+        referenceId: jobNumber,
+        status: 'Active',
+        rows: details,
+      },
+      onClose: () => router.back(),
+    });
   };
 
   return (

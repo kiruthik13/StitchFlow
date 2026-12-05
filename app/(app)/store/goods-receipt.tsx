@@ -1,8 +1,9 @@
 import { RawInventoryPanel } from '../../../src/features/operations/RawInventoryPanel';
 import { useAuthStore } from '../../../src/store/authStore';
 import React, { useState } from 'react';
-import { View, ScrollView, StyleSheet, Alert } from 'react-native';
+import { View, ScrollView, StyleSheet } from 'react-native';
 import { useRouter } from 'expo-router';
+import { showSuccessWithShare } from '../../../src/store/actionFeedbackStore';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useThemeStore } from '../../../src/store/themeStore';
@@ -28,11 +29,28 @@ export default function GoodsReceiptScreen() {
   const [totalMeters, setTotalMeters] = useState(1200);
 
   const handleSubmit = () => {
-    Alert.alert(
-      'Goods Receipt Note (GRN) Generated',
-      `GRN #GRN-9821 created for ${totalMeters}m fabric from ${supplier}. Stock updated in Main Fabric Warehouse.`,
-      [{ text: 'OK', onPress: () => router.back() }]
-    );
+    const details = [
+      { label: 'GRN Reference', value: 'GRN-9821' },
+      { label: 'PO Number', value: poNumber },
+      { label: 'Supplier', value: supplier },
+      { label: 'Invoice No.', value: invoiceNo },
+      { label: 'Rolls Received', value: rollsReceived },
+      { label: 'Total Meters', value: `${totalMeters} m` },
+    ];
+    showSuccessWithShare({
+      title: 'Goods Receipt Note (GRN) Generated',
+      message: `GRN #GRN-9821 created for ${totalMeters}m fabric from ${supplier}. Stock updated in Main Fabric Warehouse.`,
+      details,
+      shareRecord: {
+        title: 'Goods Receipt Note (GRN)',
+        subtitle: 'Raw Material Inventory Receipt',
+        category: 'Goods Receipt',
+        referenceId: 'GRN-9821',
+        status: 'Received',
+        rows: details,
+      },
+      onClose: () => router.back(),
+    });
   };
 
   return (
