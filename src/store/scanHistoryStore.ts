@@ -24,6 +24,7 @@ interface ScanHistoryState {
   initialized: boolean;
   initialize: () => Promise<void>;
   addEntry: (entry: Omit<ScanHistoryEntry, 'id' | 'scannedAt'> & { scannedAt?: string }) => void;
+  removeEntries: (ids: string[]) => void;
   clearForUser: (userId?: string) => void;
 }
 
@@ -60,6 +61,16 @@ export const useScanHistoryStore = create<ScanHistoryState>((set, get) => ({
     };
     set((state) => {
       const next = [newEntry, ...state.entries].slice(0, MAX_HISTORY_ENTRIES);
+      persistEntries(next);
+      return { entries: next };
+    });
+  },
+
+  removeEntries: (ids) => {
+    if (!ids.length) return;
+    const idSet = new Set(ids);
+    set((state) => {
+      const next = state.entries.filter((e) => !idSet.has(e.id));
       persistEntries(next);
       return { entries: next };
     });

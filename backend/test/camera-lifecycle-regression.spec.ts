@@ -527,6 +527,56 @@ describe('Camera lifecycle & useScanInput regression suite', () => {
     expect(savedHistory[1].status).toBe('resolved');
     expect(mockStorageMap.has('stitchflow_scan_history_v1')).toBe(true);
 
+    // Tapping a saved history entry must display its data WITHOUT filling manual input or duplicating history
+    mockApiRequest
+      .mockResolvedValueOnce({
+        id: 'bnd-1',
+        bundleCode: 'BND-00521',
+        jobCode: 'JOB-1001',
+        size: 'L',
+        color: 'Navy',
+        quantity: 200,
+      })
+      .mockResolvedValueOnce([]);
+    const historyRowBtn = findElements(
+      tree,
+      (el) => el.type === 'TouchableOpacity' && JSON.stringify(el.props?.children).includes('BND-00521'),
+    )[0];
+    historyRowBtn.props.onPress();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    tree = renderScreen();
+    expect(useScanHistoryStore.getState().entries.length).toBe(2);
+    const manualInput = findElements(tree, (el) => el.type === 'TextInput')[0];
+    expect(manualInput.props.value).toBe('');
+    expect(findElements(tree, (el) => el.type === 'StatusBadge' && el.props?.label === 'RESOLVED ENTITY').length).toBe(1);
+
+    // Select & Clear removes only the selected history entry while preserving others
+    const selectBtn = findElements(
+      tree,
+      (el) => el.type === 'TouchableOpacity' && JSON.stringify(el.props?.children).includes('Select'),
+    )[0];
+    selectBtn.props.onPress();
+    tree = renderScreen();
+    const selectRowBtn = findElements(
+      tree,
+      (el) => el.type === 'TouchableOpacity' && JSON.stringify(el.props?.children).includes('SF:BND:UNKNOWN-999'),
+    )[0];
+    selectRowBtn.props.onPress();
+    tree = renderScreen();
+    const clearSelectedBtn = findElements(
+      tree,
+      (el) => el.type === 'TouchableOpacity' && JSON.stringify(el.props?.children).includes('Clear (1)'),
+    )[0];
+    clearSelectedBtn.props.onPress();
+    const confirmOpts = mockShowConfirmSheet.mock.calls[mockShowConfirmSheet.mock.calls.length - 1][0];
+    confirmOpts.onConfirm();
+    tree = renderScreen();
+    expect(useScanHistoryStore.getState().entries.length).toBe(1);
+    expect(useScanHistoryStore.getState().entries[0].barcode).toBe('BND-00521');
+
     // Native decoder fallback (takePictureAsync when native StitchFlowBarcode is absent)
     await findElements(tree, (el) => el.type === 'AppButton' && el.props?.title === 'production:openScannerCamera')[0].props.onPress();
     tree = renderScreen();

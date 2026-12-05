@@ -52,6 +52,8 @@ import {
   ArrowRight,
   ShieldCheck,
   Package,
+  CheckSquare,
+  Square,
 } from 'lucide-react-native';
 import { useThemeStore } from '../../../src/store/themeStore';
 import { useAuthStore } from '../../../src/store/authStore';
@@ -167,6 +169,7 @@ export default function ScanTabScreen() {
     entries: historyEntries,
     initialize: initializeHistory,
     addEntry: addHistoryEntry,
+    removeEntries: removeHistoryEntries,
     clearForUser: clearHistoryForUser,
   } = useScanHistoryStore();
   const insets = useSafeAreaInsets();
@@ -175,6 +178,8 @@ export default function ScanTabScreen() {
   const { t } = useTranslation(['common', 'production', 'quality', 'inventory', 'packing', 'errors']);
 
   const [manualCode, setManualCode] = useState('');
+  const [historySelectMode, setHistorySelectMode] = useState(false);
+  const [selectedHistoryIds, setSelectedHistoryIds] = useState<string[]>([]);
   const [phase, setPhase] = useState<ScanPhase>('idle');
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [quantity, setQuantity] = useState(0);
@@ -501,7 +506,7 @@ export default function ScanTabScreen() {
 
   const lookupLive = async (
     value: string,
-    opts?: { expoType?: string; inputSource?: ScannerInputSource },
+    opts?: { expoType?: string; inputSource?: ScannerInputSource; skipHistory?: boolean },
   ) => {
     if (inFlight.current) return;
     const validation = validateBarcodeFormat(value, opts);
@@ -562,16 +567,18 @@ export default function ScanTabScreen() {
         const entity = resolved as ResolvedEntitySummary;
         setScannerState('RESOLVED_ENTITY');
         setResolvedEntity(entity);
-        addHistoryEntry({
-          userId: user?.id,
-          barcode: entity.matchedBarcode ?? barcode,
-          symbology: processed.symbology,
-          inputSource: processed.inputSource,
-          status: 'resolved',
-          entityType: entity.entityType,
-          jobCode: entity.jobCode,
-          summary: entity.name || entity.code || entity.jobCode || entity.factoryName || entity.entityType.toUpperCase(),
-        });
+        if (!opts?.skipHistory) {
+          addHistoryEntry({
+            userId: user?.id,
+            barcode: entity.matchedBarcode ?? barcode,
+            symbology: processed.symbology,
+            inputSource: processed.inputSource,
+            status: 'resolved',
+            entityType: entity.entityType,
+            jobCode: entity.jobCode,
+            summary: entity.name || entity.code || entity.jobCode || entity.factoryName || entity.entityType.toUpperCase(),
+          });
+        }
         recordScannerDiagnostic({
           state: 'RESOLVED_ENTITY',
           symbology: processed.symbology,
@@ -590,16 +597,18 @@ export default function ScanTabScreen() {
       const bundleResolved = resolved as LiveBundle;
       setScannerState('RESOLVED_ENTITY');
       setLiveBundle(bundleResolved);
-      addHistoryEntry({
-        userId: user?.id,
-        barcode: bundleResolved.bundleCode || barcode,
-        symbology: processed.symbology,
-        inputSource: processed.inputSource,
-        status: 'resolved',
-        entityType: 'bundle',
-        jobCode: bundleResolved.jobCode,
-        summary: `${bundleResolved.color} · ${bundleResolved.size} · ${bundleResolved.quantity} pcs`,
-      });
+      if (!opts?.skipHistory) {
+        addHistoryEntry({
+          userId: user?.id,
+          barcode: bundleResolved.bundleCode || barcode,
+          symbology: processed.symbology,
+          inputSource: processed.inputSource,
+          status: 'resolved',
+          entityType: 'bundle',
+          jobCode: bundleResolved.jobCode,
+          summary: `${bundleResolved.color} · ${bundleResolved.size} · ${bundleResolved.quantity} pcs`,
+        });
+      }
       recordScannerDiagnostic({
         state: 'RESOLVED_ENTITY',
         symbology: processed.symbology,
@@ -628,14 +637,16 @@ export default function ScanTabScreen() {
       if (error instanceof ApiError && error.statusCode === 404) {
         setScannerState('BARCODE_UNREGISTERED');
         setUnregisteredDecode(processed);
-        addHistoryEntry({
-          userId: user?.id,
-          barcode,
-          symbology: processed.symbology,
-          inputSource: processed.inputSource,
-          status: 'unregistered',
-          summary: 'Decoded payload not registered in workspace',
-        });
+        if (!opts?.skipHistory) {
+          addHistoryEntry({
+            userId: user?.id,
+            barcode,
+            symbology: processed.symbology,
+            inputSource: processed.inputSource,
+            status: 'unregistered',
+            summary: 'Decoded payload not registered in workspace',
+          });
+        }
         recordScannerDiagnostic({
           state: 'BARCODE_UNREGISTERED',
           errorCode: 'BARCODE_NOT_RESOLVED',
@@ -747,7 +758,7 @@ export default function ScanTabScreen() {
     }
   };
 
-  const resolveCode = (code: string) => {
+  const resolveCode = (code: string, opts?: { skipHistory?: boolean }) => {
     const trimmed = code.trim().toUpperCase();
     if (!trimmed) return;
 
@@ -775,17 +786,19 @@ export default function ScanTabScreen() {
     } else {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
     }
-    addScan(trimmed);
-    addHistoryEntry({
-      userId: user?.id,
-      barcode: trimmed,
-      symbology: 'QR_CODE',
-      inputSource: 'manual',
-      status: 'demo',
-      entityType: bundle ? 'bundle' : undefined,
-      jobCode: bundle?.jobCode,
-      summary: bundle ? `${bundle.color} · ${bundle.size} · ${bundle.quantity} pcs` : 'Demo scan',
-    });
+    if (!opts?.skipHistory) {
+      addScan(trimmed);
+      addHistoryEntry({
+        userId: user?.id,
+        barcode: trimmed,
+        symbology: 'QR_CODE',
+        inputSource: 'manual',
+        status: 'demo',
+        entityType: bundle ? 'bundle' : undefined,
+        jobCode: bundle?.jobCode,
+        summary: bundle ? `${bundle.color} · ${bundle.size} · ${bundle.quantity} pcs` : 'Demo scan',
+      });
+    }
     setPhase('resolved');
   };
 
@@ -1543,46 +1556,105 @@ export default function ScanTabScreen() {
                     {t('production:scanHistory', { defaultValue: 'Scan History' })} ({userHistory.length})
                   </AppText>
                 </View>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing[2] }}>
-                  <TouchableOpacity
-                    activeOpacity={0.75}
-                    onPress={() =>
-                      showShareFormatPicker({
-                        title: 'StitchFlow Scan History Log',
-                        subtitle: `${userHistory.length} scanned barcode(s)`,
-                        category: 'Scan History',
-                        referenceId: userHistory[0]?.barcode || 'SCAN-LOG',
-                        status: `${userHistory.length} Records`,
-                        rows: visibleHistory.map((item, idx) => ({
-                          label: `${idx + 1}. ${item.barcode}`,
-                          value: `${item.status.toUpperCase()} · ${item.jobCode || item.symbology}${item.summary ? ` · ${item.summary}` : ''}`,
-                        })),
-                      })
-                    }
-                    style={{ minHeight: 36, justifyContent: 'center', paddingHorizontal: spacing[2] }}
-                  >
-                    <AppText variant="caption" bold style={{ color: tokens.brand }}>
-                      {t('common:share', { defaultValue: 'Share' })}
-                    </AppText>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    activeOpacity={0.75}
-                    onPress={() =>
-                      showConfirmSheet({
-                        title: t('common:clear', { defaultValue: 'Clear History' }),
-                        message: `Remove all ${userHistory.length} saved scan history entries?`,
-                        variant: 'danger',
-                        confirmLabel: t('common:clear', { defaultValue: 'Clear' }),
-                        cancelLabel: t('common:cancel', { defaultValue: 'Cancel' }),
-                        onConfirm: () => clearHistoryForUser(user?.id),
-                      })
-                    }
-                    style={{ minHeight: 36, justifyContent: 'center', paddingHorizontal: spacing[2] }}
-                  >
-                    <AppText variant="caption" bold style={{ color: tokens.danger }}>
-                      {t('common:clear', { defaultValue: 'Clear' })}
-                    </AppText>
-                  </TouchableOpacity>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing[1] }}>
+                  {historySelectMode ? (
+                    <>
+                      <TouchableOpacity
+                        activeOpacity={0.75}
+                        disabled={selectedHistoryIds.length === 0}
+                        onPress={() =>
+                          showConfirmSheet({
+                            title: t('common:clear', { defaultValue: 'Clear Selected' }),
+                            message: `Remove ${selectedHistoryIds.length} selected scan history entry(s)?`,
+                            variant: 'danger',
+                            confirmLabel: t('common:clear', { defaultValue: 'Clear' }),
+                            cancelLabel: t('common:cancel', { defaultValue: 'Cancel' }),
+                            onConfirm: () => {
+                              removeHistoryEntries(selectedHistoryIds);
+                              setSelectedHistoryIds([]);
+                              setHistorySelectMode(false);
+                            },
+                          })
+                        }
+                        style={{
+                          minHeight: 36,
+                          justifyContent: 'center',
+                          paddingHorizontal: spacing[2],
+                          opacity: selectedHistoryIds.length === 0 ? 0.4 : 1,
+                        }}
+                      >
+                        <AppText variant="caption" bold style={{ color: tokens.danger }}>
+                          {t('common:clearSelected', { defaultValue: `Clear (${selectedHistoryIds.length})` })}
+                        </AppText>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        activeOpacity={0.75}
+                        onPress={() => {
+                          setHistorySelectMode(false);
+                          setSelectedHistoryIds([]);
+                        }}
+                        style={{ minHeight: 36, justifyContent: 'center', paddingHorizontal: spacing[2] }}
+                      >
+                        <AppText variant="caption" bold style={{ color: tokens.textSecondary }}>
+                          {t('common:cancel', { defaultValue: 'Cancel' })}
+                        </AppText>
+                      </TouchableOpacity>
+                    </>
+                  ) : (
+                    <>
+                      <TouchableOpacity
+                        activeOpacity={0.75}
+                        onPress={() =>
+                          showShareFormatPicker({
+                            title: 'StitchFlow Scan History Log',
+                            subtitle: `${userHistory.length} scanned barcode(s)`,
+                            category: 'Scan History',
+                            referenceId: userHistory[0]?.barcode || 'SCAN-LOG',
+                            status: `${userHistory.length} Records`,
+                            rows: visibleHistory.map((item, idx) => ({
+                              label: `${idx + 1}. ${item.barcode}`,
+                              value: `${item.status.toUpperCase()} · ${item.jobCode || item.symbology}${item.summary ? ` · ${item.summary}` : ''}`,
+                            })),
+                          })
+                        }
+                        style={{ minHeight: 36, justifyContent: 'center', paddingHorizontal: spacing[2] }}
+                      >
+                        <AppText variant="caption" bold style={{ color: tokens.brand }}>
+                          {t('common:share', { defaultValue: 'Share' })}
+                        </AppText>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        activeOpacity={0.75}
+                        onPress={() => {
+                          setHistorySelectMode(true);
+                          setSelectedHistoryIds([]);
+                        }}
+                        style={{ minHeight: 36, justifyContent: 'center', paddingHorizontal: spacing[2] }}
+                      >
+                        <AppText variant="caption" bold style={{ color: tokens.textSecondary }}>
+                          {t('common:select', { defaultValue: 'Select' })}
+                        </AppText>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        activeOpacity={0.75}
+                        onPress={() =>
+                          showConfirmSheet({
+                            title: t('common:clear', { defaultValue: 'Clear History' }),
+                            message: `Remove all ${userHistory.length} saved scan history entries?`,
+                            variant: 'danger',
+                            confirmLabel: t('common:clear', { defaultValue: 'Clear' }),
+                            cancelLabel: t('common:cancel', { defaultValue: 'Cancel' }),
+                            onConfirm: () => clearHistoryForUser(user?.id),
+                          })
+                        }
+                        style={{ minHeight: 36, justifyContent: 'center', paddingHorizontal: spacing[2] }}
+                      >
+                        <AppText variant="caption" bold style={{ color: tokens.danger }}>
+                          {t('common:clearAll', { defaultValue: 'Clear All' })}
+                        </AppText>
+                      </TouchableOpacity>
+                    </>
+                  )}
                 </View>
               </View>
               {visibleHistory.map((item, i) => {
@@ -1609,23 +1681,43 @@ export default function ScanTabScreen() {
                     return '';
                   }
                 })();
+                const isSelected = selectedHistoryIds.includes(item.id);
                 return (
                   <TouchableOpacity
                     key={item.id}
                     activeOpacity={0.75}
                     onPress={() => {
-                      setManualCode(item.barcode);
-                      if (isDemoMode) resolveCode(item.barcode);
-                      else void lookupLive(item.barcode, { inputSource: 'manual' });
+                      if (historySelectMode) {
+                        setSelectedHistoryIds((prev) =>
+                          prev.includes(item.id) ? prev.filter((id) => id !== item.id) : [...prev, item.id],
+                        );
+                        return;
+                      }
+                      if (isDemoMode) {
+                        resolveCode(item.barcode, { skipHistory: true });
+                      } else {
+                        const source: ScannerInputSource =
+                          item.inputSource === 'camera' || item.inputSource === 'hid' || item.inputSource === 'manual'
+                            ? item.inputSource
+                            : 'camera';
+                        void lookupLive(item.barcode, { inputSource: source, skipHistory: true });
+                      }
                     }}
                     style={[
                       styles.historyRow,
                       { borderBottomColor: tokens.border },
+                      historySelectMode && isSelected && { backgroundColor: tokens.brandLight, borderRadius: radii.md, paddingHorizontal: spacing[2] },
                       i === visibleHistory.length - 1 && { borderBottomWidth: 0 },
                     ]}
                   >
                     <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, marginRight: spacing[2] }}>
-                      <BarcodeIcon size={14} color={tokens.textSecondary} />
+                      {historySelectMode ? (
+                        isSelected
+                          ? <CheckSquare size={16} color={tokens.brand} />
+                          : <Square size={16} color={tokens.textSecondary} />
+                      ) : (
+                        <BarcodeIcon size={14} color={tokens.textSecondary} />
+                      )}
                       <View style={{ marginLeft: spacing[2], flex: 1 }}>
                         <AppText variant="codeSmall" mono bold style={{ color: tokens.textPrimary }}>
                           {item.barcode}
