@@ -88,7 +88,7 @@ function spreadsheetCell(value: unknown): string | number {
 
 @Injectable()
 export class DashboardService {
-  constructor(private readonly db: DatabaseService) {}
+  constructor(private readonly db: DatabaseService) { }
 
   async jobs(user: AuthenticatedUser, query: ReportQuery) {
     const { rows } = await this.db.query(`
@@ -125,7 +125,7 @@ export class DashboardService {
 
   async export(user: AuthenticatedUser, query: ReportQuery) {
     const jobs = await this.jobs(user, query);
-    const headings = ['job_code','factory_name','status','target_date','order_quantity','cut','inspected','rework','rejected','released','packed','dispatched'];
+    const headings = ['job_code', 'factory_name', 'status', 'target_date', 'order_quantity', 'cut', 'inspected', 'rework', 'rejected', 'released', 'packed', 'dispatched'];
     const csv = [headings.map(csvCell).join(','), ...jobs.map(row => headings.map(key => csvCell(row[key])).join(','))].join('\r\n');
     return { csv, nextCursor: jobs.length === 100 ? jobs[jobs.length - 1].id : null };
   }
@@ -301,8 +301,8 @@ export class DashboardService {
       factoryNames.length === 0
         ? 'No Authorized Factories'
         : factoryNames.length <= 2
-        ? factoryNames.join(', ')
-        : `${factoryNames[0]}, ${factoryNames[1]} (+${factoryNames.length - 2} more)`;
+          ? factoryNames.join(', ')
+          : `${factoryNames[0]}, ${factoryNames[1]} (+${factoryNames.length - 2} more)`;
 
     let reportingPeriod = 'All Active & Historical Dates';
     if (query.targetFrom && query.targetTo) {
@@ -356,7 +356,7 @@ export class DashboardService {
          FROM public.bundles b
          JOIN public.jobs j ON j.id = b.job_id
          JOIN public.factories f ON f.id = j.factory_id
-         LEFT JOIN public.lines l ON l.id = j.line_id
+         LEFT JOIN public.production_lines l ON l.id = j.line_id
          LEFT JOIN public.bundle_quality_balances q ON q.bundle_id = b.id
          WHERE ${jobReadScope} AND b.status = 'active' AND ($4::uuid IS NULL OR j.factory_id = $4)
          ORDER BY b.created_at DESC LIMIT 2000`,
@@ -372,7 +372,7 @@ export class DashboardService {
          JOIN public.bundles b ON b.id = e.bundle_id
          JOIN public.jobs j ON j.id = b.job_id
          JOIN public.job_route_steps s ON s.id = e.step_id
-         LEFT JOIN public.lines l ON l.id = j.line_id
+         LEFT JOIN public.production_lines l ON l.id = j.line_id
          WHERE e.actor_id = $1 AND b.status = 'active' AND ($2::uuid IS NULL OR j.factory_id = $2)
          ORDER BY e.created_at DESC LIMIT 2000`,
         [user.id, query.factoryId ?? null],
@@ -455,7 +455,7 @@ export class DashboardService {
 @Controller()
 @UseGuards(FactoryScopeGuard)
 export class DashboardController {
-  constructor(private readonly dashboard: DashboardService) {}
+  constructor(private readonly dashboard: DashboardService) { }
 
   @Get('analytics/dashboard')
   dashboardSummary(@CurrentUser() user: AuthenticatedUser, @Query() query: ReportQuery) { return this.dashboard.summary(user, query); }
