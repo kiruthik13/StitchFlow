@@ -150,13 +150,23 @@ const harness = createHookTestHarness();
 
 jest.mock('react', () => {
   const actual = jest.requireActual('react');
-  return {
-    ...actual,
+  const hooks = {
     useState: (init: any) => harness.useState(init),
     useRef: (init: any) => harness.useRef(init),
     useCallback: (fn: any, deps: any[]) => harness.useCallback(fn, deps),
     useMemo: (fn: any, deps: any[]) => harness.useMemo(fn, deps),
     useEffect: (fn: any, deps?: any[]) => harness.useEffect(fn, deps),
+    useSyncExternalStore: (_subscribe: any, getSnapshot: () => any) => getSnapshot(),
+    useDebugValue: () => {},
+  };
+  return {
+    __esModule: true,
+    ...actual,
+    ...hooks,
+    default: {
+      ...actual,
+      ...hooks,
+    },
   };
 });
 
@@ -172,7 +182,7 @@ jest.mock('react-native', () => ({
   Alert: { alert: jest.fn() },
   Linking: { openSettings: jest.fn() },
   Modal: 'Modal',
-  Platform: { OS: 'android' },
+  Platform: { OS: 'android', select: (obj: any) => obj.android ?? obj.default ?? obj.ios },
   NativeModules: {},
 }));
 
@@ -208,6 +218,12 @@ jest.mock('expo-haptics', () => ({
   NotificationFeedbackType: { Success: 'Success', Error: 'Error', Warning: 'Warning' },
 }));
 
+jest.mock('expo-constants', () => ({
+  __esModule: true,
+  default: { expoConfig: { version: '1.0.0' } },
+  expoConfig: { version: '1.0.0' },
+}));
+
 jest.mock('lucide-react-native', () => new Proxy({}, { get: () => 'Icon' }));
 
 jest.mock('../../src/store/themeStore', () => ({
@@ -223,6 +239,24 @@ jest.mock('../../src/store/authStore', () => ({
     serverPermissions: ['CAN_ENTER_PRODUCTION', 'CAN_CREATE_CARTON'],
   }),
 }));
+
+const mockStorageMap = new Map<string, string>();
+jest.mock('@react-native-async-storage/async-storage', () => {
+  const storageApi = {
+    getItem: jest.fn(async (k: string) => mockStorageMap.get(k) ?? null),
+    setItem: jest.fn(async (k: string, v: string) => {
+      mockStorageMap.set(k, v);
+    }),
+    removeItem: jest.fn(async (k: string) => {
+      mockStorageMap.delete(k);
+    }),
+  };
+  return {
+    __esModule: true,
+    default: storageApi,
+    ...storageApi,
+  };
+});
 
 jest.mock('../../src/store/demoStore', () => ({
   useDemoStore: () => ({
@@ -279,8 +313,11 @@ jest.mock('../../src/design-system/components/ConfirmSheet', () => ({ ConfirmShe
 jest.mock('../../src/design-system/components/StatusBadge', () => ({ StatusBadge: 'StatusBadge' }));
 
 import { useScanInput } from '../../src/hooks/useScanInput';
+import { useScanHistoryStore } from '../../src/store/scanHistoryStore';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const ScanTabScreen = require('../../app/(app)/(tabs)/scan').default;
+const scanScreenModule = '../../app/(app)/(tabs)/scan';
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const ScanTabScreen = require(scanScreenModule).default;
 
 function findElements(node: any, predicate: (el: any) => boolean, out: any[] = []): any[] {
   if (!node || typeof node !== 'object') return out;
@@ -306,6 +343,8 @@ describe('Camera lifecycle & useScanInput regression suite', () => {
     jest.useFakeTimers();
     harness.resetAll();
     mockPermState = { granted: true, canAskAgain: true };
+    mockStorageMap.clear();
+    useScanHistoryStore.setState({ entries: [], initialized: false });
   });
 
   afterEach(() => {
@@ -372,7 +411,7 @@ describe('Camera lifecycle & useScanInput regression suite', () => {
 
   it('requests permission when not granted and stays open across transient inactive AppState, closing only on background or blur', async () => {
     mockPermState = { granted: false, canAskAgain: true };
-    mockRequestPermission.mockResolvedValueOnce({ granted: true, canAskAgain: true });
+    mockRequestPermission.mockResolvedValue({ granted: true, canAskAgain: true });
 
     let tree = renderScreen();
     const openBtn = findElements(tree, (el) => el.type === 'AppButton' && el.props?.title === 'production:openScannerCamera')[0];
@@ -410,7 +449,7 @@ describe('Camera lifecycle & useScanInput regression suite', () => {
     // Explicit close starts 90ms deferred unmount timer
     const closeBtn = findElements(
       tree,
-      (el) => el.type === 'TouchableOpacity' && JSON.stringify(el.props?.children).includes('common:close'),
+      (el) => el.type === 'TouchableOpacity' && JSON.stringify(el.props?.children).includes('Close'),
     )[0];
     closeBtn.props.onPress();
 
@@ -454,6 +493,8 @@ describe('Camera lifecycle & useScanInput regression suite', () => {
     cam.props.onBarcodeScanned({ data: 'BND-00521', type: 'code128' });
     await Promise.resolve();
     await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     jest.advanceTimersByTime(120);
     expect(mockApiRequest).toHaveBeenCalledWith('/barcodes/resolve', expect.objectContaining({ method: 'POST' }));
     expect(mockApiRequest).toHaveBeenCalledTimes(2); // 1 resolve + 1 route
@@ -471,9 +512,20 @@ describe('Camera lifecycle & useScanInput regression suite', () => {
     cam.props.onBarcodeScanned({ data: 'SF:BND:UNKNOWN-999', type: 'qr' });
     await Promise.resolve();
     await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     jest.advanceTimersByTime(120);
     tree = renderScreen();
     expect(findElements(tree, (el) => el.type === 'StatusBadge' && el.props?.label === 'BARCODE UNREGISTERED').length).toBe(1);
+
+    // Both scans must be preserved in persistent history without overriding previous barcode
+    const savedHistory = useScanHistoryStore.getState().entries;
+    expect(savedHistory.length).toBe(2);
+    expect(savedHistory[0].barcode).toBe('SF:BND:UNKNOWN-999');
+    expect(savedHistory[0].status).toBe('unregistered');
+    expect(savedHistory[1].barcode).toBe('BND-00521');
+    expect(savedHistory[1].status).toBe('resolved');
+    expect(mockStorageMap.has('stitchflow_scan_history_v1')).toBe(true);
 
     // Native decoder fallback (takePictureAsync when native StitchFlowBarcode is absent)
     await findElements(tree, (el) => el.type === 'AppButton' && el.props?.title === 'production:openScannerCamera')[0].props.onPress();

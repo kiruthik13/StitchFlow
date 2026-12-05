@@ -56,6 +56,7 @@ import {
 import { useThemeStore } from '../../../src/store/themeStore';
 import { useAuthStore } from '../../../src/store/authStore';
 import { useDemoStore } from '../../../src/store/demoStore';
+import { useScanHistoryStore } from '../../../src/store/scanHistoryStore';
 import { AppText } from '../../../src/design-system/components/AppText';
 import { AppCard } from '../../../src/design-system/components/AppCard';
 import { AppButton } from '../../../src/design-system/components/AppButton';
@@ -162,6 +163,12 @@ export default function ScanTabScreen() {
   const { tokens } = useThemeStore();
   const { user, isDemoMode, serverPermissions } = useAuthStore();
   const { addScan, submitProductionQty, recentScans } = useDemoStore();
+  const {
+    entries: historyEntries,
+    initialize: initializeHistory,
+    addEntry: addHistoryEntry,
+    clearForUser: clearHistoryForUser,
+  } = useScanHistoryStore();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -212,6 +219,7 @@ export default function ScanTabScreen() {
 
   useEffect(() => {
     isMountedRef.current = true;
+    void initializeHistory();
     return () => {
       isMountedRef.current = false;
       scanGenerationRef.current += 1;
@@ -554,6 +562,16 @@ export default function ScanTabScreen() {
         const entity = resolved as ResolvedEntitySummary;
         setScannerState('RESOLVED_ENTITY');
         setResolvedEntity(entity);
+        addHistoryEntry({
+          userId: user?.id,
+          barcode: entity.matchedBarcode ?? barcode,
+          symbology: processed.symbology,
+          inputSource: processed.inputSource,
+          status: 'resolved',
+          entityType: entity.entityType,
+          jobCode: entity.jobCode,
+          summary: entity.name || entity.code || entity.jobCode || entity.factoryName || entity.entityType.toUpperCase(),
+        });
         recordScannerDiagnostic({
           state: 'RESOLVED_ENTITY',
           symbology: processed.symbology,
@@ -572,6 +590,16 @@ export default function ScanTabScreen() {
       const bundleResolved = resolved as LiveBundle;
       setScannerState('RESOLVED_ENTITY');
       setLiveBundle(bundleResolved);
+      addHistoryEntry({
+        userId: user?.id,
+        barcode: bundleResolved.bundleCode || barcode,
+        symbology: processed.symbology,
+        inputSource: processed.inputSource,
+        status: 'resolved',
+        entityType: 'bundle',
+        jobCode: bundleResolved.jobCode,
+        summary: `${bundleResolved.color} · ${bundleResolved.size} · ${bundleResolved.quantity} pcs`,
+      });
       recordScannerDiagnostic({
         state: 'RESOLVED_ENTITY',
         symbology: processed.symbology,
@@ -600,6 +628,14 @@ export default function ScanTabScreen() {
       if (error instanceof ApiError && error.statusCode === 404) {
         setScannerState('BARCODE_UNREGISTERED');
         setUnregisteredDecode(processed);
+        addHistoryEntry({
+          userId: user?.id,
+          barcode,
+          symbology: processed.symbology,
+          inputSource: processed.inputSource,
+          status: 'unregistered',
+          summary: 'Decoded payload not registered in workspace',
+        });
         recordScannerDiagnostic({
           state: 'BARCODE_UNREGISTERED',
           errorCode: 'BARCODE_NOT_RESOLVED',
@@ -740,6 +776,16 @@ export default function ScanTabScreen() {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
     }
     addScan(trimmed);
+    addHistoryEntry({
+      userId: user?.id,
+      barcode: trimmed,
+      symbology: 'QR_CODE',
+      inputSource: 'manual',
+      status: 'demo',
+      entityType: bundle ? 'bundle' : undefined,
+      jobCode: bundle?.jobCode,
+      summary: bundle ? `${bundle.color} · ${bundle.size} · ${bundle.quantity} pcs` : 'Demo scan',
+    });
     setPhase('resolved');
   };
 
@@ -1483,35 +1529,119 @@ export default function ScanTabScreen() {
           </AppCard>
         )}
 
-        {/* Recent Session Scan History */}
-        {recentScans.length > 0 && (
-          <AppCard padding={spacing[3.5]}>
-            <View style={styles.historyHeader}>
-              <History size={16} color={tokens.textSecondary} />
-              <AppText variant="label" bold style={{ marginLeft: spacing[2], color: tokens.textPrimary }}>
-                Session Scan Log ({recentScans.length})
-              </AppText>
-            </View>
-            {recentScans.slice(0, 5).map((code, i) => (
-              <View
-                key={i}
-                style={[
-                  styles.historyRow,
-                  { borderBottomColor: tokens.border },
-                  i === recentScans.slice(0, 5).length - 1 && { borderBottomWidth: 0 },
-                ]}
-              >
+        {/* Persistent Scan History (never overridden by subsequent scans) */}
+        {(() => {
+          const userHistory = historyEntries.filter((entry) => !entry.userId || !user?.id || entry.userId === user.id);
+          if (userHistory.length === 0) return null;
+          const visibleHistory = userHistory.slice(0, 20);
+          return (
+            <AppCard padding={spacing[3.5]}>
+              <View style={[styles.historyHeader, { justifyContent: 'space-between' }]}>
                 <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <BarcodeIcon size={14} color={tokens.textSecondary} />
-                  <AppText variant="codeSmall" mono bold style={{ color: tokens.textPrimary, marginLeft: spacing[2] }}>
-                    {code}
+                  <History size={16} color={tokens.textSecondary} />
+                  <AppText variant="label" bold style={{ marginLeft: spacing[2], color: tokens.textPrimary }}>
+                    {t('production:scanHistory', { defaultValue: 'Scan History' })} ({userHistory.length})
                   </AppText>
                 </View>
-                <StatusBadge label="VERIFIED" variant="neutral" size="sm" />
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing[2] }}>
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    onPress={() =>
+                      showShareFormatPicker({
+                        title: 'StitchFlow Scan History Log',
+                        subtitle: `${userHistory.length} scanned barcode(s)`,
+                        category: 'Scan History',
+                        referenceId: userHistory[0]?.barcode || 'SCAN-LOG',
+                        status: `${userHistory.length} Records`,
+                        rows: visibleHistory.map((item, idx) => ({
+                          label: `${idx + 1}. ${item.barcode}`,
+                          value: `${item.status.toUpperCase()} · ${item.jobCode || item.symbology}${item.summary ? ` · ${item.summary}` : ''}`,
+                        })),
+                      })
+                    }
+                    style={{ minHeight: 36, justifyContent: 'center', paddingHorizontal: spacing[2] }}
+                  >
+                    <AppText variant="caption" bold style={{ color: tokens.brand }}>
+                      {t('common:share', { defaultValue: 'Share' })}
+                    </AppText>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    onPress={() =>
+                      showConfirmSheet({
+                        title: t('common:clear', { defaultValue: 'Clear History' }),
+                        message: `Remove all ${userHistory.length} saved scan history entries?`,
+                        variant: 'danger',
+                        confirmLabel: t('common:clear', { defaultValue: 'Clear' }),
+                        cancelLabel: t('common:cancel', { defaultValue: 'Cancel' }),
+                        onConfirm: () => clearHistoryForUser(user?.id),
+                      })
+                    }
+                    style={{ minHeight: 36, justifyContent: 'center', paddingHorizontal: spacing[2] }}
+                  >
+                    <AppText variant="caption" bold style={{ color: tokens.danger }}>
+                      {t('common:clear', { defaultValue: 'Clear' })}
+                    </AppText>
+                  </TouchableOpacity>
+                </View>
               </View>
-            ))}
-          </AppCard>
-        )}
+              {visibleHistory.map((item, i) => {
+                const badgeVariant =
+                  item.status === 'resolved'
+                    ? 'success'
+                    : item.status === 'unregistered'
+                    ? 'warning'
+                    : item.status === 'error'
+                    ? 'danger'
+                    : 'brand';
+                const badgeLabel =
+                  item.status === 'resolved'
+                    ? 'RESOLVED'
+                    : item.status === 'unregistered'
+                    ? 'UNREGISTERED'
+                    : item.status === 'error'
+                    ? 'ERROR'
+                    : 'DEMO';
+                const timeStr = (() => {
+                  try {
+                    return new Date(item.scannedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                  } catch {
+                    return '';
+                  }
+                })();
+                return (
+                  <TouchableOpacity
+                    key={item.id}
+                    activeOpacity={0.75}
+                    onPress={() => {
+                      setManualCode(item.barcode);
+                      if (isDemoMode) resolveCode(item.barcode);
+                      else void lookupLive(item.barcode, { inputSource: 'manual' });
+                    }}
+                    style={[
+                      styles.historyRow,
+                      { borderBottomColor: tokens.border },
+                      i === visibleHistory.length - 1 && { borderBottomWidth: 0 },
+                    ]}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, marginRight: spacing[2] }}>
+                      <BarcodeIcon size={14} color={tokens.textSecondary} />
+                      <View style={{ marginLeft: spacing[2], flex: 1 }}>
+                        <AppText variant="codeSmall" mono bold style={{ color: tokens.textPrimary }}>
+                          {item.barcode}
+                        </AppText>
+                        <AppText variant="caption" color="secondary" numberOfLines={1}>
+                          {[item.symbology, item.jobCode, item.summary, timeStr].filter(Boolean).join(' · ')}
+                        </AppText>
+                      </View>
+                    </View>
+                    <StatusBadge label={badgeLabel} variant={badgeVariant} size="sm" />
+                  </TouchableOpacity>
+                );
+              })}
+            </AppCard>
+          );
+        })()}
       </ScrollView>
 
       {/* Confirm Action Sheet */}

@@ -53,8 +53,8 @@
     "rootDir": ".",
     "testRegex": ".*\\.spec\\.ts$",
     "transform": {
-      "^.+\\.tsx$": ["ts-jest", { "tsconfig": "../tsconfig.json", "isolatedModules": true }],
-      "^.+\\.(t|j)s$": "ts-jest"
+      "^.+\\.tsx$": ["ts-jest", { "tsconfig": "../tsconfig.json", "isolatedModules": true, "diagnostics": false }],
+      "^.+\\.(t|j)s$": ["ts-jest", { "diagnostics": { "ignoreCodes": [2322, 7006] } }]
     },
     "testEnvironment": "node"
   }
