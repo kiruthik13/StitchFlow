@@ -10,7 +10,6 @@ import { useDemoStore } from '../../store/demoStore';
 import { ApiError, apiRequest } from '../../services/api/apiClient';
 import { invalidateOperationalFlow } from '../../services/api/useFactoryUpdates';
 import { enqueueProductionEvent } from '../../services/offline/offlineQueueService';
-import { useNotificationStore } from '../../store/notificationStore';
 import { AppText } from '../../design-system/components/AppText';
 import { AppCard } from '../../design-system/components/AppCard';
 import { AppButton } from '../../design-system/components/AppButton';

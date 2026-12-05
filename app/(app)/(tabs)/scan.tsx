@@ -9,7 +9,6 @@ import {
   TextInput,
   Alert,
   Linking,
-  Share,
 } from 'react-native';
 import { showActionFeedback, showConfirmSheet, showShareFormatPicker, showSuccessWithShare } from '../../../src/store/actionFeedbackStore';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -56,7 +55,6 @@ import {
 import { useThemeStore } from '../../../src/store/themeStore';
 import { useAuthStore } from '../../../src/store/authStore';
 import { useDemoStore } from '../../../src/store/demoStore';
-import { useNotificationStore } from '../../../src/store/notificationStore';
 import { AppText } from '../../../src/design-system/components/AppText';
 import { AppCard } from '../../../src/design-system/components/AppCard';
 import { AppButton } from '../../../src/design-system/components/AppButton';
