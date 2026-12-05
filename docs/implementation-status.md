@@ -1,8 +1,8 @@
 # Implementation Status
 
-**Last Verified:** 2026-12-04  
+**Last Verified:** 2026-12-05  
 **Build:** 1.0.0 (Expo SDK 58 + NestJS 10)  
-**Latest Verified Audit Baseline:** Full-Stack Engineering Audit & Remediation (`27/27` live production DB migrations applied; staged migration `202612030028` verified on isolated PostgreSQL 18.7 staging with `28/28` migrations + full E2E suite, awaiting production rollout approval; `31/31` Jest suites / `197/197` tests + `npm run ts-check` + `cd backend && npm run build`)
+**Latest Verified Audit Baseline:** Full-Stack Engineering Audit & Remediation (`27/27` live production DB migrations applied; staged migration `202612030028` verified on isolated PostgreSQL 18.7 staging with `28/28` migrations + full E2E suite, awaiting production rollout approval; `32/32` Jest suites + `npm run ts-check` + `cd backend && npm run build`)
 
 ---
 
@@ -27,7 +27,7 @@
 | **Multi-Factory Hierarchy** | **IMPLEMENTED AND VERIFIED** | Canonical `app/(app)/md/factory/[id].tsx` (6-tab drilldown), `app/(app)/md/line/[id].tsx`, `GET /factories`, `GET /factories/:id/hierarchy`, `GET /factories/:id/lines/:lineId`. |
 | **Security & RBAC** | **IMPLEMENTED AND VERIFIED** | `JwtAuthGuard`, `PermissionsGuard` (`@RequirePermissions` / `@RequireAnyPermissions` including narrow `CAN_APPROVE_SUBORDINATE_ACCOUNTS`), `FactoryScopeGuard`, hardened non-enumerable `forgot-password`, approval-first `account_creation_requests` workflow, immutable `audit_logs`, private QC photo bucket. |
 | **Offline Queue** | **IMPLEMENTED AND VERIFIED (Unit/Code)** | `expo-sqlite` primary queue + `AsyncStorage` fallback + concurrent replay mutex (`offlineQueueService.ts`) + topological `POST /sync/production` replay. Physical airplane-mode device test pending manual APK build. |
-| **Hardware Integrations** | **IMPLEMENTED AND HARDENED (Device Test Pending)** | Camera (`expo-camera` ML Kit live optical scanner + ZXing-C++ / `StitchFlowBarcodeModule` native extended fallback + Tier 3 `stitchflow-1d-cv`), HID keyboard-wedge (`hidScannerAdapter.ts` + `useScanInput.ts`), 10-state diagnostics (`scanDiagnostics.ts`), and ZPL/TSPL thermal print (`thermalPrinterService.ts`) verified via TypeScript, Jest, and real PNG fixtures; physical Android APK & HID hardware verification pending manual EAS build. See [barcode-scanner-fix-report.md](file:///c:/Users/Kathik/Downloads/StitchFlow-main/docs/barcode-scanner-fix-report.md). |
+| **Hardware Integrations** | **IMPLEMENTED AND HARDENED (Device Test Pending)** | Camera (`expo-camera` ML Kit live optical scanner + ZXing-C++ / `StitchFlowBarcodeModule` native extended fallback + Tier 3 `stitchflow-1d-cv`), memoized `useScanInput.resetBuffer` & focus/`AppState` lifecycle isolation (`camera-lifecycle-regression.spec.ts`), persistent `AsyncStorage` Scan History (`scanHistoryStore.ts` with non-duplicating history tap & multi-select clear), HID keyboard-wedge (`hidScannerAdapter.ts` + `useScanInput.ts`), 10-state diagnostics (`scanDiagnostics.ts`), and ZPL/TSPL thermal print (`thermalPrinterService.ts`) verified via TypeScript, Jest, and real PNG fixtures; physical Android APK & HID hardware verification pending manual EAS build. See [barcode-scanner-fix-report.md](file:///c:/Users/Kathik/Downloads/StitchFlow-main/docs/barcode-scanner-fix-report.md). |
 | **Localization (i18n)** | **IMPLEMENTED AND VERIFIED** | `react-i18next` with `en.json`, `ta.json`, `hi.json`. |
 | **Deployment Config** | **IMPLEMENTED AND VERIFIED** | `eas.json` (`preview` APK, `production` AAB pointing to Railway URL with `EXPO_PUBLIC_DEMO_MODE=false`); Railway auto-deploys from `main`. |
 
@@ -49,8 +49,9 @@
 | **Factory Manager** | `FMDashboard` | `jobs/*`, `approvals`, `masters`, `management/users`, `management/tags`, `planning/*` | **IMPLEMENTED AND VERIFIED** (TS + Jest + FactoryScope 403 check) |
 | **Supervisor** | `SupervisorDashboard` | `operations/work-assignment`, `tailor-mapping`, `sam-monitor`, `cutting-entry` | **IMPLEMENTED AND VERIFIED** (TS + Jest) |
 | **Operator** | `OperatorDashboard` | `(tabs)/scan`, `bundles/[id]`, `operations/cutting-entry`, `sewing-entry`, `kaja-entry`, `ironing-entry`, `report-issue` | **IMPLEMENTED BUT NOT VERIFIED** (Physical scanner/device pending) |
-| **QC Inspector** | `QCDashboard` | `inspections/[id]`, `inline`, `endline`, `measurement`, `photo-evidence`, `reinspection` | **IMPLEMENTED AND VERIFIED** (TS + Jest QC equation checks) |
-| **Store / Dispatch** | `StoreDashboard` | `store/goods-receipt`, `inter-factory-transfer`, `locations`, `stock-count`, `dispatch`, `operations/input-*`, `output-*` | **IMPLEMENTED AND VERIFIED** (TS + Jest) |
+| **QC Inspector** | `QCDashboard` | `inspections/[id]`, `inline`, `endline`, `measurement`, `photo-evidence`, `reinspection`, `BundleEvidencePanel` | **IMPLEMENTED AND VERIFIED** (TS + Jest QC equation & evidence checks; per-capture UUID `requestId` & real `ApiError` surfacing) |
+| **Store / Dispatch** | `StoreDashboard` | `store/goods-receipt`, `inter-factory-transfer`, `locations`, `stock-count`, `dispatch`, `operations/input-*`, `output-*` | **IMPLEMENTED AND VERIFIED** (TS + Jest; `CutStockView` available cut-stock bundle picker + Camera Scan + `ApiError` surfacing; `StockMovementView` cut-stock flow alignment) |
+| **Workflow Intelligence** | `tasks/inbox`, `operations/shift-handover` | Smart Task Inbox, Shift Handover | **IMPLEMENTED AND VERIFIED** (TS + Jest; `eligibleSince` prev-step timing, `lastAcknowledged` audit lookup, remarks, error feedback, DB seed `seed-workflow-demo.ts`) |
 | **Packing Staff** | `PackingDashboard` | `cartons/create`, `cartons/[id]`, `packing/handover`, `packing/history`, `bundles/[id]` | **IMPLEMENTED AND VERIFIED** (TS + Jest) |
 
 ---

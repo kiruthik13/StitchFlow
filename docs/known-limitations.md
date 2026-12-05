@@ -1,6 +1,6 @@
 # Known Limitations
 
-**Last Verified:** 2026-12-04  
+**Last Verified:** 2026-12-05  
 **Source of Truth:** Codebase audit (`app/`, `src/`, `backend/src/`) and [testing-report.md](file:///c:/Users/Kathik/Downloads/StitchFlow-main/docs/testing-report.md).
 
 ---
@@ -26,3 +26,4 @@
 - **Phase 1–11 backend & screen wiring**: All 7 role dashboards, jobs, bulk CSV/XLSX import, approvals, bundles, cutting, routed stages, QC, packing, raw inventory, manifests, Multi-MD portfolio isolation (`0026`–`0027`), math integrity (`0025`), notifications (`0023`), location deactivation (`0024`), and PDF/OOXML XLSX reports are wired and verified via Jest (`30/30` suites, `188/188` tests).
 - **Expo SQLite offline storage**: Installed `expo-sqlite` (`~58.0.18`) and implemented WAL-mode `offlineQueueService.ts` storage with `AsyncStorage` migration bridge.
 - **Barcode scanner pipeline (`"Scan failed. Please try again."` blanket failures)**: Hardened on 2026-12-03 by removing the destructive 2.2s camera polling capture loop, preserving `raw` ML Kit GS1 `\x1d` payloads, fixing `itf14` variable-length classification, filtering HID modifier keys (`Shift`/`Alt`/`Control`/`CapsLock`), fixing non-packing carton 403 routing, adding exact-case lookup precedence on `/barcodes/resolve`, and introducing 10-state diagnostics (`scanDiagnostics.ts`) & `withStitchFlowBarcodeDecoder` manifest/gradle hardening. See [barcode-scanner-fix-report.md](file:///c:/Users/Kathik/Downloads/StitchFlow-main/docs/barcode-scanner-fix-report.md).
+- **Camera lifecycle, scan history, QC evidence & workflow fixes (2026-12-05)**: Resolved P0 camera auto-closing by memoizing `useScanInput.resetBuffer` and isolating focus/`AppState` cleanup (`camera-lifecycle-regression.spec.ts`); added persistent `AsyncStorage` scan history (`scanHistoryStore.ts`) with non-duplicating history tap re-lookup and multi-select clear; fixed `BundleEvidencePanel.tsx` per-capture UUID `requestId` reuse & real `ApiError` surfacing; aligned `workflow-intelligence.service.ts` Task Inbox (`eligibleSince`) & Shift Handover (`lastAcknowledged`, remarks, error feedback) with DB seed script `seed-workflow-demo.ts`; and fixed `CutStockView.tsx` (`output-out` available bundle picker, Camera Scan shortcut, `ApiError` surfacing) and `StockMovementView.tsx` cut-stock labels.

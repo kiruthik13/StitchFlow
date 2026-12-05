@@ -1,6 +1,6 @@
 # StitchFlow — Pending Implementation Register
 
-**Last Verified:** 2026-12-04  
+**Last Verified:** 2026-12-05  
 **Source of Truth:** Cross-check of all `docs/` files against `app/`, `src/`, `backend/src/`, `supabase/migrations/`, and `package.json`.
 
 ---
@@ -9,7 +9,7 @@
 
 | ID | Feature / Task | Priority | Business Impact | Technical Dependencies | Affected Roles | Existing Partial Implementation | Recommended Approach | Acceptance Criteria |
 |---|---|---|---|---|---|---|---|---|
-| **PEND-01** | **Physical Android APK Device & Hardware Verification** | **P0 (Mandatory)** | Camera scanning (ML Kit + ZXing-C++ MicroQR/DataBar + Tier 3 `CODE_11`), HID scanners, thermal printing, and SQLite airplane-mode replay are untested on physical floor devices | EAS `preview-test-arm64` APK, Android device, USB/BT HID scanner, Zebra/TSC thermal printer | Operator, QC, Store, Packing, FM | `scan.tsx`, `scanDiagnostics.ts`, `StitchFlowBarcodeModule.kt`, `hidScannerAdapter.ts`, `thermalPrinterService.ts`, `offlineQueueService.ts` | Build manual EAS APK and execute Physical Device Checklist in [deployment-guide.md](file:///c:/Users/Kathik/Downloads/StitchFlow-main/docs/deployment-guide.md) | Camera/torch, HID `\r`/`\n`, thermal tag print, and airplane-mode sync all pass on Android |
+| **PEND-01** | **Physical Android APK Device & Hardware Verification** | **P0 (Mandatory)** | Camera scanning (ML Kit + ZXing-C++ MicroQR/DataBar + Tier 3 `CODE_11`), HID scanners, thermal printing, and SQLite airplane-mode replay are untested on physical floor devices | EAS `preview-test-arm64` APK, Android device, USB/BT HID scanner, Zebra/TSC thermal printer | Operator, QC, Store, Packing, FM | `scan.tsx`, `scanHistoryStore.ts`, `scanDiagnostics.ts`, `StitchFlowBarcodeModule.kt`, `hidScannerAdapter.ts`, `thermalPrinterService.ts`, `offlineQueueService.ts`, `camera-lifecycle-regression.spec.ts` | Build manual EAS APK and execute Physical Device Checklist in [deployment-guide.md](file:///c:/Users/Kathik/Downloads/StitchFlow-main/docs/deployment-guide.md) | Camera/torch, HID `\r`/`\n`, thermal tag print, and airplane-mode sync all pass on Android |
 | **PEND-02** | **Controlled Production Rollout of Migration `202612030028`** | **P1 (High)** | Backend, frontend (`register.tsx`, `reset-password.tsx`, `management/users.tsx`), and isolated PG18 staging E2E (`28/28`) are verified; production Supabase still holds `27/27` migrations | Explicit approval to apply `202612030028` to production | Unauthenticated users, FM, Sup, MD | Complete backend, frontend UI, and PG18 staging verification ready | Apply `202612030028` via controlled production rollout runbook | Production `GET /health` reports `compatibility.status = "compatible"` |
 
 ---
