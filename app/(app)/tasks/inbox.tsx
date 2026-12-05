@@ -7,7 +7,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { apiRequest } from '../../../src/services/api/apiClient';
 import { useThemeStore } from '../../../src/store/themeStore';
 import { useAuthStore } from '../../../src/store/authStore';
-import { DEMO_TASK_INBOX } from '../../../src/fixtures/mockData';
 import { AppHeader } from '../../../src/design-system/components/AppHeader';
 import { AppCard } from '../../../src/design-system/components/AppCard';
 import { AppText } from '../../../src/design-system/components/AppText';
@@ -41,7 +40,7 @@ export default function SmartTaskInboxScreen() {
     queryFn: () => apiRequest<{ tasks: TaskItem[] }>(`/workflow/task-inbox?factoryId=${encodeURIComponent(user!.factoryId!)}`),
   });
 
-  const tasks = isDemoMode ? DEMO_TASK_INBOX : (query.data?.tasks ?? []);
+  const tasks = isDemoMode ? [] : (query.data?.tasks ?? []);
 
   return (
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>

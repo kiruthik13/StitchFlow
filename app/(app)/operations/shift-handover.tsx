@@ -9,7 +9,6 @@ import { ApiError, apiRequest } from '../../../src/services/api/apiClient';
 import { invalidateOperationalFlow } from '../../../src/services/api/useFactoryUpdates';
 import { useThemeStore } from '../../../src/store/themeStore';
 import { useAuthStore } from '../../../src/store/authStore';
-import { DEMO_SHIFT_HANDOVERS, DemoShiftHandoverSeed } from '../../../src/fixtures/mockData';
 import { AppHeader } from '../../../src/design-system/components/AppHeader';
 import { AppCard } from '../../../src/design-system/components/AppCard';
 import { AppText } from '../../../src/design-system/components/AppText';
@@ -52,9 +51,6 @@ export default function ShiftHandoverScreen() {
   const { t } = useTranslation(['common', 'production', 'errors']);
   const [shift, setShift] = useState<'morning' | 'evening' | 'overnight'>('morning');
   const [notes, setNotes] = useState('');
-  const [demoAckOverrides, setDemoAckOverrides] = useState<
-    Partial<Record<'morning' | 'evening' | 'overnight', DemoShiftHandoverSeed['lastAcknowledged']>>
-  >({});
 
   const query = useQuery({
     queryKey: ['shift-handover', user?.id, user?.factoryId, shift],
@@ -101,43 +97,10 @@ export default function ShiftHandoverScreen() {
     },
   });
 
-  const demoBase = DEMO_SHIFT_HANDOVERS[shift];
-  const d: ShiftHandoverSummary | undefined = isDemoMode
-    ? {
-        ...demoBase,
-        lastAcknowledged: demoAckOverrides[shift] !== undefined ? demoAckOverrides[shift] : demoBase.lastAcknowledged,
-      }
-    : query.data;
+  const d: ShiftHandoverSummary | undefined = isDemoMode ? undefined : query.data;
 
   const handleAcknowledge = () => {
-    if (isDemoMode) {
-      const ack = {
-        actorName: user?.name ?? 'Supervisor',
-        actorRole: user?.role ?? 'supervisor',
-        shiftLabel: `${shift} shift`,
-        notes: notes.trim() || null,
-        acknowledgedAt: new Date().toISOString(),
-      };
-      setDemoAckOverrides((prev) => ({ ...prev, [shift]: ack }));
-      setNotes('');
-      const details = [
-        { label: 'Shift', value: `${shift} shift` },
-        { label: 'Status', value: 'Acknowledged (Demo)' },
-      ];
-      showSuccessWithShare({
-        title: t('common:success'),
-        message: t('production:shiftHandoverAck', { defaultValue: 'Shift handover acknowledged' }),
-        details,
-        shareRecord: {
-          title: 'Shift Handover Acknowledged',
-          category: 'Shift Handover',
-          referenceId: shift.toUpperCase(),
-          status: 'Acknowledged',
-          rows: details,
-        },
-      });
-      return;
-    }
+    if (isDemoMode) return;
     ackMutation.mutate();
   };
 
