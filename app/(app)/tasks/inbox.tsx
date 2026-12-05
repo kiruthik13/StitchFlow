@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { apiRequest } from '../../../src/services/api/apiClient';
 import { useThemeStore } from '../../../src/store/themeStore';
 import { useAuthStore } from '../../../src/store/authStore';
+import { DEMO_TASK_INBOX } from '../../../src/fixtures/mockData';
 import { AppHeader } from '../../../src/design-system/components/AppHeader';
 import { AppCard } from '../../../src/design-system/components/AppCard';
 import { AppText } from '../../../src/design-system/components/AppText';
@@ -40,14 +41,29 @@ export default function SmartTaskInboxScreen() {
     queryFn: () => apiRequest<{ tasks: TaskItem[] }>(`/workflow/task-inbox?factoryId=${encodeURIComponent(user!.factoryId!)}`),
   });
 
+  const tasks = isDemoMode ? DEMO_TASK_INBOX : (query.data?.tasks ?? []);
+
   return (
     <View style={[styles.flex, { backgroundColor: tokens.background }]}>
       <AppHeader title={t('production:smartTaskInbox', { defaultValue: 'Smart Task Inbox' })} showBack onBack={() => router.back()} />
       <FlatList
-        data={isDemoMode ? [] : (query.data?.tasks ?? [])}
+        data={tasks}
         keyExtractor={(item) => item.id}
+        refreshing={!isDemoMode && query.isRefetching}
+        onRefresh={() => {
+          if (!isDemoMode) void query.refetch();
+        }}
         contentContainerStyle={{ padding: spacing[4], paddingBottom: insets.bottom + spacing[6] }}
-        ListEmptyComponent={<EmptyState title={t('common:noData')} />}
+        ListEmptyComponent={
+          !isDemoMode && query.isError ? (
+            <View style={{ gap: spacing[3] }}>
+              <EmptyState title={t('common:error', { defaultValue: 'Unable to load task inbox' })} />
+              <AppButton title={t('common:retry', { defaultValue: 'Retry' })} onPress={() => void query.refetch()} />
+            </View>
+          ) : (
+            <EmptyState title={t('common:noData')} />
+          )
+        }
         renderItem={({ item }) => (
           <AppCard padding={spacing[4]} style={{ marginBottom: spacing[3] }}>
             <View style={styles.row}>
@@ -60,6 +76,9 @@ export default function SmartTaskInboxScreen() {
             </View>
             <AppText variant="bodySmall" color="secondary">
               {item.jobCode} · {item.operation} · {item.availableQuantity} pcs · {item.waitingHours}h
+            </AppText>
+            <AppText variant="caption" color="secondary" style={{ marginTop: spacing[1] }}>
+              {item.location}
             </AppText>
             <AppButton
               title={t('common:open', { defaultValue: 'Scan / Open' })}

@@ -245,7 +245,14 @@ export class WorkflowIntelligenceService {
       `SELECT b.id AS "bundleId", b.barcode AS "bundleCode", j.id AS "jobId", j.job_code AS "jobCode",
               j.target_date::text AS "targetDate", l.name AS "lineName",
               s.id AS "stepId", s.stage_code AS "stageCode",
-              p.available, p.completed, b.created_at::text AS "eligibleSince",
+              p.available, p.completed,
+              COALESCE(
+                (SELECT MAX(bse.created_at)
+                 FROM public.bundle_stage_events bse
+                 JOIN public.job_route_steps prev ON prev.id = bse.step_id
+                 WHERE bse.bundle_id = b.id AND prev.ordinal < s.ordinal),
+                b.created_at
+              )::text AS "eligibleSince",
               COALESCE(qb.rework - qb.reworked, 0)::int AS "reworkPending"
        FROM public.bundles b
        JOIN public.jobs j ON j.id = b.job_id AND j.status = 'active'
@@ -647,6 +654,27 @@ export class WorkflowIntelligenceService {
           WHERE ${factoryScope} AND f.id = $4 AND j.status = 'active' AND b.status = 'active')::text AS "pendingInspections"`,
       [...jobScopeParams(user), factoryId],
     );
+    const { rows: [lastAck] } = await this.db.query<{
+      actorName: string;
+      actorRole: string;
+      shiftLabel: string;
+      notes: string | null;
+      acknowledgedAt: string;
+    }>(
+      `SELECT actor_name AS "actorName",
+              actor_role AS "actorRole",
+              new_values->>'shiftLabel' AS "shiftLabel",
+              new_values->>'notes' AS notes,
+              created_at::text AS "acknowledgedAt"
+       FROM public.audit_logs
+       WHERE organization_id = $1
+         AND factory_id = $2
+         AND action = 'SHIFT_HANDOVER_ACKNOWLEDGED'
+         AND LOWER(COALESCE(new_values->>'shiftLabel', '')) LIKE $3
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [user.organizationId, factoryId, `${shift}%`],
+    );
     return {
       factoryId,
       shift,
@@ -662,6 +690,7 @@ export class WorkflowIntelligenceService {
       pendingInspections: Number(summary?.pendingInspections ?? 0),
       openExceptions: exceptions.total,
       criticalExceptions: exceptions.criticalCount,
+      lastAcknowledged: lastAck ?? null,
       generatedAt: new Date().toISOString(),
     };
   }
