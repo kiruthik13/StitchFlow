@@ -99,14 +99,16 @@ export function useScanInput(
     lastKeystrokeRef.current = now;
   }, [buffer, submitBuffer]);
 
+  const resetBuffer = useCallback(() => {
+    setBuffer('');
+    intervalsRef.current = [];
+    lastKeystrokeRef.current = 0;
+  }, []);
+
   return {
     buffer,
     handleKeyInput,
     submitBuffer,
-    resetBuffer: () => {
-      setBuffer('');
-      intervalsRef.current = [];
-      lastKeystrokeRef.current = 0;
-    },
+    resetBuffer,
   };
 }

@@ -180,7 +180,11 @@ export default function ScanTabScreen() {
   const [scanPaused, setScanPaused] = useState(false);
   const scanLockedRef = useRef(false);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const initTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cameraSessionIdRef = useRef(0);
   const [scannerState, setScannerState] = useState<ScannerState>('IDLE');
+  const scannerStateRef = useRef<ScannerState>('IDLE');
+  scannerStateRef.current = scannerState;
   const [scannerError, setScannerError] = useState<{ code: ScannerErrorCode; message: string } | null>(null);
   const [liveBundle, setLiveBundle] = useState<LiveBundle | null>(null);
   const [resolvedEntity, setResolvedEntity] = useState<ResolvedEntitySummary | null>(null);
@@ -203,13 +207,17 @@ export default function ScanTabScreen() {
     setHidConnected(meta.source !== 'manual');
     hidScannerAdapter.emitScan(scannedCode, meta.source);
   });
+  const resetBufferRef = useRef(resetBuffer);
+  resetBufferRef.current = resetBuffer;
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
       scanGenerationRef.current += 1;
+      cameraSessionIdRef.current += 1;
       if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+      if (initTimeoutRef.current) clearTimeout(initTimeoutRef.current);
       activeAbortRef.current?.abort();
       activeAbortRef.current = null;
     };
@@ -227,30 +235,60 @@ export default function ScanTabScreen() {
     });
   }, [isDemoMode]);
 
+  // Execute focus cleanup ONLY on actual screen blur or unmount (never on normal re-renders)
   useFocusEffect(useCallback(() => () => {
     scanGenerationRef.current += 1;
+    cameraSessionIdRef.current += 1;
+    if (closeTimerRef.current) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    if (initTimeoutRef.current) {
+      clearTimeout(initTimeoutRef.current);
+      initTimeoutRef.current = null;
+    }
     activeAbortRef.current?.abort();
     activeAbortRef.current = null;
     inFlight.current = false;
+    scanLockedRef.current = false;
     setBusy(false);
+    setScanPaused(false);
     setCameraActive(false);
     setCameraReady(false);
     setTorchOn(false);
-    resetBuffer();
-  }, [resetBuffer]));
+    setScannerState((prev) =>
+      prev === 'CAMERA_INITIALIZING' || prev === 'SCANNING_ACTIVE' ? 'IDLE' : prev,
+    );
+    resetBufferRef.current();
+  }, []));
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
-      if (state !== 'active') {
+      // Only close camera on actual background transitions, not transient Android 'inactive' window/permission states
+      if (state === 'background') {
         scanGenerationRef.current += 1;
+        cameraSessionIdRef.current += 1;
+        if (closeTimerRef.current) {
+          clearTimeout(closeTimerRef.current);
+          closeTimerRef.current = null;
+        }
+        if (initTimeoutRef.current) {
+          clearTimeout(initTimeoutRef.current);
+          initTimeoutRef.current = null;
+        }
         activeAbortRef.current?.abort();
         activeAbortRef.current = null;
         inFlight.current = false;
+        scanLockedRef.current = false;
         setBusy(false);
+        setScanPaused(false);
         setCameraActive(false);
         setCameraReady(false);
         setTorchOn(false);
-      } else if (scannerState === 'CAMERA_PERMISSION_REQUIRED') {
+        setScannerState((prev) =>
+          prev === 'CAMERA_INITIALIZING' || prev === 'SCANNING_ACTIVE' ? 'IDLE' : prev,
+        );
+      } else if (state === 'active' && scannerStateRef.current === 'CAMERA_PERMISSION_REQUIRED') {
         void ExpoCamera.getCameraPermissionsAsync().then((perm) => {
           if (isMountedRef.current && perm.granted) {
             setScannerState('IDLE');
@@ -260,7 +298,7 @@ export default function ScanTabScreen() {
       }
     });
     return () => sub.remove();
-  }, [scannerState]);
+  }, []);
 
   const scanExtendedFrame = useCallback(async () => {
     if (!cameraRef.current || !cameraReady) {
@@ -376,11 +414,38 @@ export default function ScanTabScreen() {
         clearTimeout(closeTimerRef.current);
         closeTimerRef.current = null;
       }
+      if (initTimeoutRef.current) {
+        clearTimeout(initTimeoutRef.current);
+        initTimeoutRef.current = null;
+      }
+      const sessionId = ++cameraSessionIdRef.current;
       setResolvedEntity(null);
       setUnregisteredDecode(null);
       setLiveBundle(null);
       setScannerState('CAMERA_INITIALIZING');
       setCameraActive(true);
+      initTimeoutRef.current = setTimeout(() => {
+        initTimeoutRef.current = null;
+        if (!isMountedRef.current || cameraSessionIdRef.current !== sessionId) return;
+        const msg = t(getScannerErrorTranslationKey('CAMERA_NOT_READY'));
+        closeCameraSafely();
+        setScannerState('SCAN_ERROR');
+        setScannerError({
+          code: 'CAMERA_NOT_READY',
+          message: `${msg} (Camera initialization timed out. Close other camera apps and try again.)`,
+        });
+        recordScannerDiagnostic({
+          state: 'SCAN_ERROR',
+          errorCode: 'CAMERA_NOT_READY',
+          inputSource: 'camera',
+          summary: 'Camera initialization timed out after 8000ms',
+        });
+        showActionFeedback({
+          tone: 'error',
+          title: t('common:scanBarcode'),
+          message: `${msg} Camera preview did not start in time. Please try again.`,
+        });
+      }, 8000);
     } catch (err) {
       const msg = t(getScannerErrorTranslationKey('CAMERA_NOT_READY'));
       setCameraActive(false);
@@ -400,15 +465,27 @@ export default function ScanTabScreen() {
     }
   };
 
-  const closeCameraSafely = useCallback(() => {
+  const closeCameraSafely = useCallback((nextState?: ScannerState) => {
+    const closingSessionId = cameraSessionIdRef.current;
     scanLockedRef.current = true;
     setScanPaused(true);
     setCameraReady(false);
     setTorchOn(false);
+    if (initTimeoutRef.current) {
+      clearTimeout(initTimeoutRef.current);
+      initTimeoutRef.current = null;
+    }
+    if (nextState) {
+      setScannerState(nextState);
+    } else {
+      setScannerState((prev) =>
+        prev === 'CAMERA_INITIALIZING' || prev === 'SCANNING_ACTIVE' ? 'IDLE' : prev,
+      );
+    }
     if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
     closeTimerRef.current = setTimeout(() => {
       closeTimerRef.current = null;
-      if (isMountedRef.current) {
+      if (isMountedRef.current && cameraSessionIdRef.current === closingSessionId) {
         setCameraActive(false);
       }
     }, 90);
@@ -767,8 +844,7 @@ export default function ScanTabScreen() {
             <CameraErrorBoundary
               onError={(err) => {
                 const msg = t(getScannerErrorTranslationKey('CAMERA_NOT_READY'));
-                closeCameraSafely();
-                setScannerState('SCAN_ERROR');
+                closeCameraSafely('SCAN_ERROR');
                 setScannerError({
                   code: 'CAMERA_NOT_READY',
                   message: `${msg}${err?.message ? ` (${err.message})` : ''}`,
@@ -788,13 +864,16 @@ export default function ScanTabScreen() {
                 facing="back"
                 enableTorch={torchOn}
                 onCameraReady={() => {
+                  if (initTimeoutRef.current) {
+                    clearTimeout(initTimeoutRef.current);
+                    initTimeoutRef.current = null;
+                  }
                   setCameraReady(true);
                   setScannerState('SCANNING_ACTIVE');
                 }}
                 onMountError={(event) => {
                   const msg = t(getScannerErrorTranslationKey('CAMERA_NOT_READY'));
-                  closeCameraSafely();
-                  setScannerState('SCAN_ERROR');
+                  closeCameraSafely('SCAN_ERROR');
                   setScannerError({
                     code: 'CAMERA_NOT_READY',
                     message: `${msg}${event?.message ? ` (${event.message})` : ''}`,

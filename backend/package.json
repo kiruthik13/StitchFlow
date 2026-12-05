@@ -47,11 +47,13 @@
     "moduleFileExtensions": [
       "js",
       "json",
-      "ts"
+      "ts",
+      "tsx"
     ],
     "rootDir": ".",
     "testRegex": ".*\\.spec\\.ts$",
     "transform": {
+      "^.+\\.tsx$": ["ts-jest", { "tsconfig": "../tsconfig.json", "isolatedModules": true }],
       "^.+\\.(t|j)s$": "ts-jest"
     },
     "testEnvironment": "node"
