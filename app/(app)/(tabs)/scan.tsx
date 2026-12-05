@@ -9,6 +9,7 @@ import {
   TextInput,
   Alert,
   Linking,
+  Modal,
 } from 'react-native';
 import { showActionFeedback, showConfirmSheet, showShareFormatPicker, showSuccessWithShare } from '../../../src/store/actionFeedbackStore';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -176,6 +177,9 @@ export default function ScanTabScreen() {
   const [permission, requestPermission] = useCameraPermissions();
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
+  const [scanPaused, setScanPaused] = useState(false);
+  const scanLockedRef = useRef(false);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [scannerState, setScannerState] = useState<ScannerState>('IDLE');
   const [scannerError, setScannerError] = useState<{ code: ScannerErrorCode; message: string } | null>(null);
   const [liveBundle, setLiveBundle] = useState<LiveBundle | null>(null);
@@ -205,6 +209,7 @@ export default function ScanTabScreen() {
     return () => {
       isMountedRef.current = false;
       scanGenerationRef.current += 1;
+      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
       activeAbortRef.current?.abort();
       activeAbortRef.current = null;
     };
@@ -365,6 +370,12 @@ export default function ScanTabScreen() {
         return;
       }
       setCameraReady(false);
+      setScanPaused(false);
+      scanLockedRef.current = false;
+      if (closeTimerRef.current) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
       setResolvedEntity(null);
       setUnregisteredDecode(null);
       setLiveBundle(null);
@@ -389,6 +400,20 @@ export default function ScanTabScreen() {
     }
   };
 
+  const closeCameraSafely = useCallback(() => {
+    scanLockedRef.current = true;
+    setScanPaused(true);
+    setCameraReady(false);
+    setTorchOn(false);
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null;
+      if (isMountedRef.current) {
+        setCameraActive(false);
+      }
+    }, 90);
+  }, []);
+
   const lookupLive = async (
     value: string,
     opts?: { expoType?: string; inputSource?: ScannerInputSource },
@@ -398,9 +423,7 @@ export default function ScanTabScreen() {
     if (!validation.valid || !validation.processed) {
       const code: ScannerErrorCode = validation.errorCode ?? 'INVALID_BARCODE_PAYLOAD';
       const msg = validation.reason ?? t(getScannerErrorTranslationKey(code));
-      setCameraActive(false);
-      setCameraReady(false);
-      setTorchOn(false);
+      closeCameraSafely();
       setScannerState('SCAN_ERROR');
       setScannerError({ code, message: msg });
       recordScannerDiagnostic({
@@ -409,7 +432,7 @@ export default function ScanTabScreen() {
         inputSource: opts?.inputSource ?? 'manual',
         summary: `Local barcode validation failed: ${validation.reason ?? code}`,
       });
-      Alert.alert(t('errors:validationError'), msg);
+      showActionFeedback({ tone: 'warning', title: t('errors:validationError'), message: msg });
       return;
     }
 
@@ -423,9 +446,7 @@ export default function ScanTabScreen() {
     setLastProcessed(processed);
     inFlight.current = true;
     setBusy(true);
-    setCameraActive(false);
-    setCameraReady(false);
-    setTorchOn(false);
+    closeCameraSafely();
     setScannerError(null);
     setScannerState('BARCODE_DECODED');
     setLiveBundle(null);
@@ -732,140 +753,104 @@ export default function ScanTabScreen() {
         ]}
         showsVerticalScrollIndicator={false}
       >
-        {/* Optical Viewport / Industrial HUD */}
-        <View
-          style={[
-            styles.viewport,
-            {
-              height: cameraActive ? 320 : 250,
-              borderColor: tokens.border,
-              backgroundColor: tokens.surfaceSecondary,
-            },
-          ]}
+        {/* Dedicated Full-Screen Camera Modal (outside ScrollView/borderRadius so Android SurfaceView never crashes) */}
+        <Modal
+          visible={!isDemoMode && cameraActive}
+          animationType="slide"
+          statusBarTranslucent
+          onRequestClose={() => {
+            closeCameraSafely();
+            setScannerState('IDLE');
+          }}
         >
-          {!isDemoMode && cameraActive && (
-            <View style={StyleSheet.absoluteFill} collapsable={false}>
-              <CameraErrorBoundary
-                onError={(err) => {
+          <View style={[styles.cameraModalRoot, { backgroundColor: tokens.overlay }]}>
+            <CameraErrorBoundary
+              onError={(err) => {
+                const msg = t(getScannerErrorTranslationKey('CAMERA_NOT_READY'));
+                closeCameraSafely();
+                setScannerState('SCAN_ERROR');
+                setScannerError({
+                  code: 'CAMERA_NOT_READY',
+                  message: `${msg}${err?.message ? ` (${err.message})` : ''}`,
+                });
+                recordScannerDiagnostic({
+                  state: 'SCAN_ERROR',
+                  errorCode: 'CAMERA_NOT_READY',
+                  inputSource: 'camera',
+                  summary: `Camera render failed: ${err?.message ?? 'unknown'}`,
+                });
+                showActionFeedback({ tone: 'error', title: t('common:scanBarcode'), message: msg });
+              }}
+            >
+              <CameraView
+                ref={cameraRef}
+                style={StyleSheet.absoluteFill}
+                facing="back"
+                enableTorch={torchOn}
+                onCameraReady={() => {
+                  setCameraReady(true);
+                  setScannerState('SCANNING_ACTIVE');
+                }}
+                onMountError={(event) => {
                   const msg = t(getScannerErrorTranslationKey('CAMERA_NOT_READY'));
-                  setCameraActive(false);
-                  setCameraReady(false);
-                  setTorchOn(false);
+                  closeCameraSafely();
                   setScannerState('SCAN_ERROR');
                   setScannerError({
                     code: 'CAMERA_NOT_READY',
-                    message: `${msg}${err?.message ? ` (${err.message})` : ''}`,
+                    message: `${msg}${event?.message ? ` (${event.message})` : ''}`,
                   });
                   recordScannerDiagnostic({
                     state: 'SCAN_ERROR',
                     errorCode: 'CAMERA_NOT_READY',
                     inputSource: 'camera',
-                    summary: `Camera render failed: ${err?.message ?? 'unknown'}`,
+                    summary: `Camera mount failed: ${event?.message ?? 'unknown'}`,
                   });
+                  showActionFeedback({ tone: 'error', title: t('common:scanBarcode'), message: msg });
                 }}
-              >
-                <CameraView
-                  ref={cameraRef}
-                  style={StyleSheet.absoluteFill}
-                  facing="back"
-                  enableTorch={torchOn}
-                  onCameraReady={() => {
-                    setCameraReady(true);
-                    setScannerState('SCANNING_ACTIVE');
-                  }}
-                  onMountError={(event) => {
-                    const msg = t(getScannerErrorTranslationKey('CAMERA_NOT_READY'));
-                    setCameraActive(false);
-                    setCameraReady(false);
-                    setTorchOn(false);
-                    setScannerState('SCAN_ERROR');
-                    setScannerError({
-                      code: 'CAMERA_NOT_READY',
-                      message: `${msg}${event?.message ? ` (${event.message})` : ''}`,
-                    });
+                barcodeScannerSettings={{
+                  barcodeTypes: [
+                    'qr', 'code128', 'code39', 'code93', 'itf14',
+                    'ean13', 'ean8', 'upc_a', 'upc_e', 'codabar',
+                    'datamatrix', 'pdf417', 'aztec',
+                  ],
+                }}
+                onBarcodeScanned={busy || scanPaused ? undefined : (event) => {
+                  if (scanLockedRef.current || inFlight.current) return;
+                  try {
+                    const rawPayload = (event as { raw?: string; data?: string })?.raw ?? event?.data;
+                    if (typeof rawPayload !== 'string' || !rawPayload.trim()) return;
+                    scanLockedRef.current = true;
+                    setScanPaused(true);
+                    void lookupLive(rawPayload, { expoType: event?.type, inputSource: 'camera' });
+                  } catch (err) {
+                    scanLockedRef.current = false;
+                    setScanPaused(false);
                     recordScannerDiagnostic({
                       state: 'SCAN_ERROR',
-                      errorCode: 'CAMERA_NOT_READY',
+                      errorCode: 'INVALID_BARCODE_PAYLOAD',
                       inputSource: 'camera',
-                      summary: `Camera mount failed: ${event?.message ?? 'unknown'}`,
+                      summary: `onBarcodeScanned threw: ${err instanceof Error ? err.message : 'unknown'}`,
                     });
-                  }}
-                  barcodeScannerSettings={{
-                    barcodeTypes: [
-                      'qr', 'code128', 'code39', 'code93', 'itf14',
-                      'ean13', 'ean8', 'upc_a', 'upc_e', 'codabar',
-                      'datamatrix', 'pdf417', 'aztec',
-                    ],
-                  }}
-                  onBarcodeScanned={busy ? undefined : (event) => {
-                    const rawPayload = (event as { raw?: string; data: string }).raw ?? event.data;
-                    void lookupLive(rawPayload, { expoType: event.type, inputSource: 'camera' });
-                  }}
-                />
-              </CameraErrorBoundary>
-            </View>
-          )}
-          {/* Laser Corner Reticles */}
-          <View pointerEvents="none" style={[styles.bracketTL, { borderColor: tokens.brand }]} />
-          <View pointerEvents="none" style={[styles.bracketTR, { borderColor: tokens.brand }]} />
-          <View pointerEvents="none" style={[styles.bracketBL, { borderColor: tokens.brand }]} />
-          <View pointerEvents="none" style={[styles.bracketBR, { borderColor: tokens.brand }]} />
+                  }
+                }}
+              />
+            </CameraErrorBoundary>
 
-          {(!cameraActive || isDemoMode) ? (
-            /* Central Target Reticle */
-            <View style={styles.viewportContent}>
-              <View style={[styles.iconAura, { backgroundColor: tokens.brandLight }]}>
-                <ScanLine size={44} color={tokens.brand} strokeWidth={1.75} />
-              </View>
-
-              <AppText variant="label" bold center style={{ color: tokens.textPrimary, marginTop: spacing[3] }}>
+            {/* Full-screen viewfinder framing brackets & bottom controls */}
+            <View pointerEvents="none" style={[styles.cameraModalFrame, { borderColor: tokens.brand }]} />
+            <View style={[styles.cameraModalTopBar, { top: insets.top + spacing[3] }]}>
+              <AppText variant="label" bold style={{ color: tokens.textInverse }}>
                 {t('common:scanBarcode')}
               </AppText>
-              <AppText variant="caption" color="secondary" center style={{ marginTop: 2, paddingHorizontal: spacing[4] }}>
-                QR codes and Code-128 industrial tags are decoded instantly.
+              <AppText variant="caption" style={{ color: tokens.textInverse, marginTop: 2 }}>
+                {cameraReady ? 'Align QR or 1D barcode inside frame' : 'Initializing camera...'}
               </AppText>
-
-              {!isDemoMode && (
-                <AppButton title={t('production:openScannerCamera')} onPress={() => void openCamera()} disabled={busy} />
-              )}
-              {/* Torch Control Button */}
-              <TouchableOpacity
-                activeOpacity={0.8}
-                onPress={() => { if (isDemoMode) setTorchOn(!torchOn); }}
-                style={[
-                  styles.torchBtn,
-                  {
-                    backgroundColor: torchOn ? tokens.warning : tokens.surface,
-                    borderColor: torchOn ? tokens.warning : tokens.border,
-                  },
-                ]}
-              >
-                <Flashlight
-                  size={16}
-                  color={torchOn ? tokens.textInverse : tokens.textSecondary}
-                  strokeWidth={2}
-                />
-                <AppText
-                  variant="caption"
-                  bold
-                  style={{
-                    color: torchOn ? tokens.textInverse : tokens.textSecondary,
-                    marginLeft: spacing[1.5],
-                  }}
-                >
-                  TORCH: {torchOn ? 'ON' : 'OFF'}
-                </AppText>
-              </TouchableOpacity>
             </View>
-          ) : (
-            /* Live Camera Bottom Controls (keeps center preview clear for scanning) */
-            <View style={styles.cameraOverlayBar}>
+            <View style={[styles.cameraOverlayBar, { bottom: insets.bottom + spacing[5] }]}>
               <TouchableOpacity
                 activeOpacity={0.8}
                 onPress={() => {
-                  setCameraActive(false);
-                  setCameraReady(false);
-                  setTorchOn(false);
+                  closeCameraSafely();
                   setScannerState('IDLE');
                 }}
                 style={[styles.cameraChipBtn, { backgroundColor: tokens.surface, borderColor: tokens.border }]}
@@ -919,7 +904,71 @@ export default function ScanTabScreen() {
                 </AppText>
               </TouchableOpacity>
             </View>
-          )}
+          </View>
+        </Modal>
+
+        {/* Optical Viewport / Industrial HUD */}
+        <View
+          style={[
+            styles.viewport,
+            {
+              height: 250,
+              borderColor: tokens.border,
+              backgroundColor: tokens.surfaceSecondary,
+            },
+          ]}
+        >
+          {/* Laser Corner Reticles */}
+          <View pointerEvents="none" style={[styles.bracketTL, { borderColor: tokens.brand }]} />
+          <View pointerEvents="none" style={[styles.bracketTR, { borderColor: tokens.brand }]} />
+          <View pointerEvents="none" style={[styles.bracketBL, { borderColor: tokens.brand }]} />
+          <View pointerEvents="none" style={[styles.bracketBR, { borderColor: tokens.brand }]} />
+
+          {/* Central Target Reticle */}
+          <View style={styles.viewportContent}>
+            <View style={[styles.iconAura, { backgroundColor: tokens.brandLight }]}>
+              <ScanLine size={44} color={tokens.brand} strokeWidth={1.75} />
+            </View>
+
+            <AppText variant="label" bold center style={{ color: tokens.textPrimary, marginTop: spacing[3] }}>
+              {t('common:scanBarcode')}
+            </AppText>
+            <AppText variant="caption" color="secondary" center style={{ marginTop: 2, paddingHorizontal: spacing[4] }}>
+              QR codes and Code-128 industrial tags are decoded instantly.
+            </AppText>
+
+            {!isDemoMode && (
+              <AppButton title={t('production:openScannerCamera')} onPress={() => void openCamera()} disabled={busy} />
+            )}
+            {/* Torch Control Button */}
+            <TouchableOpacity
+              activeOpacity={0.8}
+              onPress={() => { if (isDemoMode) setTorchOn(!torchOn); }}
+              style={[
+                styles.torchBtn,
+                {
+                  backgroundColor: torchOn ? tokens.warning : tokens.surface,
+                  borderColor: torchOn ? tokens.warning : tokens.border,
+                },
+              ]}
+            >
+              <Flashlight
+                size={16}
+                color={torchOn ? tokens.textInverse : tokens.textSecondary}
+                strokeWidth={2}
+              />
+              <AppText
+                variant="caption"
+                bold
+                style={{
+                  color: torchOn ? tokens.textInverse : tokens.textSecondary,
+                  marginLeft: spacing[1.5],
+                }}
+              >
+                TORCH: {torchOn ? 'ON' : 'OFF'}
+              </AppText>
+            </TouchableOpacity>
+          </View>
         </View>
 
         {/* Quick Demo Scan Chips */}
@@ -1539,6 +1588,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: spacing[2],
+  },
+  cameraModalRoot: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  cameraModalTopBar: {
+    position: 'absolute',
+    left: spacing[4],
+    right: spacing[4],
+    alignItems: 'center',
+  },
+  cameraModalFrame: {
+    width: 260,
+    height: 260,
+    borderWidth: 2,
+    borderRadius: radii.xl,
   },
   cameraChipBtn: {
     flexDirection: 'row',
