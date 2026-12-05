@@ -18,6 +18,24 @@ interface Evidence {
   photos: { id: string; createdAt: string }[];
 }
 
+function createUuidV4(): string {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
+    const r = (Math.random() * 16) | 0;
+    const v = ch === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function getEvidenceErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof ApiError && error.statusCode > 0 && error.message) {
+    return error.message;
+  }
+  if (error instanceof ApiError && error.statusCode === 0 && error.message) {
+    return error.message;
+  }
+  return fallback;
+}
+
 export function BundleEvidencePanel({ bundleId }: { bundleId: string }) {
   const { t } = useTranslation(['common', 'errors', 'production']);
   const user = useAuthStore(state => state.user);
@@ -75,7 +93,7 @@ export function BundleEvidencePanel({ bundleId }: { bundleId: string }) {
       setMeasurement('');
       void cache.invalidateQueries({ queryKey: key });
     },
-    onError: () => Alert.alert(t('errors:serverError')),
+    onError: (error) => Alert.alert(t('errors:validationError'), getEvidenceErrorMessage(error, t('errors:serverError'))),
   });
 
   const startPhoto = async () => {
@@ -92,11 +110,11 @@ export function BundleEvidencePanel({ bundleId }: { bundleId: string }) {
     try {
       const picture = await camera.current.takePictureAsync({ quality: 0.55 });
       if (picture) {
-        setCapture({ uri: picture.uri, requestId: evidence.data.requestId });
+        setCapture({ uri: picture.uri, requestId: createUuidV4() });
         setTakingPhoto(false);
       }
-    } catch {
-      Alert.alert(t('errors:serverError'));
+    } catch (error) {
+      Alert.alert(t('errors:validationError'), getEvidenceErrorMessage(error, t('errors:serverError')));
     } finally {
       setCapturing(false);
     }
@@ -112,12 +130,12 @@ export function BundleEvidencePanel({ bundleId }: { bundleId: string }) {
       setCapture(null);
       void cache.invalidateQueries({ queryKey: key });
     },
-    onError: () => Alert.alert(t('errors:serverError')),
+    onError: (error) => Alert.alert(t('errors:validationError'), getEvidenceErrorMessage(error, t('errors:serverError'))),
   });
   const viewPhoto = useMutation({
     mutationFn: (id: string) => apiRequest<{ url: string }>(`${endpoint}/photos/${encodeURIComponent(id)}`),
     onSuccess: result => setImage(result.url),
-    onError: () => Alert.alert(t('errors:serverError')),
+    onError: (error) => Alert.alert(t('errors:validationError'), getEvidenceErrorMessage(error, t('errors:serverError'))),
   });
 
   return (
@@ -134,7 +152,7 @@ export function BundleEvidencePanel({ bundleId }: { bundleId: string }) {
           <AppButton key={spec.id} title={`${spec.point} · ${spec.minimumMm}–${spec.maximumMm}`}
             variant={selection?.specId === spec.id ? 'primary' : 'outline'} size="sm"
             onPress={() => {
-              if (evidence.data) setSelection({ specId: spec.id, requestId: evidence.data.requestId });
+              if (evidence.data) setSelection({ specId: spec.id, requestId: createUuidV4() });
             }} />
         ))}
         {selection && <>
