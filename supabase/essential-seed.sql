@@ -58,7 +58,6 @@ INSERT INTO public.role_permissions (role_code, permission_code) VALUES
   ('supervisor', 'CAN_ASSIGN_WORK'),
   ('supervisor', 'CAN_ENTER_PRODUCTION'),
   ('supervisor', 'CAN_VIEW_EXECUTIVE_REPORTS'),
-  ('supervisor', 'CAN_APPROVE_SUBORDINATE_ACCOUNTS'),
 
   ('operator', 'CAN_LOOKUP_BARCODE'),
   ('operator', 'CAN_SCAN_PRODUCTION'),
