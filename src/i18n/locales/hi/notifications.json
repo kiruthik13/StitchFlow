@@ -30,6 +30,22 @@
       "title": "कार्य आदेश स्वीकृत",
       "message": "जॉब {{jobCode}} उत्पादन के लिए स्वीकृत हो गई है।"
     },
+    "JOB_REJECTED": {
+      "title": "कार्य आदेश वापस / अस्वीकृत",
+      "message": "जॉब {{jobCode}} अस्वीकृत कर दी गई। कृपया प्रबंधन टिप्पणियों की समीक्षा करें और सुधारें।"
+    },
+    "CUTTING_COMPLETED": {
+      "title": "कटिंग आउटपुट दर्ज",
+      "message": "कार्य आदेश {{jobCode}} के अंतर्गत {{quantity}} पीस काटे गए और बंडल {{bundleCode}} बनाया गया।"
+    },
+    "PRODUCTION_STAGE_COMPLETED": {
+      "title": "उत्पादन चरण पूर्ण",
+      "message": "बंडल {{bundleCode}} ने {{stageCode}} ({{quantity}} पीस) पूर्ण किया और आगे बढ़ा।"
+    },
+    "BUNDLE_READY_FOR_NEXT_STAGE": {
+      "title": "आपके स्टेशन पर बंडल तैयार",
+      "message": "बंडल {{bundleCode}} पहुँच गया है और {{stageCode}} प्रक्रिया के लिए तैयार है।"
+    },
     "QC_INSPECTION_REQUESTED": {
       "title": "QC जांच आवश्यक",
       "message": "बंडल {{bundleCode}} QC जांच के लिए तैयार है।"
@@ -38,13 +54,37 @@
       "title": "रीवर्क असाइन किया गया",
       "message": "{{bundleCode}} पर {{rework}} पीस में रीवर्क आवश्यक है।"
     },
+    "QC_REWORK_COMPLETED": {
+      "title": "पुनः जांच के लिए रीवर्क तैयार",
+      "message": "ऑपरेटर ने बंडल {{bundleCode}} ({{quantity}} पीस) पर रीवर्क पूरा कर लिया है। QC पुनः जांच के लिए तैयार।"
+    },
     "BUNDLE_READY_FOR_PACKING": {
       "title": "पैकिंग के लिए तैयार",
       "message": "{{bundleCode}} पर {{quantity}} पीस पैकिंग के लिए तैयार हैं।"
     },
+    "DISPATCH_APPROVAL_REQUESTED": {
+      "title": "डिस्पैच मैनिफेस्ट स्वीकृति आवश्यक",
+      "message": "तैयार माल का शिपमेंट मैनिफेस्ट तैयार है और फैक्ट्री मैनेजर की स्वीकृति की प्रतीक्षा में है।"
+    },
+    "DISPATCH_APPROVED": {
+      "title": "डिस्पैच मैनिफेस्ट स्वीकृत",
+      "message": "फैक्ट्री मैनेजर द्वारा शिपमेंट मैनिफेस्ट स्वीकृत। स्टोर गेट पास जारी करने के लिए तैयार।"
+    },
+    "DISPATCH_COMPLETED": {
+      "title": "शिपमेंट भेजा गया · गेट पास जारी",
+      "message": "आधिकारिक गेट पास {{gatePass}} के साथ शिपमेंट रवाना हुआ।"
+    },
     "BOTTLENECK_CRITICAL": {
       "title": "गंभीर उत्पादन बाधा",
       "message": "{{lineName}} ({{jobCode}}) - {{stage}} पर तुरंत ध्यान दें।"
+    },
+    "BOTTLENECK_WARNING": {
+      "title": "लाइन गति धीमी होने की चेतावनी",
+      "message": "{{lineName}} (कार्य आदेश {{jobCode}}) पर {{stage}} लक्ष्य गति से नीचे चल रहा है।"
+    },
+    "MACHINE_STOPPAGE_REPORTED": {
+      "title": "मशीन रुकने की सूचना",
+      "message": "{{lineName}} पर अनियोजित मशीन रुकने की सूचना मिली है। तत्काल रखरखाव और जांच आवश्यक है।"
     }
   }
 }

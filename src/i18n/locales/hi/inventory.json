@@ -131,5 +131,12 @@
   "openTransfers": "खुले स्थानांतरण",
   "returnCheck": "वापसी जांच",
   "fulfillmentDistribution": "वर्कफ़्लो स्वास्थ्य वितरण",
-  "volumeBreakdown": "मात्रा और स्टॉक विवरण"
+  "volumeBreakdown": "मात्रा और स्टॉक विवरण",
+  "availableCutStock": "उपलब्ध कट स्टॉक बंडल",
+  "carrier": "वाहक",
+  "confirmReceiveCartonDesc": "तैयार माल गोदाम में इस सील किए गए कार्टन की प्राप्ति की पुष्टि करें।",
+  "destination": "गंतव्य",
+  "fabricTraceability": "फैब्रिक लॉट ट्रेसबिलिटी",
+  "seal": "सील नंबर",
+  "vehicle": "वाहन नंबर"
 }

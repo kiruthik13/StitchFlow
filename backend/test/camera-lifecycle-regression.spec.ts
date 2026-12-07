@@ -400,7 +400,7 @@ describe('Camera lifecycle & useScanInput regression suite', () => {
     // Torch ON/OFF does not unmount CameraView
     const torchBtn = findElements(
       tree,
-      (el) => el.type === 'TouchableOpacity' && JSON.stringify(el.props?.children).includes('TORCH:'),
+      (el) => el.type === 'TouchableOpacity' && JSON.stringify(el.props?.children).includes('common:torch'),
     )[0];
     torchBtn.props.onPress();
     tree = renderScreen();

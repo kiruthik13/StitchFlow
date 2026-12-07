@@ -38,5 +38,6 @@
   "bundleTrackingHistory": "बंडल ट्रैकिंग इतिहास",
   "bundleTrackingDesc": "स्टेशनों पर पूर्ण क्यूआर स्कैन जीवनचक्र",
   "reworkDefectLog": "पुनर्कार्य और दोष लॉग",
-  "reworkDefectDesc": "शीर्ष दोष कोड, पुनः निरीक्षण लूप मेट्रिक्स"
+  "reworkDefectDesc": "शीर्ष दोष कोड, पुनः निरीक्षण लूप मेट्रिक्स",
+  "exportReportTitle": "StitchFlow उत्पादन रिपोर्ट"
 }

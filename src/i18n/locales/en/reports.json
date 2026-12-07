@@ -38,5 +38,6 @@
   "bundleTrackingHistory": "Bundle Tracking History",
   "bundleTrackingDesc": "Complete QR scan lifecycle across stations",
   "reworkDefectLog": "Rework & Defect Log",
-  "reworkDefectDesc": "Top defect codes, reinspection loop metrics"
+  "reworkDefectDesc": "Top defect codes, reinspection loop metrics",
+  "exportReportTitle": "StitchFlow Production Report"
 }

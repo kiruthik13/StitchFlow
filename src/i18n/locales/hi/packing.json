@@ -48,5 +48,11 @@
   "openCartons": "खुले कार्टन",
   "handedOver": "सौंपा गया",
   "dispatchedLabel": "प्रेषित",
-  "quarantinedHoldTitle": "क्वारंटाइन स्टॉक (रिलीज़ से बाहर)"
+  "quarantinedHoldTitle": "क्वारंटाइन स्टॉक (रिलीज़ से बाहर)",
+  "cartonCode": "कार्टन",
+  "cartonOptimization": "कार्टन अनुकूलित करें",
+  "computePlan": "पैकिंग योजना की गणना करें",
+  "openCarton": "कार्टन खोलें",
+  "packingQueue": "पैकिंग कतार",
+  "qcReleasedQty": "QC द्वारा जारी मात्रा"
 }

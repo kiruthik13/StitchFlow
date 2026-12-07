@@ -1,6 +1,6 @@
 import { BadRequestException, Controller, Get, Header, Injectable, Query, StreamableFile, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { IsDateString, IsOptional, Matches } from 'class-validator';
+import { IsDateString, IsIn, IsOptional, Matches } from 'class-validator';
 import { CurrentUser } from '../../common/decorators/auth.decorators';
 import { FactoryScopeGuard } from '../../common/guards/factory-scope.guard';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
@@ -25,6 +25,7 @@ import {
   ReportContextInfo,
   SupervisorBundleRecord,
 } from './enterprise-report-builder';
+import { getReportStrings, normalizeReportLocale } from './report-i18n';
 
 class ReportQuery extends JobListQuery {
   @IsOptional()
@@ -36,6 +37,10 @@ class ReportQuery extends JobListQuery {
   @IsDateString({ strict: true })
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
   targetTo?: string;
+
+  @IsOptional()
+  @IsIn(['en', 'ta', 'hi'])
+  locale?: 'en' | 'ta' | 'hi';
 }
 
 const scopedJobRows = `
@@ -131,16 +136,17 @@ export class DashboardService {
   }
 
   async roleExport(user: AuthenticatedUser, query: ReportQuery) {
+    const tr = getReportStrings(query.locale);
     const generatedAt = new Date().toISOString();
-    let title = 'StitchFlow — Role Production Export';
-    let sheetName = 'StitchFlow Export';
+    let title = tr.titles.roleDefault;
+    let sheetName = tr.sheets.defaultSheet;
     let headers: string[] = [];
     let rows: Array<Array<string | number>> = [];
 
     if (user.role === 'supervisor') {
-      title = 'StitchFlow — Supervisor Line Bundles & WIP';
-      sheetName = 'Line Bundles WIP';
-      headers = ['Bundle Code', 'Job Code', 'Size', 'Color', 'Qty', 'Inspected', 'Passed', 'Rework', 'Rejected', 'Released'];
+      title = tr.titles.supervisor;
+      sheetName = tr.sheets.supervisor;
+      headers = [tr.headers.bundleCode, tr.headers.jobCode, tr.headers.size, tr.headers.color, tr.headers.qty, tr.headers.inspected, tr.headers.passed, tr.headers.rework, tr.headers.rejected, tr.headers.released];
       const { rows: bundleRows } = await this.db.query(
         `SELECT b.barcode, j.job_code, b.size, b.color, b.quantity,
                 COALESCE(q.inspected, 0)::integer AS inspected,
@@ -162,9 +168,9 @@ export class DashboardService {
         Number(r.rejected ?? 0), Number(r.released ?? 0),
       ]);
     } else if (user.role === 'operator') {
-      title = 'StitchFlow — Operator Stage Completion Log';
-      sheetName = 'Operator Output';
-      headers = ['Bundle Code', 'Job Code', 'Stage', 'Quantity', 'Completed At'];
+      title = tr.titles.operator;
+      sheetName = tr.sheets.operator;
+      headers = [tr.headers.bundleCode, tr.headers.jobCode, tr.headers.stage, tr.headers.quantity, tr.headers.completedAt];
       const { rows: opRows } = await this.db.query(
         `SELECT b.barcode, j.job_code, s.stage_code, e.quantity, e.created_at::text AS completed_at
          FROM public.bundle_stage_events e
@@ -177,9 +183,9 @@ export class DashboardService {
       );
       rows = opRows.map(r => [r.barcode, r.job_code, r.stage_code, Number(r.quantity ?? 0), r.completed_at]);
     } else if (user.role === 'qc-inspector') {
-      title = 'StitchFlow — QC Inspection & Release Ledger';
-      sheetName = 'QC Ledger';
-      headers = ['Bundle Code', 'Job Code', 'Size', 'Color', 'Qty', 'Inspected', 'Passed', 'Rework', 'Rejected', 'Released'];
+      title = tr.titles.qcInspector;
+      sheetName = tr.sheets.qcInspector;
+      headers = [tr.headers.bundleCode, tr.headers.jobCode, tr.headers.size, tr.headers.color, tr.headers.qty, tr.headers.inspected, tr.headers.passed, tr.headers.rework, tr.headers.rejected, tr.headers.released];
       const { rows: qcRows } = await this.db.query(
         `SELECT b.barcode, j.job_code, b.size, b.color, b.quantity,
                 COALESCE(q.inspected, 0)::integer AS inspected,
@@ -319,6 +325,7 @@ export class DashboardService {
       factoryScope: factoryScopeLabel,
       reportingPeriod,
       generatedAt: new Date(),
+      locale: normalizeReportLocale(query.locale),
     };
   }
 
@@ -476,10 +483,11 @@ export class DashboardController {
   @Get('reports/jobs.xls')
   @Header('Content-Type', 'application/vnd.ms-excel')
   async exportExcel(@CurrentUser() user: AuthenticatedUser, @Query() query: ReportQuery) {
+    const tr = getReportStrings(query.locale);
     const jobs = await this.dashboard.jobs(user, query);
     const xml = buildExcelXml(
-      'Jobs Report',
-      ['Job Code', 'Factory', 'Status', 'Order Qty', 'Cutting Qty', 'Packed Qty', 'Dispatched Qty', 'Target Date'],
+      tr.sheets.jobs,
+      [tr.headers.jobCode, tr.headers.factory, tr.headers.status, tr.headers.orderQty, tr.headers.cuttingQty, tr.headers.packedQty, tr.headers.dispatchedQty, tr.headers.targetDate],
       jobs.map(j => [j.job_code, j.factory_name, j.status, j.order_quantity, j.cut, j.packed, j.dispatched, j.target_date]),
     );
     return new StreamableFile(Buffer.from(xml, 'utf8'), { disposition: 'attachment; filename="stitchflow-jobs-report.xls"' });
@@ -509,10 +517,11 @@ export class DashboardController {
   @Get('reports/jobs.xlsx')
   @Header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
   async exportXlsx(@CurrentUser() user: AuthenticatedUser, @Query() query: ReportQuery) {
+    const tr = getReportStrings(query.locale);
     const jobs = await this.dashboard.jobs(user, query);
     const xlsx = buildXlsxBuffer(
-      'Jobs Report',
-      ['Job Code', 'Factory', 'Status', 'Order Qty', 'Cutting Qty', 'Packed Qty', 'Dispatched Qty', 'Target Date'],
+      tr.sheets.jobs,
+      [tr.headers.jobCode, tr.headers.factory, tr.headers.status, tr.headers.orderQty, tr.headers.cuttingQty, tr.headers.packedQty, tr.headers.dispatchedQty, tr.headers.targetDate],
       jobs.map(j => [j.job_code, j.factory_name, j.status, j.order_quantity, j.cut, j.packed, j.dispatched, j.target_date].map(spreadsheetCell)),
     );
     return new StreamableFile(xlsx, { disposition: 'attachment; filename="stitchflow-jobs-report.xlsx"' });

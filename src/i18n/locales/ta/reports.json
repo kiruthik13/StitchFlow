@@ -38,5 +38,6 @@
   "bundleTrackingHistory": "கட்டு கண்காணிப்பு வரலாறு",
   "bundleTrackingDesc": "நிலையங்களில் முழுமையான QR ஸ்கேன் சுழற்சி",
   "reworkDefectLog": "மறுபணி மற்றும் குறைபாடு பதிவு",
-  "reworkDefectDesc": "முக்கிய குறைபாட்டுக் குறியீடுகள், மறுஆய்வு அளவீடுகள்"
+  "reworkDefectDesc": "முக்கிய குறைபாட்டுக் குறியீடுகள், மறுஆய்வு அளவீடுகள்",
+  "exportReportTitle": "StitchFlow உற்பத்தி அறிக்கை"
 }

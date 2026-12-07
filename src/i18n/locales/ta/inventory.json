@@ -131,5 +131,12 @@
   "openTransfers": "திறந்த பரிமாற்றங்கள்",
   "returnCheck": "திரும்பல் சரிபார்ப்பு",
   "fulfillmentDistribution": "பணிப்பாய்வு நிலைப் பகிர்வு",
-  "volumeBreakdown": "அளவு & இருப்பு விவரம்"
+  "volumeBreakdown": "அளவு & இருப்பு விவரம்",
+  "availableCutStock": "கிடைக்கும் வெட்டுத் துணி கட்டுகள்",
+  "carrier": "சரக்கு வாகனம்",
+  "confirmReceiveCartonDesc": "சீல் செய்யப்பட்ட இந்தப் பெட்டியை முடிந்த பொருட்கள் கிடங்கில் பெற்றதை உறுதிப்படுத்தவும்.",
+  "destination": "சேருமிடம்",
+  "fabricTraceability": "துணி லாட் கண்காணிப்பு",
+  "seal": "சீல் எண்",
+  "vehicle": "வாகன எண்"
 }

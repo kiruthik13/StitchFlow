@@ -737,7 +737,7 @@ export default function RegisterScreen() {
                   label={`${t('fullName')} *`}
                   value={name}
                   onChangeText={setName}
-                  placeholder="Full name"
+                  placeholder={t('auth:fullNamePlaceholder')}
                 />
                 <AppInput
                   label={`${t('emailOrId')} *`}

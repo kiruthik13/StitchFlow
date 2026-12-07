@@ -48,5 +48,11 @@
   "openCartons": "Open Cartons",
   "handedOver": "Handed Over",
   "dispatchedLabel": "Dispatched",
-  "quarantinedHoldTitle": "Quarantined Stock (Excluded from Release)"
+  "quarantinedHoldTitle": "Quarantined Stock (Excluded from Release)",
+  "cartonCode": "Carton",
+  "cartonOptimization": "Optimize Cartons",
+  "computePlan": "Compute Packing Plan",
+  "openCarton": "Open Carton",
+  "packingQueue": "Packing Queue",
+  "qcReleasedQty": "QC Released Qty"
 }

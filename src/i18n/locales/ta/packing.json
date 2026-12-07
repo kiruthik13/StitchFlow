@@ -48,5 +48,11 @@
   "openCartons": "திறந்த பெட்டிகள்",
   "handedOver": "ஒப்படைக்கப்பட்டது",
   "dispatchedLabel": "அனுப்பப்பட்டது",
-  "quarantinedHoldTitle": "தனிமைப்படுத்தப்பட்ட இருப்பு (வெளியீட்டிற்கு வெளியே)"
+  "quarantinedHoldTitle": "தனிமைப்படுத்தப்பட்ட இருப்பு (வெளியீட்டிற்கு வெளியே)",
+  "cartonCode": "பெட்டி",
+  "cartonOptimization": "பெட்டிகளை மேம்படுத்து",
+  "computePlan": "பேக்கிங் திட்டத்தைக் கணக்கிடு",
+  "openCarton": "பெட்டியைத் திற",
+  "packingQueue": "பேக்கிங் வரிசை",
+  "qcReleasedQty": "QC விடுவித்த அளவு"
 }

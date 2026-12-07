@@ -832,7 +832,7 @@ export default function ScanTabScreen() {
       invalidateOperationalFlow(queryClient);
       const details = [
         { label: 'Bundle Code', value: liveBundle.bundleCode },
-        { label: 'Job Code', value: liveBundle.jobCode },
+        { label: t('production:jobCodeLabel'), value: liveBundle.jobCode },
         { label: 'Stage', value: step.stageCode },
         { label: 'Quantity', value: `${quantity} pcs` },
       ];
@@ -1330,7 +1330,7 @@ export default function ScanTabScreen() {
                     marginLeft: spacing[1],
                   }}
                 >
-                  TORCH: {torchOn ? 'ON' : 'OFF'}
+                  {t('common:torch')}: {torchOn ? t('common:on') : t('common:off')}
                 </AppText>
               </TouchableOpacity>
               <TouchableOpacity
@@ -1385,7 +1385,7 @@ export default function ScanTabScreen() {
               {t('common:scanBarcode')}
             </AppText>
             <AppText variant="caption" color="secondary" center style={{ marginTop: 2, paddingHorizontal: spacing[4] }}>
-              QR codes and Code-128 industrial tags are decoded instantly.
+              {t('production:instantDecodeSubtitle')}
             </AppText>
 
             {!isDemoMode && (
@@ -1629,7 +1629,7 @@ export default function ScanTabScreen() {
                       { label: 'Barcode', value: lastProcessed.normalizedValue },
                       { label: 'Symbology', value: lastProcessed.symbology },
                       ...(liveBundle ? [
-                        { label: 'Job Code', value: liveBundle.jobCode },
+                        { label: t('production:jobCodeLabel'), value: liveBundle.jobCode },
                         { label: 'Color / Size', value: `${liveBundle.color} · ${liveBundle.size}` },
                         { label: 'Quantity', value: liveBundle.quantity },
                       ] : []),
@@ -2052,14 +2052,14 @@ export default function ScanTabScreen() {
       {/* Confirm Action Sheet */}
       <ConfirmSheet
         visible={showConfirm}
-        title="Confirm Floor Update"
+        title={t('production:confirmFloorUpdate')}
         message={
           user?.role === 'operator'
-            ? `Submit ${quantity} completed pcs for bundle ${scanResult?.code}? This updates WIP and stage progress.`
-            : `Pack bundle ${scanResult?.code}? Confirm carton allocation and QC release compliance.`
+            ? t('production:confirmOperatorUpdateMsg', { quantity, code: scanResult?.code ?? '' })
+            : t('production:confirmPackUpdateMsg', { code: scanResult?.code ?? '' })
         }
-        confirmLabel="Confirm Update"
-        cancelLabel="Review"
+        confirmLabel={t('production:confirmUpdate')}
+        cancelLabel={t('common:review')}
         onConfirm={handleConfirmQuantity}
         onCancel={() => setShowConfirm(false)}
       />

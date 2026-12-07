@@ -6,6 +6,8 @@ import { QC_INSPECTIONS, TODAY_SHIFT } from '../fixtures/mockData';
 import { getApiBaseUrl, getStoredSession, refreshStoredAccessToken } from '../services/api/apiClient';
 import { useAuthStore } from '../store/authStore';
 import { useDemoStore } from '../store/demoStore';
+import { useLanguageStore } from '../store/languageStore';
+import i18n from '../i18n';
 
 export interface RoleExportPayload {
   role: string;
@@ -320,7 +322,11 @@ export async function exportRoleReport(
     return payload;
   }
 
-  const suffix = factoryId ? `?factoryId=${encodeURIComponent(factoryId)}` : '';
+  const locale = useLanguageStore.getState().language ?? 'en';
+  const params = new URLSearchParams();
+  if (factoryId) params.set('factoryId', factoryId);
+  params.set('locale', locale);
+  const suffix = `?${params.toString()}`;
   const liveExt = format === 'pdf' ? 'pdf' : 'xlsx';
   const liveMime =
     format === 'pdf'
@@ -330,7 +336,7 @@ export async function exportRoleReport(
     format === 'pdf' ? 'com.adobe.pdf' : 'org.openxmlformats.spreadsheetml.sheet';
   const endpoint = format === 'pdf' ? `/reports/role-export.pdf${suffix}` : `/reports/role-export.xlsx${suffix}`;
   const filename = `stitchflow-${role}-report.${liveExt}`;
-  const title = `StitchFlow ${role.toUpperCase()} Report`;
+  const title = i18n.t('reports:exportReportTitle', { defaultValue: `StitchFlow ${role.toUpperCase()} Report` });
   await downloadAndShareDocument(endpoint, filename, liveMime, liveUti, title);
   return {
     role,

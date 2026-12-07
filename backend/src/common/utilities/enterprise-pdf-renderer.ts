@@ -35,6 +35,7 @@ export interface PdfReportMetadata {
   timezone?: string;
   totalRecords: number;
   orientation?: 'landscape' | 'portrait';
+  locale?: 'en' | 'ta' | 'hi';
 }
 
 export interface PdfKpiCard {
@@ -510,16 +511,23 @@ export async function renderEnterprisePdf(spec: EnterprisePdfReportSpec): Promis
   y += 8;
 
   // --- 2. Report Metadata Card (dynamic row heights so long names never overlap) ---
+  const loc = spec.meta.locale ?? 'en';
+  const metaLabels =
+    loc === 'ta'
+      ? { org: 'நிறுவனம்', fac: 'தொழிற்சாலை / தொகுப்பு', prep: 'தயாரிக்கப்பட்டது', period: 'அறிக்கை காலம்', gen: 'உருவாக்கப்பட்டது', tot: 'மொத்த பதிவுகள்' }
+      : loc === 'hi'
+        ? { org: 'संगठन', fac: 'फ़ैक्टरी / पोर्टफोलियो', prep: 'तैयार किया गया', period: 'रिपोर्टिंग अवधि', gen: 'निर्मित', tot: 'कुल रिकॉर्ड' }
+        : { org: 'ORGANIZATION', fac: 'FACTORY / PORTFOLIO', prep: 'PREPARED FOR', period: 'REPORTING PERIOD', gen: 'GENERATED', tot: 'TOTAL RECORDS' };
   const formattedGenerated = formatReportTimestamp(spec.meta.generatedAt, spec.meta.timezone);
   const metaRows: Array<[string, string, string, string]> = [
-    ['ORGANIZATION', spec.meta.organizationName, 'FACTORY / PORTFOLIO', spec.meta.factoryScope],
+    [metaLabels.org, spec.meta.organizationName, metaLabels.fac, spec.meta.factoryScope],
     [
-      'PREPARED FOR',
+      metaLabels.prep,
       `${spec.meta.employeeName} (${spec.meta.employeeId}) • ${spec.meta.roleLabel}`,
-      'REPORTING PERIOD',
+      metaLabels.period,
       spec.meta.reportingPeriod,
     ],
-    ['GENERATED', formattedGenerated, 'TOTAL RECORDS', formatNumber(spec.meta.totalRecords)],
+    [metaLabels.gen, formattedGenerated, metaLabels.tot, formatNumber(spec.meta.totalRecords)],
   ];
 
   const col1LabelX = marginX + 10;
@@ -894,21 +902,40 @@ export async function renderEnterprisePdf(spec: EnterprisePdfReportSpec): Promis
     const footerLineY = pageHeight - 30;
     doc.save().moveTo(marginX, footerLineY).lineTo(pageWidth - marginX, footerLineY).lineWidth(0.6).strokeColor(SF_PALETTE.softGrey).stroke().restore();
 
-    drawStyledText(doc, fonts, 'CONFIDENTIAL — STITCHFLOW ENTERPRISE REPORT', marginX, footerLineY + 6, {
+    const footerConf =
+      loc === 'ta'
+        ? 'ரகசியம் — STITCHFLOW நிறுவன அறிக்கை'
+        : loc === 'hi'
+          ? 'गोपनीय — STITCHFLOW एंटरप्राइज़ रिपोर्ट'
+          : 'CONFIDENTIAL — STITCHFLOW ENTERPRISE REPORT';
+    const footerGen =
+      loc === 'ta'
+        ? `உருவாக்கப்பட்டது: ${formattedGenerated}`
+        : loc === 'hi'
+          ? `निर्मित: ${formattedGenerated}`
+          : `Generated: ${formattedGenerated}`;
+    const footerPage =
+      loc === 'ta'
+        ? `பக்கம் ${i + 1} / ${totalPages}`
+        : loc === 'hi'
+          ? `पृष्ठ ${i + 1} / ${totalPages}`
+          : `Page ${i + 1} of ${totalPages}`;
+
+    drawStyledText(doc, fonts, footerConf, marginX, footerLineY + 6, {
       bold: true,
       fontSize: 7,
       color: SF_PALETTE.silver,
       width: contentWidth * 0.42,
       lineBreak: false,
     });
-    drawStyledText(doc, fonts, `Generated: ${formattedGenerated}`, marginX + contentWidth * 0.35, footerLineY + 6, {
+    drawStyledText(doc, fonts, footerGen, marginX + contentWidth * 0.35, footerLineY + 6, {
       fontSize: 7,
       color: SF_PALETTE.muted,
       align: 'center',
       width: contentWidth * 0.35,
       lineBreak: false,
     });
-    drawStyledText(doc, fonts, `Page ${i + 1} of ${totalPages}`, marginX + contentWidth * 0.72, footerLineY + 6, {
+    drawStyledText(doc, fonts, footerPage, marginX + contentWidth * 0.72, footerLineY + 6, {
       bold: true,
       fontSize: 7.5,
       color: SF_PALETTE.navy,

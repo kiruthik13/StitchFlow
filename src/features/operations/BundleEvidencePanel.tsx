@@ -9,6 +9,7 @@ import { AppInput } from '../../design-system/components/AppInput';
 import { AppText } from '../../design-system/components/AppText';
 import { spacing } from '../../design-system/tokens/spacing';
 import { apiRequest, ApiError } from '../../services/api/apiClient';
+import { getLocalizedApiError } from '../../utils/errorTranslator';
 import { useAuthStore } from '../../store/authStore';
 
 interface Evidence {
@@ -27,11 +28,8 @@ function createUuidV4(): string {
 }
 
 function getEvidenceErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof ApiError && error.statusCode > 0 && error.message) {
-    return error.message;
-  }
-  if (error instanceof ApiError && error.statusCode === 0 && error.message) {
-    return error.message;
+  if (error instanceof ApiError) {
+    return getLocalizedApiError(error);
   }
   return fallback;
 }

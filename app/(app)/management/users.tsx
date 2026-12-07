@@ -9,6 +9,7 @@ import { UserRole } from '../../../src/core/types';
 import { useThemeStore } from '../../../src/store/themeStore';
 import { useAuthStore } from '../../../src/store/authStore';
 import { apiRequest } from '../../../src/services/api/apiClient';
+import { getLocalizedApiError } from '../../../src/utils/errorTranslator';
 import { AppHeader } from '../../../src/design-system/components/AppHeader';
 import { AppText } from '../../../src/design-system/components/AppText';
 import { AppCard } from '../../../src/design-system/components/AppCard';
@@ -216,7 +217,7 @@ export default function UserManagementScreen() {
         }),
       }),
     onSuccess: invalidateRegistrationData,
-    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+    onError: (err: Error) => Alert.alert(t('errors:serverError'), getLocalizedApiError(err)),
   });
 
   const rejectRegistrationRequest = useMutation({
@@ -231,14 +232,14 @@ export default function UserManagementScreen() {
       setRejectResubmission(true);
       invalidateRegistrationData();
     },
-    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+    onError: (err: Error) => Alert.alert(t('errors:serverError'), getLocalizedApiError(err)),
   });
 
   const retryProvisioning = useMutation({
     mutationFn: (id: string) =>
       apiRequest(`/users/registration-requests/${id}/retry-provisioning`, { method: 'POST' }),
     onSuccess: invalidateRegistrationData,
-    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+    onError: (err: Error) => Alert.alert(t('errors:serverError'), getLocalizedApiError(err)),
   });
 
   const resendSetupEmail = useMutation({
@@ -248,7 +249,7 @@ export default function UserManagementScreen() {
       Alert.alert(t('common:done'), t('production:resendSetupEmail'));
       invalidateRegistrationData();
     },
-    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+    onError: (err: Error) => Alert.alert(t('errors:serverError'), getLocalizedApiError(err)),
   });
 
   const revokeRequest = useMutation({
@@ -258,7 +259,7 @@ export default function UserManagementScreen() {
         body: JSON.stringify({ reason: 'Revoked by administrator' }),
       }),
     onSuccess: invalidateRegistrationData,
-    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+    onError: (err: Error) => Alert.alert(t('errors:serverError'), getLocalizedApiError(err)),
   });
 
   const directInvite = useMutation({
@@ -281,7 +282,7 @@ export default function UserManagementScreen() {
       invalidateRegistrationData();
       Alert.alert(t('common:done'), t('production:rosterProvisionSuccess'));
     },
-    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+    onError: (err: Error) => Alert.alert(t('errors:serverError'), getLocalizedApiError(err)),
   });
 
   const revokeRosterInvite = useMutation({
@@ -294,7 +295,7 @@ export default function UserManagementScreen() {
       Alert.alert(t('common:done'), t('common:success'));
       invalidateRegistrationData();
     },
-    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+    onError: (err: Error) => Alert.alert(t('errors:serverError'), getLocalizedApiError(err)),
   });
 
   const auditQuery = useQuery({
@@ -331,8 +332,9 @@ export default function UserManagementScreen() {
     },
     onError: (err: Error) => {
       setProvisionedResult(null);
-      setProvisionError(err.message);
-      Alert.alert(t('errors:serverError'), err.message);
+      const localizedErr = getLocalizedApiError(err);
+      setProvisionError(localizedErr);
+      Alert.alert(t('errors:serverError'), localizedErr);
     },
   });
 
@@ -343,7 +345,7 @@ export default function UserManagementScreen() {
         body: JSON.stringify({ isActive }),
       }),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['users-roster', user?.id, factoryId] }),
-    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+    onError: (err: Error) => Alert.alert(t('errors:serverError'), getLocalizedApiError(err)),
   });
 
   const approveAccount = useMutation({
@@ -373,7 +375,7 @@ export default function UserManagementScreen() {
       void queryClient.invalidateQueries({ queryKey: ['users-accounts', user?.id] });
       void queryClient.invalidateQueries({ queryKey: ['users-roster', user?.id, factoryId] });
     },
-    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+    onError: (err: Error) => Alert.alert(t('errors:serverError'), getLocalizedApiError(err)),
   });
 
   const updateUserFactories = useMutation({
@@ -386,7 +388,7 @@ export default function UserManagementScreen() {
       void queryClient.invalidateQueries({ queryKey: ['users-accounts', user?.id] });
       void queryClient.invalidateQueries({ queryKey: ['users-roster', user?.id, factoryId] });
     },
-    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+    onError: (err: Error) => Alert.alert(t('errors:serverError'), getLocalizedApiError(err)),
   });
 
   const handleShareInvite = async (item: RosterItem) => {
@@ -420,7 +422,7 @@ export default function UserManagementScreen() {
         body: JSON.stringify({ status }),
       }),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['users-accounts', user?.id] }),
-    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+    onError: (err: Error) => Alert.alert(t('errors:serverError'), getLocalizedApiError(err)),
   });
 
   if (isDemoMode) {

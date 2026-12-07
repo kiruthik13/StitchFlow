@@ -39,5 +39,13 @@
   "sessionExpired": "Your session expired. Sign in again to continue scanning.",
   "accessDenied": "Your role or factory assignment cannot access this barcode.",
   "serverUnavailable": "Server error while resolving barcode. Please try again shortly.",
-  "productionUpdateFailed": "Barcode resolved, but stage completion failed. Check stage permissions and quantities."
+  "productionUpdateFailed": "Barcode resolved, but stage completion failed. Check stage permissions and quantities.",
+  "conflictError": "This record was already processed or conflicts with existing data.",
+  "rateLimited": "Too many requests. Please wait a moment and try again.",
+  "enrollmentRequired": "Employee enrollment or factory details could not be verified.",
+  "duplicateEmployee": "An account with this Employee ID already exists.",
+  "duplicateEmail": "An account with this email address already exists.",
+  "invalidInviteToken": "This invitation link is invalid or has expired.",
+  "inviteRevoked": "This invitation has been revoked by management.",
+  "provisioningFailed": "Account provisioning failed. Management can retry safely."
 }

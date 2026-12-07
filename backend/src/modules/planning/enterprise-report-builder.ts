@@ -1,4 +1,5 @@
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
+import { getReportStrings, normalizeReportLocale, ReportLocale } from './report-i18n';
 import {
   EnterprisePdfReportSpec,
   formatNumber,
@@ -100,6 +101,7 @@ export interface ReportContextInfo {
   reportingPeriod: string;
   generatedAt: Date;
   timezone?: string;
+  locale?: ReportLocale;
 }
 
 const ROLE_DISPLAY_NAMES: Record<string, string> = {
@@ -147,6 +149,7 @@ function baseMeta(
     timezone: ctx.timezone,
     totalRecords,
     orientation,
+    locale: normalizeReportLocale(ctx.locale),
   };
 }
 
@@ -311,36 +314,52 @@ export function buildExecutiveJobsReportSpec(
   jobs: JobReportRecord[],
   variant: 'md' | 'factory-manager' | 'jobs',
 ): EnterprisePdfReportSpec {
+  const tr = getReportStrings(ctx.locale);
   const title =
     variant === 'md'
-      ? 'Executive Production Performance Report'
+      ? tr.titles.md
       : variant === 'factory-manager'
-      ? 'Factory Operations Performance Report'
-      : 'Production Jobs & Stage Execution Report';
+      ? tr.titles.factoryManager
+      : tr.titles.jobs;
 
   const subtitle =
     variant === 'md'
-      ? 'Authorized Portfolio Overview • Execution, Quality & Dispatch Intelligence'
+      ? tr.subtitles.md
       : variant === 'factory-manager'
-      ? 'Factory-Level Operations • Cutting, QC & Shipment Readiness'
-      : 'Scoped Job Order Execution & Stage Throughput Ledger';
+      ? tr.subtitles.factoryManager
+      : tr.subtitles.jobs;
 
   const kpis: PdfKpiCard[] = [
-    { label: 'Total Jobs', value: formatNumber(summary.jobs), sublabel: `${formatNumber(summary.drafts)} draft`, tone: 'brand' },
+    { label: tr.kpis.totalJobs, value: formatNumber(summary.jobs), sublabel: tr.kpis.draftLabel(summary.drafts), tone: 'brand' },
     {
-      label: 'Active Jobs',
+      label: tr.kpis.activeJobs,
       value: formatNumber(summary.activeJobs),
-      sublabel: summary.pastTarget > 0 ? `${formatNumber(summary.pastTarget)} past target` : 'On schedule',
+      sublabel: summary.pastTarget > 0 ? tr.kpis.pastTargetLabel(summary.pastTarget) : tr.kpis.onSchedule,
       tone: summary.pastTarget > 0 ? 'amber' : 'green',
     },
-    { label: 'Order Quantity', value: formatQty(summary.ordered), tone: 'brand' },
-    { label: 'Cutting Output', value: formatQty(summary.cut), tone: 'brand' },
-    { label: 'QC Inspected', value: formatQty(summary.inspected), tone: 'brand' },
-    { label: 'QC Released', value: formatQty(summary.released), tone: 'green' },
-    { label: 'Rework Qty', value: formatQty(summary.rework), tone: summary.rework > 0 ? 'amber' : 'neutral' },
-    { label: 'Rejected Qty', value: formatQty(summary.rejected), tone: summary.rejected > 0 ? 'red' : 'neutral' },
-    { label: 'Packed Qty', value: formatQty(summary.packed), tone: 'green' },
-    { label: 'Dispatched Qty', value: formatQty(summary.dispatched), tone: 'green' },
+    { label: tr.kpis.orderQuantity, value: formatQty(summary.ordered), tone: 'brand' },
+    { label: tr.kpis.cuttingOutput, value: formatQty(summary.cut), tone: 'brand' },
+    { label: tr.kpis.qcInspected, value: formatQty(summary.inspected), tone: 'brand' },
+    { label: tr.kpis.qcReleased, value: formatQty(summary.released), tone: 'green' },
+    { label: tr.kpis.reworkQty, value: formatQty(summary.rework), tone: summary.rework > 0 ? 'amber' : 'neutral' },
+    { label: tr.kpis.rejectedQty, value: formatQty(summary.rejected), tone: summary.rejected > 0 ? 'red' : 'neutral' },
+    { label: tr.kpis.packedQty, value: formatQty(summary.packed), tone: 'green' },
+    { label: tr.kpis.dispatchedQty, value: formatQty(summary.dispatched), tone: 'green' },
+  ];
+
+  const localizedJobCols: PdfTableColumn[] = [
+    { key: 'jobCode', header: tr.headers.jobCode, widthRatio: 1.15, bold: true },
+    { key: 'factory', header: tr.headers.factory, widthRatio: 1.55 },
+    { key: 'status', header: tr.headers.status, widthRatio: 0.95, isStatus: true },
+    { key: 'targetDate', header: tr.headers.targetDate, widthRatio: 0.95 },
+    { key: 'ordered', header: tr.headers.orderQty, widthRatio: 0.85, align: 'right' },
+    { key: 'cut', header: tr.headers.cuttingQty, widthRatio: 0.72, align: 'right' },
+    { key: 'inspected', header: tr.headers.inspected, widthRatio: 0.82, align: 'right' },
+    { key: 'rework', header: tr.headers.rework, widthRatio: 0.72, align: 'right' },
+    { key: 'rejected', header: tr.headers.rejected, widthRatio: 0.75, align: 'right' },
+    { key: 'released', header: tr.headers.released, widthRatio: 0.78, align: 'right' },
+    { key: 'packed', header: tr.headers.packedQty, widthRatio: 0.72, align: 'right' },
+    { key: 'dispatched', header: tr.headers.dispatchedQty, widthRatio: 0.84, align: 'right' },
   ];
 
   const { rows, totalsRow } = buildJobsTableAndTotals(jobs);
@@ -350,12 +369,12 @@ export function buildExecutiveJobsReportSpec(
     kpis,
     charts: buildExecutiveCharts(summary, jobs, variant === 'md'),
     table: {
-      sectionTitle: 'Detailed Job Execution Ledger',
-      sectionSubtitle: `Showing ${formatNumber(jobs.length)} authorized production job(s) in current scope`,
-      columns: JOB_COLUMNS,
+      sectionTitle: tr.sections.detailedJobLedger,
+      sectionSubtitle: tr.sections.showingJobs(jobs.length),
+      columns: localizedJobCols,
       rows,
       totalsRow,
-      emptyMessage: 'No production jobs matched the selected factory or target date range.',
+      emptyMessage: tr.sections.emptyJobs,
     },
   };
 }

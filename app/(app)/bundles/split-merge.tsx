@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { showActionFeedback, showSuccessWithShare } from '../../../src/store/actionFeedbackStore';
+import { getLocalizedApiError } from '../../../src/utils/errorTranslator';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -62,18 +63,18 @@ export default function BundleSplitMergeScreen() {
       invalidateOperationalFlow(queryClient);
       lineageQuery.refetch();
       const details = [
-        { label: 'Parent Bundle', value: bundleId || '—' },
-        { label: 'Split Quantities', value: splitText },
+        { label: t('production:parentBundle'), value: bundleId || '—' },
+        { label: t('production:splitQuantities'), value: splitText },
       ];
       showSuccessWithShare({
         title: t('common:success'),
-        message: t('production:bundleSplitSuccess', { defaultValue: 'Bundle split completed' }),
+        message: t('production:bundleSplitSuccess'),
         details,
         shareRecord: {
-          title: t('production:bundleSplitMerge', { defaultValue: 'Bundle Split Completed' }),
-          category: 'Bundle Split',
+          title: t('production:bundleSplitMerge'),
+          category: t('production:bundleSplitCategory'),
           referenceId: bundleId || 'SPLIT',
-          status: 'Completed',
+          status: t('common:statuses.completed'),
           rows: details,
         },
       });
@@ -81,8 +82,8 @@ export default function BundleSplitMergeScreen() {
     onError: (err: Error) =>
       showActionFeedback({
         tone: 'error',
-        title: t('common:error', { defaultValue: 'Error' }),
-        message: err.message,
+        title: t('common:error'),
+        message: getLocalizedApiError(err),
       }),
   });
 
@@ -102,17 +103,17 @@ export default function BundleSplitMergeScreen() {
       invalidateOperationalFlow(queryClient);
       lineageQuery.refetch();
       const details = [
-        { label: 'Merged Bundles', value: parsedMergeIds.join(', ') || '—' },
+        { label: t('production:mergedBundles'), value: parsedMergeIds.join(', ') || '—' },
       ];
       showSuccessWithShare({
         title: t('common:success'),
-        message: t('production:bundleMergeSuccess', { defaultValue: 'Bundles merged completed' }),
+        message: t('production:bundleMergeSuccess'),
         details,
         shareRecord: {
-          title: t('production:bundleSplitMerge', { defaultValue: 'Bundles Merged' }),
-          category: 'Bundle Merge',
+          title: t('production:bundleSplitMerge'),
+          category: t('production:bundleMergeCategory'),
           referenceId: parsedMergeIds[0] || 'MERGE',
-          status: 'Completed',
+          status: t('common:statuses.completed'),
           rows: details,
         },
       });
@@ -120,8 +121,8 @@ export default function BundleSplitMergeScreen() {
     onError: (err: Error) =>
       showActionFeedback({
         tone: 'error',
-        title: t('common:error', { defaultValue: 'Error' }),
-        message: err.message,
+        title: t('common:error'),
+        message: getLocalizedApiError(err),
       }),
   });
 
@@ -130,7 +131,7 @@ export default function BundleSplitMergeScreen() {
       <AppHeader title={t('production:bundleSplitMerge', { defaultValue: 'Bundle Split & Merge' })} showBack onBack={() => router.back()} />
       <ScrollView contentContainerStyle={{ padding: spacing[4], paddingBottom: insets.bottom + spacing[6] }}>
         <AppCard padding={spacing[4]} style={{ marginBottom: spacing[3] }}>
-          <AppInput label="Split Quantities (comma separated)" value={splitText} onChangeText={setSplitText} />
+          <AppInput label={t('production:splitQuantitiesInputLabel')} value={splitText} onChangeText={setSplitText} />
           <AppButton
             title={t('production:splitBundle', { defaultValue: 'Split Bundle' })}
             style={{ marginTop: spacing[3] }}
