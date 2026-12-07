@@ -801,12 +801,15 @@ export class AccountRequestsService {
 
     const createdReqId = await this.db.withTransaction(async (client) => {
       const facRes = await client.query<{ id: string; portfolio_md_id: string | null }>(
-        `SELECT f.id, f.owner_md_id AS portfolio_md_id
+        `SELECT f.id, md_ua.profile_id AS portfolio_md_id
          FROM public.factories f
          JOIN public.user_assignments actor_ua
            ON actor_ua.profile_id = $3 AND actor_ua.factory_id = f.id AND actor_ua.is_active = TRUE
-         WHERE f.id = $1 AND f.organization_id = $2 AND f.is_active = TRUE`,
-        [dto.factoryId, actor.organizationId, actor.id],
+         LEFT JOIN public.user_assignments md_ua
+           ON md_ua.factory_id = f.id AND md_ua.is_active = TRUE AND md_ua.is_md_owner = TRUE
+         WHERE f.id = $1 AND f.organization_id = $2 AND f.is_active = TRUE
+           AND ($4::text <> 'md' OR actor_ua.is_md_owner = TRUE)`,
+        [dto.factoryId, actor.organizationId, actor.id, actor.role],
       );
       const factoryRow = facRes.rows[0];
       if (!factoryRow) {
