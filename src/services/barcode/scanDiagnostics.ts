@@ -17,11 +17,25 @@ export type ScannerState =
 export type ScannerErrorCode =
   | 'CAMERA_PERMISSION_DENIED'
   | 'CAMERA_NOT_READY'
+  | 'CAMERA_INITIALIZATION_TIMEOUT'
   | 'CAMERA_CAPTURE_FAILED'
+  | 'IMAGE_FILE_UNREADABLE'
+  | 'INVALID_IMAGE_DIMENSIONS'
+  | 'ROI_EXTRACTION_FAILED'
+  | 'INVALID_BARCODE_GEOMETRY'
+  | 'BARCODE_OUTSIDE_ROI'
+  | 'BARCODE_PARTIALLY_INSIDE_ROI'
+  | 'MULTIPLE_BARCODES_IN_ROI'
+  | 'NATIVE_DECODER_UNAVAILABLE'
+  | 'NATIVE_DECODER_INITIALIZATION_FAILED'
+  | 'NATIVE_DECODER_FAILED'
+  | 'MICRO_QR_NOT_DETECTED'
   | 'DECODER_UNAVAILABLE'
   | 'BARCODE_NOT_DETECTED'
+  | 'UNSUPPORTED_BARCODE_FORMAT'
   | 'INVALID_BARCODE_PAYLOAD'
   | 'INVALID_CHECKSUM'
+  | 'BARCODE_RESOLUTION_FAILED'
   | 'BARCODE_NOT_RESOLVED'
   | 'NETWORK_UNAVAILABLE'
   | 'SESSION_EXPIRED'
@@ -51,11 +65,25 @@ const diagnosticBuffer: ScannerDiagnosticEntry[] = [];
 const ERROR_TRANSLATION_KEYS: Record<ScannerErrorCode, string> = {
   CAMERA_PERMISSION_DENIED: 'errors:cameraPermissionDenied',
   CAMERA_NOT_READY: 'errors:cameraNotReady',
+  CAMERA_INITIALIZATION_TIMEOUT: 'errors:cameraInitializationTimeout',
   CAMERA_CAPTURE_FAILED: 'errors:cameraCaptureFailed',
+  IMAGE_FILE_UNREADABLE: 'errors:imageFileUnreadable',
+  INVALID_IMAGE_DIMENSIONS: 'errors:invalidImageDimensions',
+  ROI_EXTRACTION_FAILED: 'errors:roiExtractionFailed',
+  INVALID_BARCODE_GEOMETRY: 'errors:invalidBarcodeGeometry',
+  BARCODE_OUTSIDE_ROI: 'errors:barcodeOutsideRoi',
+  BARCODE_PARTIALLY_INSIDE_ROI: 'errors:barcodePartiallyInsideRoi',
+  MULTIPLE_BARCODES_IN_ROI: 'errors:multipleBarcodesInRoi',
+  NATIVE_DECODER_UNAVAILABLE: 'errors:nativeDecoderUnavailable',
+  NATIVE_DECODER_INITIALIZATION_FAILED: 'errors:nativeDecoderInitFailed',
+  NATIVE_DECODER_FAILED: 'errors:nativeDecoderFailed',
+  MICRO_QR_NOT_DETECTED: 'errors:microQrNotDetected',
   DECODER_UNAVAILABLE: 'errors:decoderUnavailable',
   BARCODE_NOT_DETECTED: 'errors:barcodeNotDetected',
+  UNSUPPORTED_BARCODE_FORMAT: 'errors:unsupportedBarcodeFormat',
   INVALID_BARCODE_PAYLOAD: 'errors:invalidBarcodePayload',
   INVALID_CHECKSUM: 'errors:invalidBarcodeChecksum',
+  BARCODE_RESOLUTION_FAILED: 'errors:barcodeResolutionFailed',
   BARCODE_NOT_RESOLVED: 'errors:barcodeNotResolved',
   NETWORK_UNAVAILABLE: 'errors:networkUnavailable',
   SESSION_EXPIRED: 'errors:sessionExpired',

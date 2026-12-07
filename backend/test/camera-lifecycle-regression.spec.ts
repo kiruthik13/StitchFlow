@@ -483,14 +483,21 @@ describe('Camera lifecycle & useScanInput regression suite', () => {
     let tree = renderScreen();
     await findElements(tree, (el) => el.type === 'AppButton' && el.props?.title === 'production:openScannerCamera')[0].props.onPress();
     tree = renderScreen();
+    const modalRoots = findElements(tree, (el) => typeof el.props?.onLayout === 'function' && el.props?.style?.length && el.props?.style[0]?.flex === 1);
+    if (modalRoots[0]) {
+      modalRoots[0].props.onLayout({ nativeEvent: { layout: { width: 390, height: 844 } } });
+      tree = renderScreen();
+    }
     let cam = findElements(tree, (el) => el.type === 'CameraView')[0];
     cam.props.onCameraReady();
     tree = renderScreen();
     cam = findElements(tree, (el) => el.type === 'CameraView')[0];
 
-    // Rapid duplicate frames for Code-128 BND-00521: only 1 API call should execute
-    cam.props.onBarcodeScanned({ data: 'BND-00521', type: 'code128' });
-    cam.props.onBarcodeScanned({ data: 'BND-00521', type: 'code128' });
+    const insideRoiBounds = { origin: { x: 80, y: 340 }, size: { width: 120, height: 60 } };
+    // Rapid duplicate frames for Code-128 BND-00521 inside ROI: only 1 API call should execute
+    cam.props.onBarcodeScanned({ data: 'BND-00521', type: 'code128', bounds: insideRoiBounds });
+    cam.props.onBarcodeScanned({ data: 'BND-00521', type: 'code128', bounds: insideRoiBounds });
+    jest.advanceTimersByTime(200);
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
@@ -505,11 +512,17 @@ describe('Camera lifecycle & useScanInput regression suite', () => {
     tree = renderScreen();
     await findElements(tree, (el) => el.type === 'AppButton' && el.props?.title === 'production:openScannerCamera')[0].props.onPress();
     tree = renderScreen();
+    const modalRoots2 = findElements(tree, (el) => typeof el.props?.onLayout === 'function' && el.props?.style?.length && el.props?.style[0]?.flex === 1);
+    if (modalRoots2[0]) {
+      modalRoots2[0].props.onLayout({ nativeEvent: { layout: { width: 390, height: 844 } } });
+      tree = renderScreen();
+    }
     cam = findElements(tree, (el) => el.type === 'CameraView')[0];
     cam.props.onCameraReady();
     tree = renderScreen();
     cam = findElements(tree, (el) => el.type === 'CameraView')[0];
-    cam.props.onBarcodeScanned({ data: 'SF:BND:UNKNOWN-999', type: 'qr' });
+    cam.props.onBarcodeScanned({ data: 'SF:BND:UNKNOWN-999', type: 'qr', bounds: insideRoiBounds });
+    jest.advanceTimersByTime(200);
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
@@ -585,11 +598,15 @@ describe('Camera lifecycle & useScanInput regression suite', () => {
     tree = renderScreen();
     const microQrBtn = findElements(
       tree,
-      (el) => el.type === 'TouchableOpacity' && JSON.stringify(el.props?.children).includes('MicroQR'),
+      (el) =>
+        el.type === 'TouchableOpacity' &&
+        typeof el.props?.disabled === 'boolean' &&
+        JSON.stringify(el.props?.children).includes('MicroQR'),
     )[0];
     expect(microQrBtn.props.disabled).toBe(false);
     await microQrBtn.props.onPress();
     tree = renderScreen();
-    expect(findElements(tree, (el) => el.type === 'StatusBadge' && el.props?.label === 'SCAN ERROR').length).toBe(1);
+    expect(JSON.stringify(tree)).toContain('errors:nativeDecoderUnavailable');
+    expect(findElements(tree, (el) => el.type === 'CameraView').length).toBe(1);
   });
 });

@@ -6,6 +6,14 @@ import {
   SpecializedDecodeResult,
 } from './specialized1dDecoder';
 
+import {
+  mapPreviewRoiToNormalizedImageRoi,
+  NormalizedRoiRect,
+  Rect2D,
+  ScannerMode,
+  Size2D,
+} from './roiGeometry';
+
 export interface NativeZxingResult {
   decoded: boolean;
   text?: string;
@@ -13,6 +21,8 @@ export interface NativeZxingResult {
   decoder?: string;
   errorCode?: string;
   reason?: string;
+  candidateCount?: number;
+  cornerPoints?: Array<{ x: number; y: number }>;
   processingDurationMs?: number;
   roiGrayscaleBase64?: string;
   roiWidth?: number;
@@ -23,12 +33,22 @@ export interface NativeBarcodeCapabilities {
   available: boolean;
   decoder: string;
   zxingVersion?: string;
+  errorCode?: string;
+  reason?: string;
   formats: string[];
 }
 
 interface StitchFlowBarcodeNativeModule {
   decodeImageFile(uri: string): Promise<NativeZxingResult>;
-  decodeOrExtractRoi(uri: string, includeRoi: boolean): Promise<NativeZxingResult>;
+  decodeOrExtractRoi(
+    uri: string,
+    includeRoi: boolean,
+    roiLeft?: number,
+    roiTop?: number,
+    roiWidth?: number,
+    roiHeight?: number,
+    scannerMode?: string,
+  ): Promise<NativeZxingResult>;
   getCapabilities?: () => Promise<NativeBarcodeCapabilities>;
 }
 
@@ -50,31 +70,22 @@ export async function getNativeBarcodeCapabilities(): Promise<NativeBarcodeCapab
   if (mod.getCapabilities) {
     try {
       return await mod.getCapabilities();
-    } catch {
-      // Fallback to presence detection if older native binary lacks getCapabilities
+    } catch (err) {
+      return {
+        available: false,
+        decoder: 'zxing-cpp',
+        errorCode: 'NATIVE_DECODER_INITIALIZATION_FAILED',
+        reason: err instanceof Error ? err.message : 'Unable to query native capabilities',
+        formats: [],
+      };
     }
   }
   return {
-    available: Boolean(mod.decodeOrExtractRoi || mod.decodeImageFile),
+    available: false,
     decoder: 'zxing-cpp',
-    formats: [
-      'MICRO_QR_CODE',
-      'DATA_BAR',
-      'DATA_BAR_EXPANDED',
-      'QR_CODE',
-      'DATA_MATRIX',
-      'AZTEC',
-      'PDF_417',
-      'CODE_128',
-      'CODE_39',
-      'CODE_93',
-      'ITF',
-      'EAN_13',
-      'EAN_8',
-      'UPC_A',
-      'UPC_E',
-      'CODABAR',
-    ],
+    errorCode: 'NATIVE_DECODER_INITIALIZATION_FAILED',
+    reason: 'Native capabilities method unavailable in this build',
+    formats: [],
   };
 }
 
@@ -96,6 +107,20 @@ function base64ToUint8Array(b64: string): Uint8Array {
   return out;
 }
 
+export type FrameDecodeErrorCode =
+  | 'DECODER_UNAVAILABLE'
+  | 'NATIVE_DECODER_UNAVAILABLE'
+  | 'NATIVE_DECODER_INITIALIZATION_FAILED'
+  | 'NATIVE_DECODER_FAILED'
+  | 'CAMERA_CAPTURE_FAILED'
+  | 'IMAGE_FILE_UNREADABLE'
+  | 'INVALID_IMAGE_DIMENSIONS'
+  | 'ROI_EXTRACTION_FAILED'
+  | 'MULTIPLE_BARCODES_IN_ROI'
+  | 'BARCODE_PARTIALLY_INSIDE_ROI'
+  | 'MICRO_QR_NOT_DETECTED'
+  | 'BARCODE_NOT_DETECTED';
+
 export interface CameraFrameDecodeOutcome {
   decoded: boolean;
   rawText?: string;
@@ -103,20 +128,40 @@ export interface CameraFrameDecodeOutcome {
   decoder?: 'zxing-cpp' | 'stitchflow-1d-cv';
   decoderTier?: 'tier2' | 'tier3';
   checksumValid?: boolean;
-  errorCode?: 'DECODER_UNAVAILABLE' | 'CAMERA_CAPTURE_FAILED' | 'BARCODE_NOT_DETECTED';
+  candidateCount?: number;
+  errorCode?: FrameDecodeErrorCode;
   processingDurationMs?: number;
   reason?: string;
 }
 
+const NATIVE_ERROR_CODES = new Set<string>([
+  'CAMERA_CAPTURE_FAILED',
+  'IMAGE_FILE_UNREADABLE',
+  'INVALID_IMAGE_DIMENSIONS',
+  'ROI_EXTRACTION_FAILED',
+  'MULTIPLE_BARCODES_IN_ROI',
+  'BARCODE_PARTIALLY_INSIDE_ROI',
+  'NATIVE_DECODER_UNAVAILABLE',
+  'NATIVE_DECODER_INITIALIZATION_FAILED',
+  'NATIVE_DECODER_FAILED',
+  'MICRO_QR_NOT_DETECTED',
+  'BARCODE_NOT_DETECTED',
+]);
+
 /**
  * Tier 2 -> Tier 3 fallback pipeline for an explicitly captured CameraView frame URI.
- * 1. Invokes native ZXing-C++ (`StitchFlowBarcode.decodeOrExtractRoi`) with EXIF rotation & bounded ROI.
- * 2. Falls back to Tier 3 specialized 1D/2T CV decoder using the native grayscale ROI buffer or passed RGBA buffer.
+ * 1. Maps preview ROI to captured image ROI (accounting for aspect-fill & orientation).
+ * 2. Invokes native ZXing-C++ (`StitchFlowBarcode.decodeOrExtractRoi`) with strict ROI containment & multi-candidate checks.
+ * 3. Falls back to Tier 3 specialized 1D/2T CV decoder strictly on the cropped ROI buffer.
  */
 export async function decodeCapturedCameraFrame(
   imageUri: string,
   options?: {
     allowPharmacode?: boolean;
+    roiRect?: Rect2D;
+    previewSize?: Size2D;
+    imageSize?: Size2D;
+    scannerMode?: ScannerMode;
     rgbaBuffer?: { data: Uint8Array; width: number; height: number };
   },
 ): Promise<CameraFrameDecodeOutcome> {
@@ -124,11 +169,27 @@ export async function decodeCapturedCameraFrame(
   const nativeMod = getNativeBarcodeModule();
   let nativeRoi: { gray: Uint8Array; width: number; height: number } | undefined;
   let nativeError: string | undefined;
+  let nativeTerminalErrorCode: FrameDecodeErrorCode | undefined;
+
+  const normRoi: NormalizedRoiRect =
+    options?.roiRect && options?.previewSize
+      ? mapPreviewRoiToNormalizedImageRoi(options.roiRect, options.previewSize, options.imageSize)
+      : { left: 0.1, top: 0.25, width: 0.8, height: 0.5 };
 
   if (nativeMod?.decodeOrExtractRoi || nativeMod?.decodeImageFile) {
     try {
       const nativeRes = nativeMod.decodeOrExtractRoi
-        ? await nativeMod.decodeOrExtractRoi(imageUri, true)
+        ? nativeMod.decodeOrExtractRoi.length >= 7
+          ? await nativeMod.decodeOrExtractRoi(
+              imageUri,
+              true,
+              normRoi.left,
+              normRoi.top,
+              normRoi.width,
+              normRoi.height,
+              options?.scannerMode ?? 'auto',
+            )
+          : await nativeMod.decodeOrExtractRoi(imageUri, true)
         : await nativeMod.decodeImageFile(imageUri);
 
       if (nativeRes.decoded && nativeRes.text) {
@@ -141,14 +202,31 @@ export async function decodeCapturedCameraFrame(
           processingDurationMs: nativeRes.processingDurationMs ?? Date.now() - startedAt,
         };
       }
-      if (nativeRes.errorCode === 'CAMERA_CAPTURE_FAILED') {
+
+      const errCode = nativeRes.errorCode;
+      if (
+        errCode === 'IMAGE_FILE_UNREADABLE' ||
+        errCode === 'INVALID_IMAGE_DIMENSIONS' ||
+        errCode === 'ROI_EXTRACTION_FAILED' ||
+        errCode === 'CAMERA_CAPTURE_FAILED' ||
+        errCode === 'MULTIPLE_BARCODES_IN_ROI' ||
+        errCode === 'BARCODE_PARTIALLY_INSIDE_ROI' ||
+        errCode === 'NATIVE_DECODER_INITIALIZATION_FAILED' ||
+        errCode === 'NATIVE_DECODER_FAILED'
+      ) {
         return {
           decoded: false,
-          errorCode: 'CAMERA_CAPTURE_FAILED',
-          processingDurationMs: Date.now() - startedAt,
-          reason: nativeRes.reason ?? 'Captured camera frame could not be read',
+          errorCode: errCode,
+          candidateCount: nativeRes.candidateCount,
+          processingDurationMs: nativeRes.processingDurationMs ?? Date.now() - startedAt,
+          reason: nativeRes.reason ?? 'Native ROI barcode decode failed',
         };
       }
+
+      if (errCode && NATIVE_ERROR_CODES.has(errCode)) {
+        nativeTerminalErrorCode = errCode as FrameDecodeErrorCode;
+      }
+
       if (nativeRes.roiGrayscaleBase64 && nativeRes.roiWidth && nativeRes.roiHeight) {
         nativeRoi = {
           gray: base64ToUint8Array(nativeRes.roiGrayscaleBase64),
@@ -204,16 +282,16 @@ export async function decodeCapturedCameraFrame(
     }
     return {
       decoded: false,
-      errorCode: 'BARCODE_NOT_DETECTED',
+      errorCode: nativeTerminalErrorCode ?? 'BARCODE_NOT_DETECTED',
       processingDurationMs: Date.now() - startedAt,
-      reason: res.reason ?? 'No extended or specialized barcode detected in frame',
+      reason: res.reason ?? 'No extended or specialized barcode detected in ROI',
     };
   }
 
   if (nativeError) {
     return {
       decoded: false,
-      errorCode: 'CAMERA_CAPTURE_FAILED',
+      errorCode: 'NATIVE_DECODER_FAILED',
       processingDurationMs: Date.now() - startedAt,
       reason: nativeError,
     };
@@ -221,10 +299,10 @@ export async function decodeCapturedCameraFrame(
 
   return {
     decoded: false,
-    errorCode: nativeMod ? 'BARCODE_NOT_DETECTED' : 'DECODER_UNAVAILABLE',
+    errorCode: nativeMod ? (nativeTerminalErrorCode ?? 'BARCODE_NOT_DETECTED') : 'DECODER_UNAVAILABLE',
     processingDurationMs: Date.now() - startedAt,
     reason: nativeMod
-      ? 'No extended or specialized barcode detected in frame'
-      : 'Extended native ZXing decoder is only available in custom EAS Android builds (preview-test-arm64 / production). Live Tier 1 ML Kit scanning remains active.',
+      ? 'No extended or specialized barcode detected in ROI'
+      : 'Extended native ZXing decoder is only available in custom EAS Android builds (preview-arm64 / production). Live Expo Camera scanning remains active.',
   };
 }

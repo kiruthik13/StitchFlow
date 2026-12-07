@@ -27,7 +27,19 @@ import {
   ProcessedBarcode,
   ScannerInputSource,
 } from '../../../src/services/barcode/barcodeProcessor';
-import { decodeCapturedCameraFrame } from '../../../src/services/barcode/cameraFrameDecoder';
+import {
+  decodeCapturedCameraFrame,
+  getNativeBarcodeCapabilities,
+  NativeBarcodeCapabilities,
+} from '../../../src/services/barcode/cameraFrameDecoder';
+import {
+  computeAdaptiveRoiRect,
+  isValidRect,
+  Rect2D,
+  ScannerMode,
+  Size2D,
+} from '../../../src/services/barcode/roiGeometry';
+import { LiveRoiCandidateCollector } from '../../../src/services/barcode/multiCandidateEvaluator';
 import {
   classifyProductionUpdateError,
   classifyResolutionError,
@@ -211,8 +223,25 @@ export default function ScanTabScreen() {
   const isMountedRef = useRef(true);
   const scanGenerationRef = useRef(0);
   const activeAbortRef = useRef<AbortController | null>(null);
+  const [scannerMode, setScannerMode] = useState<ScannerMode>('auto');
+  const [previewSize, setPreviewSize] = useState<Size2D>({ width: 0, height: 0 });
+  const [measuredRoi, setMeasuredRoi] = useState<Rect2D | null>(null);
+  const [roiFrameStatus, setRoiFrameStatus] = useState<'ready' | 'accepted' | 'warning' | 'error'>('ready');
+  const [roiHint, setRoiHint] = useState<string | null>(null);
+  const [nativeCaps, setNativeCaps] = useState<NativeBarcodeCapabilities | null>(null);
+  const captureInFlightRef = useRef(false);
+  const roiCollectorRef = useRef(new LiveRoiCandidateCollector({ windowMs: 180, bucketPx: 36, tolerancePx: 2 }));
+  const burstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const roiWarningTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastHidSubmitAtRef = useRef(0);
   const cameraRef = useRef<CameraView>(null);
+
+  const activeRoi: Rect2D | null =
+    previewSize.width > 0 && previewSize.height > 0
+      ? isValidRect(measuredRoi)
+        ? measuredRoi
+        : computeAdaptiveRoiRect(previewSize, scannerMode)
+      : null;
 
   const { handleKeyInput, resetBuffer } = useScanInput((scannedCode, meta) => {
     lastHidSubmitAtRef.current = Date.now();
@@ -225,12 +254,19 @@ export default function ScanTabScreen() {
   useEffect(() => {
     isMountedRef.current = true;
     void initializeHistory();
+    void getNativeBarcodeCapabilities().then((caps) => {
+      if (isMountedRef.current) setNativeCaps(caps);
+    }).catch(() => {});
     return () => {
       isMountedRef.current = false;
       scanGenerationRef.current += 1;
       cameraSessionIdRef.current += 1;
       if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
       if (initTimeoutRef.current) clearTimeout(initTimeoutRef.current);
+      if (burstTimerRef.current) clearTimeout(burstTimerRef.current);
+      if (roiWarningTimerRef.current) clearTimeout(roiWarningTimerRef.current);
+      roiCollectorRef.current.clearAll();
+      captureInFlightRef.current = false;
       activeAbortRef.current?.abort();
       activeAbortRef.current = null;
     };
@@ -260,6 +296,16 @@ export default function ScanTabScreen() {
       clearTimeout(initTimeoutRef.current);
       initTimeoutRef.current = null;
     }
+    if (burstTimerRef.current) {
+      clearTimeout(burstTimerRef.current);
+      burstTimerRef.current = null;
+    }
+    if (roiWarningTimerRef.current) {
+      clearTimeout(roiWarningTimerRef.current);
+      roiWarningTimerRef.current = null;
+    }
+    roiCollectorRef.current.clearAll();
+    captureInFlightRef.current = false;
     activeAbortRef.current?.abort();
     activeAbortRef.current = null;
     inFlight.current = false;
@@ -289,6 +335,16 @@ export default function ScanTabScreen() {
           clearTimeout(initTimeoutRef.current);
           initTimeoutRef.current = null;
         }
+        if (burstTimerRef.current) {
+          clearTimeout(burstTimerRef.current);
+          burstTimerRef.current = null;
+        }
+        if (roiWarningTimerRef.current) {
+          clearTimeout(roiWarningTimerRef.current);
+          roiWarningTimerRef.current = null;
+        }
+        roiCollectorRef.current.clearAll();
+        captureInFlightRef.current = false;
         activeAbortRef.current?.abort();
         activeAbortRef.current = null;
         inFlight.current = false;
@@ -313,23 +369,62 @@ export default function ScanTabScreen() {
     return () => sub.remove();
   }, []);
 
+  const showTransientRoiWarning = useCallback((message: string, status: 'warning' | 'error' = 'warning') => {
+    setRoiFrameStatus(status);
+    setRoiHint(message);
+    if (roiWarningTimerRef.current) clearTimeout(roiWarningTimerRef.current);
+    roiWarningTimerRef.current = setTimeout(() => {
+      roiWarningTimerRef.current = null;
+      if (isMountedRef.current) {
+        setRoiFrameStatus('ready');
+        setRoiHint(null);
+      }
+    }, 1800);
+  }, []);
+
   const scanExtendedFrame = useCallback(async () => {
+    if (nativeCaps && !nativeCaps.available) {
+      const code: ScannerErrorCode =
+        nativeCaps.errorCode === 'NATIVE_DECODER_INITIALIZATION_FAILED'
+          ? 'NATIVE_DECODER_INITIALIZATION_FAILED'
+          : 'NATIVE_DECODER_UNAVAILABLE';
+      const msg = t(getScannerErrorTranslationKey(code));
+      showTransientRoiWarning(msg, 'warning');
+      recordScannerDiagnostic({
+        state: 'SCAN_ERROR',
+        errorCode: code,
+        inputSource: 'camera',
+        summary: nativeCaps.reason ?? 'Native ZXing-C++ decoder unavailable',
+      });
+      return;
+    }
     if (!cameraRef.current || !cameraReady) {
       const msg = t(getScannerErrorTranslationKey('CAMERA_NOT_READY'));
       setScannerState('SCAN_ERROR');
       setScannerError({ code: 'CAMERA_NOT_READY', message: msg });
-      Alert.alert(t('common:scanBarcode'), msg);
+      showTransientRoiWarning(msg, 'error');
       return;
     }
-    if (busy || inFlight.current) return;
-    inFlight.current = true;
+    if (busy || inFlight.current || captureInFlightRef.current) return;
+
+    captureInFlightRef.current = true;
+    scanLockedRef.current = true;
+    if (burstTimerRef.current) {
+      clearTimeout(burstTimerRef.current);
+      burstTimerRef.current = null;
+    }
+    roiCollectorRef.current.resetBurst();
+    setScanPaused(true);
     setBusy(true);
     setScannerError(null);
     setScannerState('FRAME_DECODING');
+    setRoiFrameStatus('ready');
+    setRoiHint(t('production:decodingRoi', { defaultValue: 'Decoding inside frame...' }));
+
     let handedOffToLookup = false;
     try {
       const pic = await cameraRef.current.takePictureAsync({
-        quality: 0.85,
+        quality: 0.9,
         skipProcessing: false,
         exif: true,
         shutterSound: false,
@@ -342,50 +437,68 @@ export default function ScanTabScreen() {
           inputSource: 'camera',
           summary: 'takePictureAsync returned empty URI',
         });
-        setScannerState('SCAN_ERROR');
+        setScannerState('SCANNING_ACTIVE');
         setScannerError({ code: 'CAMERA_CAPTURE_FAILED', message: msg });
-        Alert.alert(t('common:scanBarcode'), msg);
+        showTransientRoiWarning(msg, 'error');
         return;
       }
-      const outcome = await decodeCapturedCameraFrame(pic.uri);
+
+      const outcome = await decodeCapturedCameraFrame(pic.uri, {
+        roiRect: activeRoi ?? undefined,
+        previewSize: previewSize.width > 0 && previewSize.height > 0 ? previewSize : undefined,
+        imageSize: pic.width && pic.height ? { width: pic.width, height: pic.height } : undefined,
+        scannerMode,
+      });
+
       recordScannerDiagnostic({
         state: outcome.decoded ? 'BARCODE_DECODED' : 'SCAN_ERROR',
         decoderTier: outcome.decoderTier,
         symbology: outcome.symbology,
-        errorCode: outcome.decoded ? undefined : (outcome.errorCode ?? 'BARCODE_NOT_DETECTED'),
+        errorCode: outcome.decoded ? undefined : ((outcome.errorCode as ScannerErrorCode) ?? 'BARCODE_NOT_DETECTED'),
         processingDurationMs: outcome.processingDurationMs,
         inputSource: 'camera',
         summary: outcome.decoded
           ? `Extended decode succeeded (${outcome.decoderTier})`
           : (outcome.reason ?? 'Extended decode returned no barcode'),
       });
+
       if (outcome.decoded && outcome.rawText) {
+        setRoiFrameStatus('accepted');
+        setRoiHint(null);
         inFlight.current = false;
+        captureInFlightRef.current = false;
         handedOffToLookup = true;
         await lookupLive(outcome.rawText, { inputSource: 'camera', expoType: outcome.symbology });
       } else {
-        const code: ScannerErrorCode = outcome.errorCode ?? 'BARCODE_NOT_DETECTED';
+        const code: ScannerErrorCode = (outcome.errorCode as ScannerErrorCode) ?? 'BARCODE_NOT_DETECTED';
         const msg = t(getScannerErrorTranslationKey(code));
-        setScannerState('SCAN_ERROR');
+        const isPositionWarning =
+          code === 'MULTIPLE_BARCODES_IN_ROI' || code === 'BARCODE_PARTIALLY_INSIDE_ROI';
+        setScannerState('SCANNING_ACTIVE');
         setScannerError({ code, message: msg });
-        Alert.alert(t('common:scanBarcode'), msg);
+        showTransientRoiWarning(msg, isPositionWarning ? 'warning' : 'error');
       }
-    } catch {
+    } catch (err) {
       const msg = t(getScannerErrorTranslationKey('CAMERA_CAPTURE_FAILED'));
       recordScannerDiagnostic({
         state: 'SCAN_ERROR',
         errorCode: 'CAMERA_CAPTURE_FAILED',
         inputSource: 'camera',
-        summary: 'Extended capture threw an exception',
+        summary: `takePictureAsync failed: ${err instanceof Error ? err.message : 'unknown'}`,
       });
-      setScannerState('SCAN_ERROR');
+      setScannerState('SCANNING_ACTIVE');
       setScannerError({ code: 'CAMERA_CAPTURE_FAILED', message: msg });
-      Alert.alert(t('common:scanBarcode'), msg);
+      showTransientRoiWarning(msg, 'error');
     } finally {
-      if (!handedOffToLookup) inFlight.current = false;
+      captureInFlightRef.current = false;
+      if (!handedOffToLookup) {
+        inFlight.current = false;
+        scanLockedRef.current = false;
+        if (isMountedRef.current) setScanPaused(false);
+      }
       if (isMountedRef.current) setBusy(false);
     }
-  }, [busy, cameraReady, t]);
+  }, [activeRoi, busy, cameraReady, nativeCaps, previewSize, scannerMode, showTransientRoiWarning, t]);
 
   const openCamera = async () => {
     setScannerError(null);
@@ -432,6 +545,9 @@ export default function ScanTabScreen() {
         initTimeoutRef.current = null;
       }
       const sessionId = ++cameraSessionIdRef.current;
+      roiCollectorRef.current.clearAll();
+      setRoiFrameStatus('ready');
+      setRoiHint(null);
       setResolvedEntity(null);
       setUnregisteredDecode(null);
       setLiveBundle(null);
@@ -488,6 +604,18 @@ export default function ScanTabScreen() {
       clearTimeout(initTimeoutRef.current);
       initTimeoutRef.current = null;
     }
+    if (burstTimerRef.current) {
+      clearTimeout(burstTimerRef.current);
+      burstTimerRef.current = null;
+    }
+    if (roiWarningTimerRef.current) {
+      clearTimeout(roiWarningTimerRef.current);
+      roiWarningTimerRef.current = null;
+    }
+    roiCollectorRef.current.clearAll();
+    captureInFlightRef.current = false;
+    setRoiFrameStatus('ready');
+    setRoiHint(null);
     if (nextState) {
       setScannerState(nextState);
     } else {
@@ -899,7 +1027,16 @@ export default function ScanTabScreen() {
             setScannerState('IDLE');
           }}
         >
-          <View style={[styles.cameraModalRoot, { backgroundColor: tokens.overlay }]}>
+          <View
+            style={[styles.cameraModalRoot, { backgroundColor: tokens.overlay }]}
+            onLayout={(e) => {
+              const { width, height } = e.nativeEvent.layout;
+              if (width > 0 && height > 0 && (width !== previewSize.width || height !== previewSize.height)) {
+                setPreviewSize({ width, height });
+                setMeasuredRoi(null);
+              }
+            }}
+          >
             <CameraErrorBoundary
               onError={(err) => {
                 const msg = t(getScannerErrorTranslationKey('CAMERA_NOT_READY'));
@@ -953,14 +1090,92 @@ export default function ScanTabScreen() {
                   ],
                 }}
                 onBarcodeScanned={busy || scanPaused ? undefined : (event) => {
-                  if (scanLockedRef.current || inFlight.current) return;
+                  if (scanLockedRef.current || inFlight.current || captureInFlightRef.current) return;
+                  if (!activeRoi) return;
                   try {
                     const rawPayload = (event as { raw?: string; data?: string })?.raw ?? event?.data;
                     if (typeof rawPayload !== 'string' || !rawPayload.trim()) return;
-                    scanLockedRef.current = true;
-                    setScanPaused(true);
-                    void lookupLive(rawPayload, { expoType: event?.type, inputSource: 'camera' });
+
+                    const verdict = roiCollectorRef.current.ingest(
+                      {
+                        rawPayload,
+                        symbology: event?.type,
+                        geometry: {
+                          bounds: (event as { bounds?: any })?.bounds,
+                          cornerPoints: (event as { cornerPoints?: any })?.cornerPoints,
+                        },
+                      },
+                      activeRoi,
+                    );
+
+                    if (verdict.action === 'IGNORE_OUTSIDE_ROI') {
+                      return;
+                    }
+                    if (verdict.action === 'WAIT_POSITIONING') {
+                      showTransientRoiWarning(t(getScannerErrorTranslationKey('BARCODE_PARTIALLY_INSIDE_ROI')), 'warning');
+                      return;
+                    }
+                    if (verdict.action === 'REJECT_INVALID_GEOMETRY') {
+                      showTransientRoiWarning(t(getScannerErrorTranslationKey('INVALID_BARCODE_GEOMETRY')), 'warning');
+                      return;
+                    }
+                    if (verdict.action === 'REJECT_MULTIPLE_IN_ROI') {
+                      if (burstTimerRef.current) {
+                        clearTimeout(burstTimerRef.current);
+                        burstTimerRef.current = null;
+                      }
+                      showTransientRoiWarning(t(getScannerErrorTranslationKey('MULTIPLE_BARCODES_IN_ROI')), 'warning');
+                      recordScannerDiagnostic({
+                        state: 'SCANNING_ACTIVE',
+                        errorCode: 'MULTIPLE_BARCODES_IN_ROI',
+                        inputSource: 'camera',
+                        summary: `Rejected ${verdict.candidateCount} simultaneous barcodes inside ROI`,
+                      });
+                      return;
+                    }
+
+                    if (!burstTimerRef.current) {
+                      const sessionAtStart = cameraSessionIdRef.current;
+                      burstTimerRef.current = setTimeout(() => {
+                        burstTimerRef.current = null;
+                        if (
+                          !isMountedRef.current ||
+                          cameraSessionIdRef.current !== sessionAtStart ||
+                          scanLockedRef.current ||
+                          inFlight.current ||
+                          captureInFlightRef.current
+                        ) {
+                          return;
+                        }
+                        const finalVerdict = roiCollectorRef.current.finalizeBurst();
+                        if (finalVerdict.action === 'REJECT_MULTIPLE_IN_ROI') {
+                          showTransientRoiWarning(t(getScannerErrorTranslationKey('MULTIPLE_BARCODES_IN_ROI')), 'warning');
+                          return;
+                        }
+                        if (finalVerdict.action !== 'ACCEPT_SINGLE') {
+                          return;
+                        }
+                        const accepted = finalVerdict.candidate;
+                        if (roiCollectorRef.current.shouldSuppressDuplicate(accepted.rawPayload)) {
+                          return;
+                        }
+                        roiCollectorRef.current.markAccepted(accepted.rawPayload);
+                        setRoiFrameStatus('accepted');
+                        setRoiHint(null);
+                        scanLockedRef.current = true;
+                        setScanPaused(true);
+                        void lookupLive(accepted.rawPayload, {
+                          expoType: accepted.symbology,
+                          inputSource: 'camera',
+                        });
+                      }, 180);
+                    }
                   } catch (err) {
+                    if (burstTimerRef.current) {
+                      clearTimeout(burstTimerRef.current);
+                      burstTimerRef.current = null;
+                    }
+                    roiCollectorRef.current.resetBurst();
                     scanLockedRef.current = false;
                     setScanPaused(false);
                     recordScannerDiagnostic({
@@ -974,14 +1189,108 @@ export default function ScanTabScreen() {
               />
             </CameraErrorBoundary>
 
-            {/* Full-screen viewfinder framing brackets & bottom controls */}
-            <View pointerEvents="none" style={[styles.cameraModalFrame, { borderColor: tokens.brand }]} />
+            {/* 4-panel dimmed overlay outside active ROI */}
+            {activeRoi && previewSize.width > 0 && previewSize.height > 0 && (
+              <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+                <View style={{ position: 'absolute', top: 0, left: 0, right: 0, height: activeRoi.y, backgroundColor: tokens.overlay }} />
+                <View style={{ position: 'absolute', top: activeRoi.y + activeRoi.height, left: 0, right: 0, bottom: 0, backgroundColor: tokens.overlay }} />
+                <View style={{ position: 'absolute', top: activeRoi.y, left: 0, width: activeRoi.x, height: activeRoi.height, backgroundColor: tokens.overlay }} />
+                <View style={{ position: 'absolute', top: activeRoi.y, left: activeRoi.x + activeRoi.width, right: 0, height: activeRoi.height, backgroundColor: tokens.overlay }} />
+              </View>
+            )}
+
+            {/* Measured ROI Frame with status color & 1D/2D targeting guide */}
+            {activeRoi && (
+              <View
+                pointerEvents="none"
+                onLayout={(e) => {
+                  const l = e.nativeEvent.layout;
+                  if (l.width > 0 && l.height > 0) {
+                    setMeasuredRoi({ x: l.x, y: l.y, width: l.width, height: l.height });
+                  }
+                }}
+                style={[
+                  styles.cameraModalFrame,
+                  {
+                    position: 'absolute',
+                    left: activeRoi.x,
+                    top: activeRoi.y,
+                    width: activeRoi.width,
+                    height: activeRoi.height,
+                    borderColor:
+                      roiFrameStatus === 'accepted'
+                        ? tokens.success
+                        : roiFrameStatus === 'warning'
+                          ? tokens.warning
+                          : roiFrameStatus === 'error'
+                            ? tokens.danger
+                            : tokens.brand,
+                  },
+                ]}
+              >
+                {scannerMode === '1d' && (
+                  <View
+                    style={{
+                      position: 'absolute',
+                      left: spacing[3],
+                      right: spacing[3],
+                      top: '50%',
+                      height: 2,
+                      backgroundColor: tokens.danger,
+                      opacity: 0.85,
+                    }}
+                  />
+                )}
+              </View>
+            )}
+
             <View style={[styles.cameraModalTopBar, { top: insets.top + spacing[3] }]}>
               <AppText variant="label" bold style={{ color: tokens.textInverse }}>
                 {t('common:scanBarcode')}
               </AppText>
-              <AppText variant="caption" style={{ color: tokens.textInverse, marginTop: 2 }}>
-                {cameraReady ? 'Align QR or 1D barcode inside frame' : 'Initializing camera...'}
+              <AppText variant="caption" style={{ color: tokens.textInverse, marginTop: 2, textAlign: 'center' }}>
+                {roiHint
+                  ? roiHint
+                  : cameraReady
+                    ? t('production:alignInsideFrame', { defaultValue: 'Position only one barcode inside the frame' })
+                    : t('errors:cameraNotReady')}
+              </AppText>
+              <View style={{ flexDirection: 'row', gap: spacing[1.5], marginTop: spacing[2] }}>
+                {(['auto', '1d', '2d'] as ScannerMode[]).map((mode) => {
+                  const active = scannerMode === mode;
+                  const label = mode === 'auto' ? 'Auto' : mode === '1d' ? '1D' : '2D / MicroQR';
+                  return (
+                    <TouchableOpacity
+                      key={mode}
+                      activeOpacity={0.8}
+                      onPress={() => {
+                        setScannerMode(mode);
+                        setMeasuredRoi(null);
+                        roiCollectorRef.current.resetBurst();
+                        setRoiFrameStatus('ready');
+                        setRoiHint(null);
+                      }}
+                      style={[
+                        styles.cameraChipBtn,
+                        {
+                          minHeight: 34,
+                          paddingVertical: spacing[1],
+                          backgroundColor: active ? tokens.brand : tokens.surface,
+                          borderColor: active ? tokens.brand : tokens.border,
+                        },
+                      ]}
+                    >
+                      <AppText variant="caption" bold style={{ color: active ? tokens.textInverse : tokens.textPrimary }}>
+                        {label}
+                      </AppText>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+              <AppText variant="caption" style={{ color: tokens.textInverse, marginTop: spacing[1], opacity: 0.85 }}>
+                {nativeCaps?.available
+                  ? `ZXing-C++ ${nativeCaps.zxingVersion ?? ''} Ready`
+                  : 'Standard Camera Mode (Expo Go)'}
               </AppText>
             </View>
             <View style={[styles.cameraOverlayBar, { bottom: insets.bottom + spacing[5] }]}>
@@ -1032,12 +1341,16 @@ export default function ScanTabScreen() {
                   styles.cameraChipBtn,
                   {
                     backgroundColor: tokens.surface,
-                    borderColor: tokens.brand,
-                    opacity: busy || !cameraReady ? 0.55 : 1,
+                    borderColor: nativeCaps?.available === false ? tokens.border : tokens.brand,
+                    opacity: busy || !cameraReady || nativeCaps?.available === false ? 0.55 : 1,
                   },
                 ]}
               >
-                <AppText variant="caption" bold style={{ color: tokens.brand }}>
+                <AppText
+                  variant="caption"
+                  bold
+                  style={{ color: nativeCaps?.available === false ? tokens.textSecondary : tokens.brand }}
+                >
                   {t('production:extendedCapture', { defaultValue: 'MicroQR' })}
                 </AppText>
               </TouchableOpacity>
