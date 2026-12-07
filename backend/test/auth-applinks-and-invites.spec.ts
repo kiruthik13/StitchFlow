@@ -1,3 +1,15 @@
+jest.mock('@react-native-async-storage/async-storage', () => ({
+  __esModule: true,
+  default: { getItem: jest.fn(), setItem: jest.fn(), removeItem: jest.fn() },
+}), { virtual: true });
+
+jest.mock('expo-secure-store', () => ({
+  isAvailableAsync: jest.fn().mockResolvedValue(false),
+  getItemAsync: jest.fn().mockResolvedValue(null),
+  setItemAsync: jest.fn().mockResolvedValue(undefined),
+  deleteItemAsync: jest.fn().mockResolvedValue(undefined),
+}), { virtual: true });
+
 import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { loadEnv } from '../src/config/env.config';
 import { AppLinksController } from '../src/modules/auth/app-links.controller';
@@ -9,7 +21,12 @@ import {
 } from '../src/modules/auth/enrollment-invite';
 import { AccountRequestsService } from '../src/modules/users/account-requests.service';
 import { UsersService } from '../src/modules/users/users.service';
-import { getAuthRouteForDeepLink, parseAuthDeepLink } from '../../src/services/auth/deepLinkHandler';
+import {
+  getAuthRouteForDeepLink,
+  normalizeNativeIntentPath,
+  parseAuthDeepLink,
+} from '../../src/services/auth/deepLinkHandler';
+import { consumePendingRecoveryDeepLink } from '../../src/store/authStore';
 
 describe('Production Auth, App Links, Invites & Deep-Link Flows', () => {
   const originalEnv = { ...process.env };
@@ -226,7 +243,7 @@ describe('Production Auth, App Links, Invites & Deep-Link Flows', () => {
       'https://stitchflow-backend-production-e577ff0c.up.railway.app/auth/callback?token_hash=hash_abc&type=invite',
     );
     expect(tokenHashParsed.kind).toBe('token_hash');
-    expect(getAuthRouteForDeepLink(tokenHashParsed)).toBe('/(auth)/reset-password');
+    expect(getAuthRouteForDeepLink(tokenHashParsed)).toBe('/(auth)/reset-password?token_hash=hash_abc&type=invite');
 
     const implicitParsed = parseAuthDeepLink(
       'stitchflow://auth/callback#access_token=jwt_xyz&type=recovery',
@@ -239,5 +256,44 @@ describe('Production Auth, App Links, Invites & Deep-Link Flows', () => {
     );
     expect(expiredParsed.kind).toBe('error');
     expect(getAuthRouteForDeepLink(expiredParsed)).toBe('/(auth)/login?error_code=otp_expired');
+  });
+
+  it('normalizes stitchflow:/// and HTTPS/custom-scheme auth URLs via +native-intent before Expo Router matching', () => {
+    expect(normalizeNativeIntentPath('stitchflow:///')).toBe('/');
+    expect(normalizeNativeIntentPath('stitchflow://')).toBe('/');
+    expect(normalizeNativeIntentPath('stitchflow://auth/callback')).toBe('/');
+
+    expect(
+      normalizeNativeIntentPath(
+        'https://stitchflow-backend-production-e577ff0c.up.railway.app/auth/callback?token_hash=th_123&type=invite',
+      ),
+    ).toBe('/reset-password?token_hash=th_123&type=invite');
+
+    expect(
+      normalizeNativeIntentPath('stitchflow://auth/callback?token_hash=th_456&type=recovery'),
+    ).toBe('/reset-password?token_hash=th_456&type=recovery');
+
+    expect(
+      normalizeNativeIntentPath(
+        'https://stitchflow-backend-production-e577ff0c.up.railway.app/auth/callback?token_hash=th_789&type=signup',
+      ),
+    ).toBe('/login?token_hash=th_789&type=signup');
+
+    expect(
+      normalizeNativeIntentPath(
+        'https://stitchflow-backend-production-e577ff0c.up.railway.app/auth/invite?invite=tok_1.sig_2',
+      ),
+    ).toBe('/register?invite=tok_1.sig_2');
+
+    expect(
+      normalizeNativeIntentPath('stitchflow://auth/callback#access_token=jwt_secret_abc&type=invite'),
+    ).toBe('/reset-password');
+    expect(consumePendingRecoveryDeepLink()).toBe('stitchflow://auth/callback#access_token=jwt_secret_abc&type=invite');
+
+    expect(
+      normalizeNativeIntentPath('stitchflow://login?error=access_denied&error_code=otp_expired'),
+    ).toBe('/login?error_code=otp_expired');
+
+    expect(normalizeNativeIntentPath('/jobs/123')).toBe('/jobs/123');
   });
 });

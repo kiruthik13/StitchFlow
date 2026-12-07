@@ -10,7 +10,6 @@ import { Stack, useRouter } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { useThemeStore } from '../src/store/themeStore';
 import {
-  setPendingAuthDeepLinkRoute,
   setPendingRecoveryDeepLink,
   useAuthStore,
 } from '../src/store/authStore';
@@ -66,25 +65,9 @@ export default function RootLayout() {
       if (!active) return;
       SplashScreen.hideAsync().catch(() => {});
     };
-    const captureColdStartLink = async () => {
-      try {
-        const initialUrl = await Linking.getInitialURL();
-        if (!initialUrl) return;
-        const parsed = parseAuthDeepLink(initialUrl);
-        const targetRoute = getAuthRouteForDeepLink(parsed);
-        if (targetRoute) {
-          if (parsed.kind === 'password_setup' || (parsed.kind === 'token_hash' && (parsed.otpType === 'invite' || parsed.otpType === 'recovery'))) {
-            setPendingRecoveryDeepLink(initialUrl);
-          }
-          setPendingAuthDeepLinkRoute(targetRoute);
-        }
-      } catch {
-        // Ignore malformed initial URL
-      }
-    };
     // Safety fallback so deep links bypassing app/index.tsx never remain stuck on the native splash logo
     const fallbackTimer = setTimeout(hideNativeSplash, 2500);
-    void Promise.all([initializeTheme(), initializeAuth(), initializeLang(), captureColdStartLink()]).finally(() => {
+    void Promise.all([initializeTheme(), initializeAuth(), initializeLang()]).finally(() => {
       clearTimeout(fallbackTimer);
       hideNativeSplash();
     });
@@ -99,7 +82,7 @@ export default function RootLayout() {
       const parsed = parseAuthDeepLink(url);
       const targetRoute = getAuthRouteForDeepLink(parsed);
       if (!targetRoute) return;
-      if (parsed.kind === 'password_setup' || (parsed.kind === 'token_hash' && (parsed.otpType === 'invite' || parsed.otpType === 'recovery'))) {
+      if (parsed.kind === 'password_setup') {
         setPendingRecoveryDeepLink(url);
       }
       router.replace(targetRoute as never);

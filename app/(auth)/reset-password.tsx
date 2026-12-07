@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle2, KeyRound } from 'lucide-react-native';
@@ -32,6 +32,7 @@ export default function ResetPasswordScreen() {
   const { completePasswordSetup, verifyEmailToken } = useAuthStore();
   const { t } = useTranslation(['auth', 'common']);
   const router = useRouter();
+  const params = useLocalSearchParams<{ token_hash?: string; type?: string; error_code?: string }>();
   const incomingUrl = Linking.useURL();
 
   const [tokenInput, setTokenInput] = useState('');
@@ -76,7 +77,15 @@ export default function ResetPasswordScreen() {
   };
 
   useEffect(() => {
-    const candidate = consumePendingRecoveryDeepLink() || incomingUrl || '';
+    const queryCandidate =
+      typeof params.token_hash === 'string' && params.token_hash.trim()
+        ? `stitchflow://reset-password?token_hash=${encodeURIComponent(params.token_hash)}&type=${encodeURIComponent(
+            typeof params.type === 'string' ? params.type : 'recovery',
+          )}`
+        : typeof params.error_code === 'string' && params.error_code.trim()
+          ? `stitchflow://reset-password?error_code=${encodeURIComponent(params.error_code)}`
+          : '';
+    const candidate = consumePendingRecoveryDeepLink() || queryCandidate || incomingUrl || '';
     if (candidate) {
       applyInput(candidate);
     }
@@ -86,7 +95,7 @@ export default function ResetPasswordScreen() {
       setPassword('');
       setConfirmPassword('');
     };
-  }, [incomingUrl]);
+  }, [incomingUrl, params.token_hash, params.type, params.error_code]);
 
   const handleSubmit = async () => {
     if (loading) return;

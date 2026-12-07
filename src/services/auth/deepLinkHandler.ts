@@ -1,3 +1,5 @@
+import { setPendingRecoveryDeepLink } from '../../store/authStore';
+
 export type AuthOtpType = 'invite' | 'recovery' | 'signup' | 'email';
 
 export type ParsedAuthDeepLink =
@@ -101,22 +103,58 @@ export function parseAuthDeepLink(rawUrl?: string | null): ParsedAuthDeepLink {
   return { kind: 'none' };
 }
 
-export function getAuthRouteForDeepLink(parsed: ParsedAuthDeepLink): string | null {
+export function getAuthRouteForDeepLink(parsed: ParsedAuthDeepLink, useGroupPrefix = true): string | null {
+  const prefix = useGroupPrefix ? '/(auth)' : '';
   switch (parsed.kind) {
     case 'invite_enroll':
-      return `/(auth)/register?invite=${encodeURIComponent(parsed.inviteToken)}`;
+      return `${prefix}/register?invite=${encodeURIComponent(parsed.inviteToken)}`;
     case 'token_hash':
       if (parsed.otpType === 'signup' || parsed.otpType === 'email') {
-        return `/(auth)/login?token_hash=${encodeURIComponent(parsed.tokenHash)}&type=${encodeURIComponent(parsed.otpType)}`;
+        return `${prefix}/login?token_hash=${encodeURIComponent(parsed.tokenHash)}&type=${encodeURIComponent(parsed.otpType)}`;
       }
-      return `/(auth)/reset-password`;
+      return `${prefix}/reset-password?token_hash=${encodeURIComponent(parsed.tokenHash)}&type=${encodeURIComponent(parsed.otpType)}`;
     case 'password_setup':
-      return `/(auth)/reset-password`;
+      return `${prefix}/reset-password`;
     case 'email_verified':
-      return `/(auth)/login?verified=true`;
+      return `${prefix}/login?verified=true`;
     case 'error':
-      return `/(auth)/login?error_code=${encodeURIComponent(parsed.errorCode)}`;
+      return `${prefix}/login?error_code=${encodeURIComponent(parsed.errorCode)}`;
     default:
       return null;
   }
+}
+
+/**
+ * Normalizes incoming native URLs for Expo Router's `app/+native-intent.tsx` (`redirectSystemPath`)
+ * before route matching occurs, preventing "Unmatched Route" errors on `stitchflow:///` or `/auth/callback`.
+ */
+export function normalizeNativeIntentPath(rawPath: string): string {
+  const trimmed = (rawPath || '').trim();
+  if (!trimmed || /^stitchflow:\/\/\/?$/i.test(trimmed)) {
+    return '/';
+  }
+
+  const parsed = parseAuthDeepLink(trimmed);
+  if (parsed.kind !== 'none') {
+    if (parsed.kind === 'password_setup') {
+      // Pass #access_token ephemerally in memory — never place raw JWTs in Expo Router URLs or logs
+      setPendingRecoveryDeepLink(trimmed);
+    }
+    return getAuthRouteForDeepLink(parsed, false) ?? '/';
+  }
+
+  // Normalize bare custom-scheme root/auth paths without auth payloads
+  const withoutScheme = trimmed
+    .replace(/^stitchflow:\/\/\/?/i, '/')
+    .replace(/^https?:\/\/[^/]+/i, '');
+  if (!withoutScheme || withoutScheme === '/' || withoutScheme.startsWith('/auth/callback')) {
+    return '/';
+  }
+  if (withoutScheme.startsWith('/auth/invite')) {
+    return '/register';
+  }
+  if (withoutScheme.startsWith('/auth/reset-password')) {
+    return '/reset-password';
+  }
+  return trimmed;
 }
