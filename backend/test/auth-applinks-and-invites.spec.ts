@@ -1,6 +1,10 @@
 jest.mock('@react-native-async-storage/async-storage', () => ({
   __esModule: true,
-  default: { getItem: jest.fn(), setItem: jest.fn(), removeItem: jest.fn() },
+  default: {
+    getItem: jest.fn().mockResolvedValue(null),
+    setItem: jest.fn().mockResolvedValue(undefined),
+    removeItem: jest.fn().mockResolvedValue(undefined),
+  },
 }), { virtual: true });
 
 jest.mock('expo-secure-store', () => ({
@@ -11,6 +15,8 @@ jest.mock('expo-secure-store', () => ({
 }), { virtual: true });
 
 import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { PermissionsGuard } from '../src/common/guards/permissions.guard';
 import { loadEnv } from '../src/config/env.config';
 import { AppLinksController } from '../src/modules/auth/app-links.controller';
 import { AuthService } from '../src/modules/auth/auth.service';
@@ -295,5 +301,434 @@ describe('Production Auth, App Links, Invites & Deep-Link Flows', () => {
     ).toBe('/login?error_code=otp_expired');
 
     expect(normalizeNativeIntentPath('/jobs/123')).toBe('/jobs/123');
+  });
+
+  it('supports Method A direct MD/FM invitations, blocks FM escalation/cross-factory, and revokes requests', async () => {
+    const mockAudit: any = { record: jest.fn().mockResolvedValue(undefined) };
+    const mockRedis: any = {
+      checkRateLimit: jest.fn().mockResolvedValue(true),
+      setJson: jest.fn().mockResolvedValue(undefined),
+      getJson: jest.fn().mockResolvedValue(null),
+      del: jest.fn().mockResolvedValue(undefined),
+      invalidateUserAuthCache: jest.fn().mockResolvedValue(undefined),
+    };
+    const mockAdminInvite = jest.fn().mockResolvedValue({
+      data: { user: { id: 'auth-u-99' } },
+      error: null,
+    });
+
+    const queries: string[] = [];
+    const mockClient: any = {
+      query: jest.fn(async (sql: string) => {
+        queries.push(sql);
+        if (sql.includes('FROM public.factories f')) {
+          return { rows: [{ id: 'fac-1', portfolio_md_id: 'md-1' }], rowCount: 1 };
+        }
+        if (sql.includes('JOIN public.user_assignments ua')) {
+          return { rows: [{ role_code: 'md', is_md_owner: true, line_id: null }] };
+        }
+        if (sql.includes('FROM public.profiles') && sql.includes('LIMIT 1')) {
+          return { rows: [] };
+        }
+        if (sql.includes('FROM public.account_creation_requests') && sql.includes('LIMIT 1')) {
+          return { rows: [] };
+        }
+        if (sql.includes('INSERT INTO public.account_creation_requests')) {
+          return { rows: [{ id: 'req-direct-1' }] };
+        }
+        if (sql.includes('FROM public.account_creation_requests WHERE id = $1 FOR UPDATE')) {
+          return {
+            rows: [
+              {
+                id: 'req-direct-1',
+                organization_id: 'org-1',
+                factory_id: 'fac-1',
+                employee_id: 'EMP-999',
+                full_name: 'Direct Emp',
+                email: 'direct@stitchflow.com',
+                requested_role: 'operator',
+                resolved_role: 'operator',
+                status: 'PENDING_APPROVAL',
+                provisioning_attempts: 0,
+                supabase_user_id: null,
+                provisioned_profile_id: null,
+              },
+            ],
+          };
+        }
+        if (sql.includes('FROM public.factories f') || sql.includes('INSERT INTO public.profiles')) {
+          return { rows: [{ id: 'auth-u-99' }] };
+        }
+        if (sql.includes("SET status = 'EXPIRED'")) {
+          return { rows: [{ id: 'req-direct-1', status: 'EXPIRED', employee_id: 'EMP-999', organization_id: 'org-1', factory_id: 'fac-1', full_name: 'Direct Emp', email: 'direct@stitchflow.com', resolved_role: 'operator', approved_role: 'operator', supabase_user_id: 'auth-u-99', provisioned_profile_id: 'auth-u-99', setup_email_sent_at: null }] };
+        }
+        return { rows: [{ id: 'row-1', status: 'AWAITING_VERIFICATION', employee_id: 'EMP-999', organization_id: 'org-1', factory_id: 'fac-1', full_name: 'Direct Emp', email: 'direct@stitchflow.com', resolved_role: 'operator', approved_role: 'operator', supabase_user_id: 'auth-u-99', provisioned_profile_id: 'auth-u-99', setup_email_sent_at: new Date().toISOString() }] };
+      }),
+    };
+    const mockDb: any = {
+      withTransaction: jest.fn(async (fn: (c: any) => any) => fn(mockClient)),
+      query: jest.fn(async (sql: string) => {
+        if (sql.includes('FROM public.account_creation_requests')) {
+          return {
+            rows: [
+              {
+                id: 'req-direct-1',
+                organization_id: 'org-1',
+                factory_id: 'fac-1',
+                employee_id: 'EMP-999',
+                full_name: 'Direct Emp',
+                email: 'direct@stitchflow.com',
+                status: 'AWAITING_VERIFICATION',
+                supabase_user_id: 'auth-u-99',
+                provisioned_profile_id: 'auth-u-99',
+              },
+            ],
+          };
+        }
+        return { rows: [{ id: 'aud-1', action: 'DIRECT_EMPLOYEE_INVITATION_CREATED', actor_name: 'MD', actor_role: 'md', actor_employee_id: 'EMP-MD', reason: null, result: 'success', previous_values: null, new_values: {}, created_at: new Date().toISOString() }] };
+      }),
+      getSupabaseAdmin: () => ({
+        auth: {
+          admin: {
+            inviteUserByEmail: mockAdminInvite,
+            updateUserById: jest.fn().mockResolvedValue({}),
+          },
+        },
+      }),
+    };
+
+    const service = new AccountRequestsService(mockDb, mockRedis, mockAudit);
+    const fmActor: any = {
+      id: 'fm-1',
+      organizationId: 'org-1',
+      assignedFactoryIds: ['fac-1'],
+      role: 'factory-manager',
+      employeeId: 'EMP-FM1',
+      email: 'fm1@stitchflow.com',
+      name: 'FM 1',
+      permissions: ['CAN_MANAGE_USERS'],
+    };
+
+    // FM cannot invite another Factory Manager (role escalation blocked)
+    await expect(
+      service.inviteEmployeeDirectly(fmActor, {
+        employeeId: 'EMP-999',
+        fullName: 'Direct Emp',
+        email: 'direct@stitchflow.com',
+        factoryId: 'fac-1',
+        role: 'factory-manager',
+      }),
+    ).rejects.toThrow(ForbiddenException);
+
+    // FM cannot invite to unassigned factory
+    await expect(
+      service.inviteEmployeeDirectly(fmActor, {
+        employeeId: 'EMP-999',
+        fullName: 'Direct Emp',
+        email: 'direct@stitchflow.com',
+        factoryId: 'fac-other',
+        role: 'operator',
+      }),
+    ).rejects.toThrow(ForbiddenException);
+
+    // Authorized MD direct invitation succeeds and sends inviteUserByEmail
+    const mdActor: any = {
+      id: 'md-1',
+      organizationId: 'org-1',
+      assignedFactoryIds: ['fac-1'],
+      role: 'md',
+      employeeId: 'EMP-MD1',
+      email: 'md1@stitchflow.com',
+      name: 'MD 1',
+      permissions: ['CAN_MANAGE_USERS'],
+    };
+    const invited = await service.inviteEmployeeDirectly(mdActor, {
+      employeeId: 'EMP-999',
+      fullName: 'Direct Emp',
+      email: 'direct@stitchflow.com',
+      factoryId: 'fac-1',
+      role: 'operator',
+    });
+    expect(invited).toBeTruthy();
+    expect(mockAdminInvite).toHaveBeenCalledTimes(1);
+
+    // Audit history returns scoped entries
+    const auditHistory = await service.getRequestAuditHistory(mdActor, 'req-direct-1');
+    expect(auditHistory.items.length).toBeGreaterThan(0);
+
+    // Revoking awaiting request clears Redis grant and transitions to EXPIRED
+    mockClient.query.mockImplementationOnce(async () => ({
+      rows: [
+        {
+          id: 'req-direct-1',
+          organization_id: 'org-1',
+          factory_id: 'fac-1',
+          employee_id: 'EMP-999',
+          email: 'direct@stitchflow.com',
+          status: 'AWAITING_VERIFICATION',
+          resolved_role: 'operator',
+          approved_role: 'operator',
+          supabase_user_id: 'auth-u-99',
+          provisioned_profile_id: 'auth-u-99',
+        },
+      ],
+    }));
+    const revoked = await service.revokeRequest(mdActor, 'req-direct-1', { reason: 'Left company' });
+    expect(revoked.status).toBe('EXPIRED');
+    expect(mockRedis.del).toHaveBeenCalledWith('sf:auth:purpose_grant:auth-u-99');
+  });
+
+  it('persists sessions in SecureStore and deduplicates concurrent refresh requests', async () => {
+    const SecureStore = require('expo-secure-store');
+    const storeMap = new Map<string, string>();
+    SecureStore.isAvailableAsync.mockResolvedValue(true);
+    SecureStore.getItemAsync.mockImplementation(async (k: string) => storeMap.get(k) ?? null);
+    SecureStore.setItemAsync.mockImplementation(async (k: string, v: string) => {
+      storeMap.set(k, v);
+    });
+    SecureStore.deleteItemAsync.mockImplementation(async (k: string) => {
+      storeMap.delete(k);
+    });
+
+    const { apiRequest, getStoredSession, saveStoredSession } = require('../../src/services/api/apiClient');
+    await saveStoredSession({ accessToken: 'old-access', refreshToken: 'ref-1' });
+    expect(storeMap.has('stitchflow_session_v1')).toBe(true);
+    expect((await getStoredSession())?.accessToken).toBe('old-access');
+
+    let refreshCount = 0;
+    const origFetch = global.fetch;
+    global.fetch = jest.fn(async (url: string, init?: any) => {
+      if (String(url).endsWith('/auth/refresh')) {
+        refreshCount += 1;
+        return new Response(
+          JSON.stringify({ accessToken: 'new-access', refreshToken: 'ref-2', expiresAt: 9999999999 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      const auth = init?.headers?.Authorization;
+      if (auth === 'Bearer old-access') {
+        return new Response(JSON.stringify({ message: 'Expired' }), { status: 401 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as any;
+
+    try {
+      const [r1, r2] = await Promise.all([apiRequest('/auth/me'), apiRequest('/auth/me')]);
+      expect(r1).toEqual({ ok: true });
+      expect(r2).toEqual({ ok: true });
+      expect(refreshCount).toBe(1);
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  it('blocks supervisor with 403 across all account approval, rejection, revocation, listing, and direct invite endpoints + PermissionsGuard', async () => {
+    const supActor: any = {
+      id: 'sup-1',
+      organizationId: 'org-1',
+      assignedFactoryIds: ['fac-1'],
+      primaryFactoryId: 'fac-1',
+      role: 'supervisor',
+      employeeId: 'EMP-SUP1',
+      email: 'sup1@stitchflow.com',
+      name: 'Supervisor 1',
+      permissions: ['CAN_APPROVE_SUBORDINATE_ACCOUNTS', 'CAN_VIEW_PRODUCTION'],
+    };
+
+    const reflector = {
+      getAllAndOverride: jest.fn((key: string) =>
+        key === 'permissions' ? ['CAN_MANAGE_USERS'] : undefined,
+      ),
+    } as unknown as Reflector;
+    const guard = new PermissionsGuard(reflector);
+    const execCtx = {
+      getHandler: () => (() => {}),
+      getClass: () => class {},
+      switchToHttp: () => ({ getRequest: () => ({ user: supActor }) }),
+    } as never;
+    expect(() => guard.canActivate(execCtx)).toThrow(ForbiddenException);
+
+    const pendingReq = {
+      id: 'req-1',
+      organization_id: 'org-1',
+      factory_id: 'fac-1',
+      employee_id: 'EMP-99',
+      email: 'emp99@stitchflow.com',
+      status: 'PENDING_APPROVAL',
+      resolved_role: 'operator',
+      approved_role: null,
+      provisioned_profile_id: null,
+      supabase_user_id: null,
+    };
+    const mockDb: any = {
+      query: jest.fn(),
+      withTransaction: jest.fn(async (cb: any) =>
+        cb({ query: jest.fn().mockResolvedValue({ rows: [pendingReq] }) }),
+      ),
+      getSupabaseAdmin: jest.fn(),
+    };
+    const mockRedis: any = { get: jest.fn(), set: jest.fn(), del: jest.fn() };
+    const service = new AccountRequestsService(mockDb, mockRedis, { record: jest.fn() } as any);
+
+    await expect(service.listRequests(supActor, {})).rejects.toThrow(ForbiddenException);
+    await expect(service.getPendingCount(supActor)).rejects.toThrow(ForbiddenException);
+    await expect(service.getRequestDetails(supActor, 'req-1')).rejects.toThrow(ForbiddenException);
+    await expect(service.approveRequest(supActor, 'req-1', {})).rejects.toThrow(ForbiddenException);
+    await expect(
+      service.rejectRequest(supActor, 'req-1', { reason: 'No access' }),
+    ).rejects.toThrow(ForbiddenException);
+    await expect(
+      service.revokeRequest(supActor, 'req-1', { reason: 'No access' }),
+    ).rejects.toThrow(ForbiddenException);
+    await expect(
+      service.inviteEmployeeDirectly(supActor, {
+        employeeId: 'EMP-NEW',
+        fullName: 'New Emp',
+        email: 'new@stitchflow.com',
+        factoryId: 'fac-1',
+        role: 'operator',
+      }),
+    ).rejects.toThrow(ForbiddenException);
+    expect(mockDb.getSupabaseAdmin).not.toHaveBeenCalled();
+  });
+
+  it('allows employee self-registration without pre-existing roster entry as unverified pending request and establishes enrollment upon MD/FM approval', async () => {
+    const clientQueries: Array<{ sql: string; params: unknown[] }> = [];
+    const mockClient = {
+      query: jest.fn(async (sql: string, params: unknown[] = []) => {
+        clientQueries.push({ sql, params });
+        if (sql.includes('INSERT INTO public.account_creation_requests')) {
+          return { rows: [{ id: 'req-self-1', created_at: '2026-12-07T00:00:00Z' }] };
+        }
+        return { rows: [] };
+      }),
+    };
+    const mockDb: any = {
+      query: jest.fn(async (sql: string) => {
+        if (sql.includes('FROM employee_enrollment')) return { rows: [] };
+        if (sql.includes('FROM public.factories f')) {
+          return {
+            rows: [
+              {
+                organization_id: 'org-1',
+                factory_id: 'fac-1',
+                organization_code: 'ORG-SF',
+                factory_code: 'FAC-1',
+                factory_name: 'Tirupur Unit 1',
+              },
+            ],
+          };
+        }
+        if (sql.includes('FROM md_factory_assignments')) return { rows: [{ profile_id: 'md-1' }] };
+        if (sql.includes('FROM profiles')) return { rows: [] };
+        if (sql.includes('FROM account_creation_requests')) return { rows: [] };
+        if (sql.includes("role_code = 'factory-manager'")) return { rows: [{ id: 'fm-1' }] };
+        return { rows: [] };
+      }),
+      withTransaction: jest.fn(async (cb: any) => cb(mockClient)),
+      getSupabaseAdmin: jest.fn(),
+    };
+    const outbox: any = { enqueueInTransaction: jest.fn(), scheduleDrain: jest.fn() };
+    const service = new AccountRequestsService(
+      mockDb,
+      { get: jest.fn(), set: jest.fn(), del: jest.fn(), checkRateLimit: jest.fn().mockResolvedValue(true) } as any,
+      { record: jest.fn() } as any,
+      outbox,
+    );
+
+    const submitted = await service.submitRegistrationRequest({
+      employeeId: 'EMP-SELF-1',
+      name: 'Self Registered Worker',
+      email: 'self.worker@stitchflow.com',
+      organizationCode: 'ORG-SF',
+      factoryCode: 'FAC-1',
+    });
+
+    expect(submitted.requestStatus).toBe('PENDING_APPROVAL');
+    expect(submitted.resolvedRole).toBeNull();
+    expect(
+      clientQueries.some(
+        (q) => q.sql.includes('INSERT INTO public.account_creation_requests') && q.params.includes(false),
+      ),
+    ).toBe(true);
+    expect(mockDb.getSupabaseAdmin).not.toHaveBeenCalled();
+
+    // Now MD approves and establishes enrollment + provisions account
+    const pendingRow = {
+      id: 'req-self-1',
+      organization_id: 'org-1',
+      factory_id: 'fac-1',
+      employee_id: 'EMP-SELF-1',
+      full_name: 'Self Registered Worker',
+      email: 'self.worker@stitchflow.com',
+      phone: null,
+      designation: null,
+      requested_role: 'operator',
+      resolved_role: null,
+      approved_role: null,
+      enrollment_verified: false,
+      unit_id: null,
+      department_id: null,
+      line_id: null,
+      workstation_id: null,
+      portfolio_md_id: 'md-1',
+      assigned_approver_id: 'fm-1',
+      status: 'PENDING_APPROVAL',
+      supabase_user_id: null,
+      provisioned_profile_id: null,
+    };
+
+    const approvalQueries: string[] = [];
+    const approvalClient = {
+      query: jest.fn(async (sql: string) => {
+        approvalQueries.push(sql);
+        if (sql.includes('FOR UPDATE')) return { rows: [pendingRow] };
+        if (sql.includes('FROM public.profiles p')) {
+          return { rows: [{ is_md_owner: true, line_id: null, role_code: 'md' }] };
+        }
+        if (sql.includes('FROM public.factories')) return { rows: [{ id: 'fac-1' }], rowCount: 1 };
+        return { rows: [] };
+      }),
+    };
+    const mockAdminInvite = jest.fn().mockResolvedValue({
+      data: { user: { id: 'auth-self-1' } },
+      error: null,
+    });
+    const approvalDb: any = {
+      query: jest.fn(),
+      withTransaction: jest.fn(async (cb: any) => cb(approvalClient)),
+      getSupabaseAdmin: jest.fn(() => ({ auth: { admin: { inviteUserByEmail: mockAdminInvite } } })),
+    };
+    const approvalService = new AccountRequestsService(
+      approvalDb,
+      {
+        get: jest.fn(),
+        set: jest.fn(),
+        del: jest.fn(),
+        checkRateLimit: jest.fn().mockResolvedValue(true),
+        invalidateUserAuthCache: jest.fn().mockResolvedValue(undefined),
+      } as any,
+      { record: jest.fn() } as any,
+      outbox,
+    );
+    const mdActor: any = {
+      id: 'md-1',
+      organizationId: 'org-1',
+      assignedFactoryIds: ['fac-1'],
+      role: 'md',
+      employeeId: 'EMP-MD1',
+      email: 'md1@stitchflow.com',
+      name: 'MD 1',
+      permissions: ['CAN_MANAGE_USERS'],
+    };
+
+    const approved = await approvalService.approveRequest(mdActor, 'req-self-1', {
+      role: 'operator',
+    });
+    expect(approved.status).toBe('AWAITING_VERIFICATION');
+    expect(approved.approvedRole).toBe('operator');
+    expect(approvalQueries.some((q) => q.includes('INSERT INTO public.employee_enrollment'))).toBe(true);
+    expect(approvalQueries.some((q) => q.includes('enrollment_verified = TRUE'))).toBe(true);
+    expect(mockAdminInvite).toHaveBeenCalledTimes(1);
   });
 });

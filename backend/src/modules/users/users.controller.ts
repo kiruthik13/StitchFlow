@@ -1,15 +1,17 @@
 import { Body, Controller, Get, Optional, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { CurrentUser, RequireAnyPermissions, RequirePermissions } from '../../common/decorators/auth.decorators';
+import { CurrentUser, RequirePermissions } from '../../common/decorators/auth.decorators';
 import { FactoryScopeGuard } from '../../common/guards/factory-scope.guard';
 import { AuthenticatedUser } from '../../common/types/auth-user.type';
 import { AccountRequestsService } from './account-requests.service';
 import {
   ApproveAccountRequestDto,
   ApproveEmployeeDto,
+  DirectInviteEmployeeDto,
   ListAccountRequestsQueryDto,
   ProvisionRosterDto,
   RejectAccountRequestDto,
+  RevokeAccountRequestDto,
   RevokeEnrollmentInviteDto,
   UpdateAccountStatusDto,
   UpdateRosterStatusDto,
@@ -55,6 +57,13 @@ export class UsersController {
     return this.usersService.updateRosterStatus(user, employeeId, dto);
   }
 
+  @Post('invite')
+  @RequirePermissions('CAN_MANAGE_USERS')
+  @ApiOperation({ summary: 'MD / Factory Manager direct employee invitation (Method A)' })
+  inviteEmployeeDirectly(@CurrentUser() user: AuthenticatedUser, @Body() dto: DirectInviteEmployeeDto) {
+    return this.accountRequestsService!.inviteEmployeeDirectly(user, dto);
+  }
+
   @Post('roster/revoke-invite')
   @RequirePermissions('CAN_MANAGE_USERS')
   @ApiOperation({ summary: 'Revoke an issued signed employee enrollment invitation token' })
@@ -63,7 +72,7 @@ export class UsersController {
   }
 
   @Get('registration-requests')
-  @RequireAnyPermissions('CAN_APPROVE_SUBORDINATE_ACCOUNTS', 'CAN_MANAGE_USERS')
+  @RequirePermissions('CAN_MANAGE_USERS')
   @ApiOperation({ summary: 'List paginated pending/historical account creation requests within authorized superior scope' })
   listRegistrationRequests(
     @CurrentUser() user: AuthenticatedUser,
@@ -73,7 +82,7 @@ export class UsersController {
   }
 
   @Get('registration-requests/pending-count')
-  @RequireAnyPermissions('CAN_APPROVE_SUBORDINATE_ACCOUNTS', 'CAN_MANAGE_USERS')
+  @RequirePermissions('CAN_MANAGE_USERS')
   @ApiOperation({ summary: 'Count pending account creation requests within authorized superior scope' })
   getPendingRegistrationCount(
     @CurrentUser() user: AuthenticatedUser,
@@ -83,7 +92,7 @@ export class UsersController {
   }
 
   @Get('registration-requests/:id')
-  @RequireAnyPermissions('CAN_APPROVE_SUBORDINATE_ACCOUNTS', 'CAN_MANAGE_USERS')
+  @RequirePermissions('CAN_MANAGE_USERS')
   @ApiOperation({ summary: 'Retrieve details of a scoped account creation request' })
   getRegistrationRequest(
     @CurrentUser() user: AuthenticatedUser,
@@ -93,7 +102,7 @@ export class UsersController {
   }
 
   @Get('registration-requests/:id/status')
-  @RequireAnyPermissions('CAN_APPROVE_SUBORDINATE_ACCOUNTS', 'CAN_MANAGE_USERS')
+  @RequirePermissions('CAN_MANAGE_USERS')
   @ApiOperation({ summary: 'Retrieve authorized account creation request lifecycle status' })
   getRegistrationRequestStatus(
     @CurrentUser() user: AuthenticatedUser,
@@ -103,7 +112,7 @@ export class UsersController {
   }
 
   @Post('registration-requests/:id/approve')
-  @RequireAnyPermissions('CAN_APPROVE_SUBORDINATE_ACCOUNTS', 'CAN_MANAGE_USERS')
+  @RequirePermissions('CAN_MANAGE_USERS')
   @ApiOperation({ summary: 'Approve subordinate registration request and provision Supabase Auth + profile idempotently' })
   approveRegistrationRequest(
     @CurrentUser() user: AuthenticatedUser,
@@ -114,7 +123,7 @@ export class UsersController {
   }
 
   @Post('registration-requests/:id/reject')
-  @RequireAnyPermissions('CAN_APPROVE_SUBORDINATE_ACCOUNTS', 'CAN_MANAGE_USERS')
+  @RequirePermissions('CAN_MANAGE_USERS')
   @ApiOperation({ summary: 'Reject subordinate registration request without creating Auth or profile records' })
   rejectRegistrationRequest(
     @CurrentUser() user: AuthenticatedUser,
@@ -125,7 +134,7 @@ export class UsersController {
   }
 
   @Post('registration-requests/:id/retry-provisioning')
-  @RequireAnyPermissions('CAN_APPROVE_SUBORDINATE_ACCOUNTS', 'CAN_MANAGE_USERS')
+  @RequirePermissions('CAN_MANAGE_USERS')
   @ApiOperation({ summary: 'Safely retry failed Auth/database provisioning for an approved request' })
   retryRegistrationProvisioning(
     @CurrentUser() user: AuthenticatedUser,
@@ -135,13 +144,34 @@ export class UsersController {
   }
 
   @Post('registration-requests/:id/resend-setup')
-  @RequireAnyPermissions('CAN_APPROVE_SUBORDINATE_ACCOUNTS', 'CAN_MANAGE_USERS')
+  @RequirePermissions('CAN_MANAGE_USERS')
   @ApiOperation({ summary: 'Resend verification & password setup email for an approved awaiting-verification request' })
   resendRegistrationSetup(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.accountRequestsService!.resendSetupInstructions(user, id);
+  }
+
+  @Post('registration-requests/:id/revoke')
+  @RequirePermissions('CAN_MANAGE_USERS')
+  @ApiOperation({ summary: 'Revoke a pending or awaiting-verification account request / invitation' })
+  revokeRegistrationRequest(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: RevokeAccountRequestDto,
+  ) {
+    return this.accountRequestsService!.revokeRequest(user, id, dto);
+  }
+
+  @Get('registration-requests/:id/audit')
+  @RequirePermissions('CAN_MANAGE_USERS')
+  @ApiOperation({ summary: 'Retrieve audit trail for an account creation request' })
+  getRegistrationRequestAudit(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.accountRequestsService!.getRequestAuditHistory(user, id);
   }
 
   @Patch(':id/approval')

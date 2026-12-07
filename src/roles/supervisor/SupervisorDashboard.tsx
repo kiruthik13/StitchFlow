@@ -81,7 +81,6 @@ export function SupervisorDashboard() {
 
   const supervisorOps: QuickOperation[] = [
     { id: 'assignment', icon: <ClipboardList size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:workAssignment'), onPress: () => router.push('/(app)/operations/work-assignment') },
-    { id: 'registrations', icon: <Users size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:registrationApprovals'), onPress: () => router.push('/(app)/management/users') },
     { id: 'tailor-map', icon: <Users size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:tailorMapping'), onPress: () => router.push('/(app)/operations/tailor-mapping') },
     { id: 'sam-monitor', icon: <Timer size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:samMonitor'), onPress: () => router.push('/(app)/operations/sam-monitor') },
     { id: 'tag-reprint', icon: <Tag size={20} color={tokens.brand} strokeWidth={2.2} />, label: t('production:tagReprints'), onPress: () => router.push('/(app)/operations/tag-reprint') },

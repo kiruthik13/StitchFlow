@@ -123,10 +123,7 @@ export default function UserManagementScreen() {
     user?.role === 'md' ||
     user?.role === 'factory-manager' ||
     serverPermissions.includes('CAN_MANAGE_USERS');
-  const canApproveRequests =
-    canManageUsers ||
-    user?.role === 'supervisor' ||
-    serverPermissions.includes('CAN_APPROVE_SUBORDINATE_ACCOUNTS');
+  const canApproveRequests = canManageUsers;
 
   const [search, setSearch] = useState('');
   const [liveTab, setLiveTab] = useState<'requests' | 'users' | 'roster'>('requests');
@@ -142,6 +139,12 @@ export default function UserManagementScreen() {
   const [provisionedResult, setProvisionedResult] = useState<RosterItem | null>(null);
   const [roleSelections, setRoleSelections] = useState<Record<string, UserRole>>({});
   const [factorySelections, setFactorySelections] = useState<Record<string, string[]>>({});
+  const [showDirectInvite, setShowDirectInvite] = useState(false);
+  const [inviteEmpId, setInviteEmpId] = useState('');
+  const [inviteName, setInviteName] = useState('');
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRole, setInviteRole] = useState<UserRole>('operator');
+  const [auditRequestId, setAuditRequestId] = useState<string | null>(null);
 
   const assignableRoles =
     user?.role === 'md'
@@ -246,6 +249,62 @@ export default function UserManagementScreen() {
       invalidateRegistrationData();
     },
     onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+  });
+
+  const revokeRequest = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest(`/users/registration-requests/${id}/revoke`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: 'Revoked by administrator' }),
+      }),
+    onSuccess: invalidateRegistrationData,
+    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+  });
+
+  const directInvite = useMutation({
+    mutationFn: () =>
+      apiRequest('/users/invite', {
+        method: 'POST',
+        body: JSON.stringify({
+          employeeId: inviteEmpId.trim().toUpperCase(),
+          fullName: inviteName.trim(),
+          email: inviteEmail.trim().toLowerCase(),
+          factoryId: factoryId || authorizedFactories[0]?.id,
+          role: inviteRole,
+        }),
+      }),
+    onSuccess: () => {
+      setShowDirectInvite(false);
+      setInviteEmpId('');
+      setInviteName('');
+      setInviteEmail('');
+      invalidateRegistrationData();
+      Alert.alert(t('common:done'), t('production:rosterProvisionSuccess'));
+    },
+    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+  });
+
+  const revokeRosterInvite = useMutation({
+    mutationFn: (inviteToken: string) =>
+      apiRequest('/users/roster/revoke-invite', {
+        method: 'POST',
+        body: JSON.stringify({ inviteToken }),
+      }),
+    onSuccess: () => {
+      Alert.alert(t('common:done'), t('common:success'));
+      invalidateRegistrationData();
+    },
+    onError: (err: Error) => Alert.alert(t('errors:serverError'), err.message),
+  });
+
+  const auditQuery = useQuery({
+    queryKey: ['registration-request-audit', user?.id, auditRequestId],
+    enabled: !isDemoMode && canApproveRequests && !!auditRequestId,
+    queryFn: () =>
+      apiRequest<{
+        requestId: string;
+        items: Array<{ id: string; action: string; actorName: string | null; actorRole: string | null; reason: string | null; createdAt: string }>;
+      }>(`/users/registration-requests/${auditRequestId}/audit`),
   });
 
   const provision = useMutation({
@@ -476,6 +535,79 @@ export default function UserManagementScreen() {
       <ScrollView contentContainerStyle={[styles.scroll, { paddingBottom: insets.bottom + spacing[8] }]}>
         {liveTab === 'requests' ? (
           <View style={{ gap: spacing[3] }}>
+            {canManageUsers && (user?.role === 'md' || user?.role === 'factory-manager') && factoryId && (
+              <AppCard padding={spacing[3]}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <AppText variant="label" bold>
+                    {t('production:directInviteEmployee', { defaultValue: 'Invite Employee (Email Setup)' })}
+                  </AppText>
+                  <AppButton
+                    title={showDirectInvite ? t('common:cancel') : t('common:add', { defaultValue: 'Invite' })}
+                    size="sm"
+                    variant={showDirectInvite ? 'outline' : 'primary'}
+                    onPress={() => setShowDirectInvite((v) => !v)}
+                  />
+                </View>
+                {showDirectInvite && (
+                  <View style={{ gap: spacing[2], marginTop: spacing[3] }}>
+                    <AppInput
+                      label={t('production:employeeIdLabel')}
+                      value={inviteEmpId}
+                      onChangeText={(v) => setInviteEmpId(v.toUpperCase())}
+                      placeholder="EMP-1055"
+                      autoCapitalize="characters"
+                    />
+                    <AppInput
+                      label={t('common:name', { defaultValue: 'Full Name' })}
+                      value={inviteName}
+                      onChangeText={setInviteName}
+                      placeholder="Employee Name"
+                    />
+                    <AppInput
+                      label={t('production:emailLabel')}
+                      value={inviteEmail}
+                      onChangeText={setInviteEmail}
+                      placeholder="employee@factory.com"
+                      autoCapitalize="none"
+                      keyboardType="email-address"
+                    />
+                    <View style={styles.roleChipRow}>
+                      {assignableRoles.map((rOpt) => {
+                        const selected = inviteRole === rOpt;
+                        return (
+                          <TouchableOpacity
+                            key={rOpt}
+                            onPress={() => setInviteRole(rOpt)}
+                            style={[
+                              styles.roleChip,
+                              {
+                                minHeight: 44,
+                                backgroundColor: selected ? tokens.brand : tokens.surfaceSecondary,
+                                borderColor: selected ? tokens.brand : tokens.border,
+                              },
+                            ]}
+                          >
+                            <AppText
+                              variant="caption"
+                              bold={selected}
+                              style={{ color: selected ? tokens.textInverse : tokens.textPrimary }}
+                            >
+                              {t(`common:roles.${rOpt}`)}
+                            </AppText>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                    <AppButton
+                      title={t('production:sendInviteEmail', { defaultValue: 'Approve & Send Invitation' })}
+                      loading={directInvite.isPending}
+                      disabled={directInvite.isPending || !inviteEmpId.trim() || !inviteName.trim() || !inviteEmail.trim()}
+                      onPress={() => directInvite.mutate()}
+                    />
+                  </View>
+                )}
+              </AppCard>
+            )}
             <FilterBar
               options={[
                 { key: 'PENDING_APPROVAL', label: t('common:pending') },
@@ -688,21 +820,74 @@ export default function UserManagementScreen() {
                     </View>
                   )}
                   {req.status === 'PROVISIONING_FAILED' && (
-                    <AppButton
-                      title={t('production:retryProvisioning')}
-                      size="sm"
-                      loading={retryProvisioning.isPending}
-                      onPress={() => retryProvisioning.mutate(req.id)}
-                    />
+                    <View style={{ flexDirection: 'row', gap: spacing[2] }}>
+                      <View style={{ flex: 1 }}>
+                        <AppButton
+                          title={t('production:retryProvisioning')}
+                          size="sm"
+                          loading={retryProvisioning.isPending}
+                          onPress={() => retryProvisioning.mutate(req.id)}
+                        />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <AppButton
+                          title={t('common:revoke', { defaultValue: 'Revoke' })}
+                          size="sm"
+                          variant="outline"
+                          disabled={revokeRequest.isPending}
+                          onPress={() => revokeRequest.mutate(req.id)}
+                        />
+                      </View>
+                    </View>
                   )}
                   {req.status === 'AWAITING_VERIFICATION' && (
-                    <AppButton
-                      title={t('production:resendSetupEmail')}
-                      size="sm"
-                      variant="secondary"
-                      loading={resendSetupEmail.isPending}
-                      onPress={() => resendSetupEmail.mutate(req.id)}
-                    />
+                    <View style={{ flexDirection: 'row', gap: spacing[2] }}>
+                      <View style={{ flex: 1 }}>
+                        <AppButton
+                          title={t('production:resendSetupEmail')}
+                          size="sm"
+                          variant="secondary"
+                          loading={resendSetupEmail.isPending}
+                          onPress={() => resendSetupEmail.mutate(req.id)}
+                        />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <AppButton
+                          title={t('common:revoke', { defaultValue: 'Revoke' })}
+                          size="sm"
+                          variant="outline"
+                          disabled={revokeRequest.isPending}
+                          onPress={() =>
+                            showConfirmSheet({
+                              title: t('common:revoke', { defaultValue: 'Revoke Invitation' }),
+                              message: `Revoke pending invitation for ${req.employeeId}?`,
+                              variant: 'danger',
+                              confirmLabel: t('common:revoke', { defaultValue: 'Revoke' }),
+                              cancelLabel: t('common:cancel'),
+                              onConfirm: () => revokeRequest.mutate(req.id),
+                            })
+                          }
+                        />
+                      </View>
+                    </View>
+                  )}
+                  <AppButton
+                    title={auditRequestId === req.id ? t('common:close') : t('production:auditHistory', { defaultValue: 'Audit History' })}
+                    size="sm"
+                    variant="outline"
+                    style={{ marginTop: spacing[1] }}
+                    onPress={() => setAuditRequestId(auditRequestId === req.id ? null : req.id)}
+                  />
+                  {auditRequestId === req.id && (
+                    <View style={{ marginTop: spacing[2], gap: spacing[1] }}>
+                      {auditQuery.isLoading && <AppText variant="caption">{t('common:loading')}</AppText>}
+                      {(auditQuery.data?.items ?? []).map((entry) => (
+                        <AppText key={entry.id} variant="caption" color="secondary">
+                          {entry.action} · {entry.actorName ?? 'System'} ({entry.actorRole ?? '-'}) · {formatDateTime(entry.createdAt)}
+                          {entry.reason ? ` — ${entry.reason}` : ''}
+                        </AppText>
+                      ))}
+                    </View>
                   )}
                 </StructuredRecordCard>
               );
@@ -894,6 +1079,17 @@ export default function UserManagementScreen() {
                           size="sm"
                           variant="secondary"
                           onPress={() => void handleFreshInvite(item.employeeId)}
+                        />
+                      </View>
+                    )}
+                    {item.isActive && !item.profileId && item.inviteToken && (
+                      <View style={{ flex: 1 }}>
+                        <AppButton
+                          title={t('common:revoke', { defaultValue: 'Revoke' })}
+                          size="sm"
+                          variant="outline"
+                          disabled={revokeRosterInvite.isPending}
+                          onPress={() => revokeRosterInvite.mutate(item.inviteToken!)}
                         />
                       </View>
                     )}

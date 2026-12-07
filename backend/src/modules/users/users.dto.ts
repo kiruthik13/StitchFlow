@@ -291,3 +291,65 @@ export class RevokeEnrollmentInviteDto {
   @MaxLength(2048)
   inviteToken!: string;
 }
+
+export class DirectInviteEmployeeDto {
+  @ApiProperty({ example: 'EMP-1055' })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
+  @IsString()
+  @MinLength(2)
+  @MaxLength(64)
+  @Matches(/^\S(?:.*\S)?$/)
+  employeeId!: string;
+
+  @ApiProperty({ example: 'Anitha Raj' })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MinLength(2)
+  @MaxLength(160)
+  fullName!: string;
+
+  @ApiProperty({ example: 'anitha@stitchflow.com' })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
+  @IsEmail()
+  @MaxLength(254)
+  email!: string;
+
+  @ApiProperty()
+  @Matches(UUID_REGEX, { message: '$property must be a UUID' })
+  factoryId!: string;
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(20)
+  @Matches(UUID_REGEX, { each: true, message: '$property must contain UUIDs' })
+  factoryIds?: string[];
+
+  @ApiProperty({ enum: ASSIGNABLE_NON_MD_ROLES })
+  @IsIn([...ASSIGNABLE_NON_MD_ROLES])
+  role!: AssignableNonMdRole;
+
+  @ApiPropertyOptional()
+  @Transform(({ value }) => normalizeOptionalString(value))
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  phone?: string;
+
+  @ApiPropertyOptional()
+  @Transform(({ value }) => normalizeOptionalString(value))
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  designation?: string;
+}
+
+export class RevokeAccountRequestDto {
+  @ApiPropertyOptional({ maxLength: 500 })
+  @Transform(({ value }) => normalizeOptionalString(value))
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}

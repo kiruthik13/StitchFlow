@@ -42,10 +42,7 @@ export default function SettingsTabScreen() {
     user?.role === 'md' ||
     user?.role === 'factory-manager' ||
     serverPermissions.includes('CAN_MANAGE_USERS');
-  const canApproveRegistrations =
-    canManageUsers ||
-    user?.role === 'supervisor' ||
-    serverPermissions.includes('CAN_APPROVE_SUBORDINATE_ACCOUNTS');
+  const canApproveRegistrations = canManageUsers;
   const router = useRouter();
   const insets = useSafeAreaInsets();
 

@@ -40,7 +40,7 @@ function makeActor(overrides: Partial<AuthenticatedUser>): AuthenticatedUser {
     organizationId: ORG_ID,
     assignedFactoryIds: [FAC_1],
     primaryFactoryId: FAC_1,
-    permissions: ['CAN_APPROVE_SUBORDINATE_ACCOUNTS'],
+    permissions: ['CAN_MANAGE_USERS'],
     ...overrides,
   };
 }
@@ -277,9 +277,9 @@ describe('Approval-first Registration, Superior Hierarchy, Notifications & Harde
           eventType: 'ACCOUNT_CREATION_REQUESTED',
           factoryId: FAC_1,
           payload: expect.objectContaining({
-            assignedApproverId: 'sup-uuid-1',
-            eligibleApproverIds: ['sup-uuid-1'],
-            approverRoleTier: 'supervisor',
+            assignedApproverId: 'fm-1',
+            eligibleApproverIds: ['fm-1'],
+            approverRoleTier: 'factory-manager',
           }),
         }),
       );
@@ -309,19 +309,23 @@ describe('Approval-first Registration, Superior Hierarchy, Notifications & Harde
   });
 
   describe('Phase 4, 5, 6, 7 & 11: Superior hierarchy, RBAC narrow scope, provisioning compensation & rejection', () => {
-    it('blocks supervisor from accessing general /users endpoints while allowing narrow /users/registration-requests', async () => {
+    it('blocks supervisor from accessing /users and /users/registration-requests while allowing factory-manager and md with CAN_MANAGE_USERS', async () => {
       const supervisor: AuthenticatedUser = makeActor({
         id: 'sup-1',
         role: 'supervisor',
         permissions: ['CAN_APPROVE_SUBORDINATE_ACCOUNTS'],
       });
-      const guard = new PermissionsGuard(new Reflector());
+      const factoryManager: AuthenticatedUser = makeActor({
+        id: 'fm-1',
+        role: 'factory-manager',
+        permissions: ['CAN_MANAGE_USERS'],
+      });
 
-      const mockExec = (permsMeta: string[] | undefined, anyMeta: string[] | undefined) =>
+      const mockExec = (user: AuthenticatedUser) =>
         ({
           getHandler: () => (() => {}),
           getClass: () => class {},
-          switchToHttp: () => ({ getRequest: () => ({ user: supervisor }) }),
+          switchToHttp: () => ({ getRequest: () => ({ user }) }),
         }) as never;
 
       const userPermReflector = {
@@ -329,14 +333,9 @@ describe('Approval-first Registration, Superior Hierarchy, Notifications & Harde
           key === 'permissions' ? ['CAN_MANAGE_USERS'] : undefined,
         ),
       } as unknown as Reflector;
-      expect(() => new PermissionsGuard(userPermReflector).canActivate(mockExec(['CAN_MANAGE_USERS'], undefined))).toThrow(ForbiddenException);
-
-      const subPermReflector = {
-        getAllAndOverride: jest.fn((key: string) =>
-          key === 'anyPermissions' ? ['CAN_APPROVE_SUBORDINATE_ACCOUNTS', 'CAN_MANAGE_USERS'] : undefined,
-        ),
-      } as unknown as Reflector;
-      expect(new PermissionsGuard(subPermReflector).canActivate(mockExec(undefined, ['CAN_APPROVE_SUBORDINATE_ACCOUNTS']))).toBe(true);
+      const guard = new PermissionsGuard(userPermReflector);
+      expect(() => guard.canActivate(mockExec(supervisor))).toThrow(ForbiddenException);
+      expect(guard.canActivate(mockExec(factoryManager))).toBe(true);
     });
 
     it('enforces self-approval block, cross-MD block, supervisor line isolation, and FM role escalation block', async () => {
@@ -501,8 +500,9 @@ describe('Approval-first Registration, Superior Hierarchy, Notifications & Harde
       );
     });
 
-    it('rejects request cleanly without creating Auth user or profile and records ACCOUNT_CREATION_REJECTED', async () => {
-      const sup = makeActor({ id: 'sup-1', role: 'supervisor' });
+    it('rejects request cleanly without creating Auth user or profile and records ACCOUNT_CREATION_REJECTED (FM/MD only, Supervisor 403)', async () => {
+      const sup = makeActor({ id: 'sup-1', role: 'supervisor', permissions: ['CAN_APPROVE_SUBORDINATE_ACCOUNTS'] });
+      const fm = makeActor({ id: 'fm-1', role: 'factory-manager', permissions: ['CAN_MANAGE_USERS'] });
       const pendingReq = {
         id: 'req-rej-1',
         organization_id: ORG_ID,
@@ -514,7 +514,7 @@ describe('Approval-first Registration, Superior Hierarchy, Notifications & Harde
         approved_role: null,
         line_id: LINE_1,
         portfolio_md_id: 'md-1',
-        assigned_approver_id: 'sup-1',
+        assigned_approver_id: 'fm-1',
         status: 'PENDING_APPROVAL',
         supabase_user_id: null,
         provisioned_profile_id: null,
@@ -522,7 +522,8 @@ describe('Approval-first Registration, Superior Hierarchy, Notifications & Harde
       const client = {
         query: jest.fn()
           .mockResolvedValueOnce({ rows: [pendingReq] })
-          .mockResolvedValueOnce({ rows: [{ is_md_owner: false, line_id: LINE_1, role_code: 'supervisor' }] })
+          .mockResolvedValueOnce({ rows: [pendingReq] })
+          .mockResolvedValueOnce({ rows: [{ is_md_owner: false, line_id: null, role_code: 'factory-manager' }] })
           .mockResolvedValueOnce({ rows: [] }),
       };
       const getSupabaseAdmin = jest.fn();
@@ -538,7 +539,14 @@ describe('Approval-first Registration, Superior Hierarchy, Notifications & Harde
         outbox,
       );
 
-      const res = await svc.rejectRequest(sup, 'req-rej-1', {
+      await expect(
+        svc.rejectRequest(sup, 'req-rej-1', {
+          reason: 'Supervisor attempt',
+          resubmissionAllowed: true,
+        }),
+      ).rejects.toThrow(ForbiddenException);
+
+      const res = await svc.rejectRequest(fm, 'req-rej-1', {
         reason: 'Wrong shift batch assignment',
         resubmissionAllowed: true,
       });

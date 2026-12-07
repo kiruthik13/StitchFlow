@@ -24,8 +24,10 @@ import {
   AccountRequestStatus,
   ApproveAccountRequestDto,
   AssignableNonMdRole,
+  DirectInviteEmployeeDto,
   ListAccountRequestsQueryDto,
   RejectAccountRequestDto,
+  RevokeAccountRequestDto,
 } from './users.dto';
 
 const MULTI_FACTORY_ROLES = new Set<RoleCode>(['factory-manager']);
@@ -67,6 +69,7 @@ export interface AccountRequestRecord {
   portfolio_md_id: string | null;
   assigned_approver_id: string | null;
   approver_role_tier: string | null;
+  enrollment_verified?: boolean;
   status: AccountRequestStatus;
   status_lookup_hash: string | null;
   supabase_user_id: string | null;
@@ -240,36 +243,87 @@ export class AccountRequestsService {
         [employeeId, email],
       );
 
-      if (rosterRes.rows.length === 0) {
-        throw new ForbiddenException({
-          errorCode: 'ERR_ENROLLMENT_REQUIRED',
-          message: 'Employee enrollment could not be verified',
-        });
-      }
-
-      // Apply & strictly cross-verify any optional org/factory identifiers supplied
       const expectedOrgId = tokenOrgId ?? dto.organizationId ?? undefined;
       const expectedFactoryId = tokenFactoryId ?? dto.factoryId ?? undefined;
       const expectedOrgCode = dto.organizationCode ? dto.organizationCode.trim().toUpperCase() : undefined;
       const expectedFactoryCode = dto.factoryCode ? dto.factoryCode.trim().toUpperCase() : undefined;
 
-      const matchingEnrollments = rosterRes.rows.filter((row) => {
-        if (expectedOrgId && row.organization_id !== expectedOrgId) return false;
-        if (expectedFactoryId && row.factory_id !== expectedFactoryId) return false;
-        if (expectedOrgCode && (row.organization_code ?? '').trim().toUpperCase() !== expectedOrgCode) return false;
-        if (expectedFactoryCode && (row.factory_code ?? '').trim().toUpperCase() !== expectedFactoryCode) return false;
-        return true;
-      });
+      let enrollmentVerified = true;
+      let enrollment: ResolvedEnrollmentRow;
 
-      if (matchingEnrollments.length !== 1) {
-        // Covers both conflicting supplied scope (0 matches) and ambiguous multiple enrollments (>1 matches)
-        throw new ForbiddenException({
-          errorCode: 'ERR_ENROLLMENT_REQUIRED',
-          message: 'Employee enrollment could not be verified',
+      if (rosterRes.rows.length === 0) {
+        if (dto.enrollmentToken || (!expectedOrgId && !expectedOrgCode) || (!expectedFactoryId && !expectedFactoryCode)) {
+          throw new ForbiddenException({
+            errorCode: 'ERR_ENROLLMENT_REQUIRED',
+            message: 'Employee enrollment could not be verified',
+          });
+        }
+
+        const facLookup = await this.db.query<{
+          organization_id: string;
+          factory_id: string;
+          organization_code: string;
+          factory_code: string;
+          factory_name: string;
+        }>(
+          `SELECT o.id AS organization_id,
+                  f.id AS factory_id,
+                  o.code AS organization_code,
+                  f.code AS factory_code,
+                  f.name AS factory_name
+           FROM public.factories f
+           JOIN public.organizations o ON o.id = f.organization_id AND o.is_active = TRUE
+           WHERE f.is_active = TRUE
+             AND ($1::uuid IS NULL OR o.id = $1)
+             AND ($2::uuid IS NULL OR f.id = $2)
+             AND ($3::text IS NULL OR UPPER(btrim(o.code)) = $3)
+             AND ($4::text IS NULL OR UPPER(btrim(f.code)) = $4)`,
+          [expectedOrgId ?? null, expectedFactoryId ?? null, expectedOrgCode ?? null, expectedFactoryCode ?? null],
+        );
+
+        if (facLookup.rows.length !== 1) {
+          throw new ForbiddenException({
+            errorCode: 'ERR_ENROLLMENT_REQUIRED',
+            message: 'Employee enrollment could not be verified',
+          });
+        }
+
+        const fac = facLookup.rows[0];
+        enrollmentVerified = false;
+        enrollment = {
+          organization_id: fac.organization_id,
+          factory_id: fac.factory_id,
+          organization_code: fac.organization_code,
+          factory_code: fac.factory_code,
+          factory_name: fac.factory_name,
+          employee_id: employeeId,
+          email,
+          intended_role: null,
+          reporting_supervisor_id: null,
+          unit_id: null,
+          department_id: null,
+          line_id: null,
+          workstation_id: null,
+        };
+      } else {
+        const matchingEnrollments = rosterRes.rows.filter((row) => {
+          if (expectedOrgId && row.organization_id !== expectedOrgId) return false;
+          if (expectedFactoryId && row.factory_id !== expectedFactoryId) return false;
+          if (expectedOrgCode && (row.organization_code ?? '').trim().toUpperCase() !== expectedOrgCode) return false;
+          if (expectedFactoryCode && (row.factory_code ?? '').trim().toUpperCase() !== expectedFactoryCode) return false;
+          return true;
         });
-      }
 
-      const enrollment = matchingEnrollments[0];
+        if (matchingEnrollments.length !== 1) {
+          // Covers both conflicting supplied scope (0 matches) and ambiguous multiple enrollments (>1 matches)
+          throw new ForbiddenException({
+            errorCode: 'ERR_ENROLLMENT_REQUIRED',
+            message: 'Employee enrollment could not be verified',
+          });
+        }
+
+        enrollment = matchingEnrollments[0];
+      }
       if (enrollment.intended_role === 'md') {
         throw new ForbiddenException({
           errorCode: 'ERR_PRIVILEGE_ESCALATION_DENIED',
@@ -378,7 +432,7 @@ export class AccountRequestsService {
              $1, $2, $3, $4, $5, $6, $7,
              $8, $9, $10, $11, $12, $13,
              $14, $15, $16,
-             TRUE, $17, 'PENDING_APPROVAL', $18, $19
+             $20, $17, 'PENDING_APPROVAL', $18, $19
            )
            RETURNING id, created_at`,
           [
@@ -401,6 +455,7 @@ export class AccountRequestsService {
             tokenHash,
             statusLookupHash,
             dto.idempotencyKey ?? null,
+            enrollmentVerified,
           ],
         );
         const reqId = insertRes.rows[0].id;
@@ -525,6 +580,12 @@ export class AccountRequestsService {
   }
 
   async listRequests(actor: AuthenticatedUser, query: ListAccountRequestsQueryDto) {
+    if (!['md', 'factory-manager'].includes(actor.role)) {
+      throw new ForbiddenException({
+        errorCode: 'ERR_INSUFFICIENT_PERMISSION',
+        message: 'Only Managing Director or Factory Manager can view account creation requests',
+      });
+    }
     if (query.factoryId && !actor.assignedFactoryIds.includes(query.factoryId)) {
       throw new ForbiddenException({
         errorCode: 'ERR_FORBIDDEN_CROSS_FACTORY',
@@ -602,6 +663,12 @@ export class AccountRequestsService {
   }
 
   async getPendingCount(actor: AuthenticatedUser, factoryId?: string) {
+    if (!['md', 'factory-manager'].includes(actor.role)) {
+      throw new ForbiddenException({
+        errorCode: 'ERR_INSUFFICIENT_PERMISSION',
+        message: 'Only Managing Director or Factory Manager can view account creation requests',
+      });
+    }
     if (factoryId && !actor.assignedFactoryIds.includes(factoryId)) {
       throw new ForbiddenException({
         errorCode: 'ERR_FORBIDDEN_CROSS_FACTORY',
@@ -666,6 +733,258 @@ export class AccountRequestsService {
       rejectedAt: req.rejectedAt,
       activatedAt: req.activatedAt,
     };
+  }
+
+  async getRequestAuditHistory(actor: AuthenticatedUser, requestId: string) {
+    const req = await this.loadScopedRequestOrThrow(actor, requestId);
+    const { rows } = await this.db.query<{
+      id: string;
+      action: string;
+      actor_name: string | null;
+      actor_role: string | null;
+      actor_employee_id: string | null;
+      reason: string | null;
+      result: string | null;
+      previous_values: Record<string, unknown> | null;
+      new_values: Record<string, unknown> | null;
+      created_at: string;
+    }>(
+      `SELECT id, action, actor_name, actor_role, actor_employee_id, reason, result,
+              previous_values, new_values, created_at::text
+       FROM public.audit_logs
+       WHERE organization_id = $1
+         AND (entity_id = $2 OR ($3::text IS NOT NULL AND entity_id = $3))
+       ORDER BY created_at DESC
+       LIMIT 50`,
+      [actor.organizationId, req.id, req.provisioned_profile_id ?? null],
+    );
+    return {
+      requestId: req.id,
+      items: rows.map((r) => ({
+        id: r.id,
+        action: r.action,
+        actorName: r.actor_name,
+        actorRole: r.actor_role,
+        actorEmployeeId: r.actor_employee_id,
+        reason: r.reason,
+        result: r.result,
+        previousValues: r.previous_values,
+        newValues: r.new_values,
+        createdAt: r.created_at,
+      })),
+    };
+  }
+
+  async inviteEmployeeDirectly(actor: AuthenticatedUser, dto: DirectInviteEmployeeDto) {
+    if (!['md', 'factory-manager'].includes(actor.role)) {
+      throw new ForbiddenException({
+        errorCode: 'ERR_FORBIDDEN_ROLE',
+        message: 'Only Managing Director or Factory Manager can send direct invitations',
+      });
+    }
+    if (actor.role === 'factory-manager' && dto.role === 'factory-manager') {
+      throw new ForbiddenException({
+        errorCode: 'ERR_ROLE_ESCALATION',
+        message: 'Factory Manager cannot invite another Factory Manager',
+      });
+    }
+    if (!actor.assignedFactoryIds.includes(dto.factoryId)) {
+      throw new ForbiddenException({
+        errorCode: 'ERR_FORBIDDEN_CROSS_FACTORY',
+        message: 'Factory is outside your authorized scope',
+      });
+    }
+
+    const employeeId = dto.employeeId.trim().toUpperCase();
+    const email = dto.email.trim().toLowerCase();
+    const fullName = dto.fullName.trim();
+
+    const createdReqId = await this.db.withTransaction(async (client) => {
+      const facRes = await client.query<{ id: string; portfolio_md_id: string | null }>(
+        `SELECT f.id, f.owner_md_id AS portfolio_md_id
+         FROM public.factories f
+         JOIN public.user_assignments actor_ua
+           ON actor_ua.profile_id = $3 AND actor_ua.factory_id = f.id AND actor_ua.is_active = TRUE
+         WHERE f.id = $1 AND f.organization_id = $2 AND f.is_active = TRUE`,
+        [dto.factoryId, actor.organizationId, actor.id],
+      );
+      const factoryRow = facRes.rows[0];
+      if (!factoryRow) {
+        throw new ForbiddenException({
+          errorCode: 'ERR_FORBIDDEN_CROSS_FACTORY',
+          message: 'Factory is outside your authorized scope',
+        });
+      }
+
+      const existingProfile = await client.query<{ id: string }>(
+        `SELECT id FROM public.profiles
+         WHERE (organization_id = $1 AND UPPER(btrim(employee_id)) = $2)
+            OR LOWER(btrim(email)) = $3
+         LIMIT 1`,
+        [actor.organizationId, employeeId, email],
+      );
+      if (existingProfile.rows.length > 0) {
+        throw new ConflictException({
+          errorCode: 'ERR_DUPLICATE_EMPLOYEE',
+          message: 'An employee account with this Employee ID or email already exists',
+        });
+      }
+
+      const existingReq = await client.query<{ id: string; status: string }>(
+        `SELECT id, status FROM public.account_creation_requests
+         WHERE ((organization_id = $1 AND UPPER(btrim(employee_id)) = $2) OR LOWER(btrim(email)) = $3)
+           AND status IN ('PENDING_APPROVAL', 'APPROVED_PROVISIONING', 'AWAITING_VERIFICATION', 'PROVISIONING_FAILED', 'ACTIVE')
+         LIMIT 1`,
+        [actor.organizationId, employeeId, email],
+      );
+      if (existingReq.rows.length > 0) {
+        throw new ConflictException({
+          errorCode: 'ERR_DUPLICATE_REQUEST',
+          message: `An active or pending request (${existingReq.rows[0].status}) already exists for this employee`,
+        });
+      }
+
+      await client.query(
+        `INSERT INTO public.employee_enrollment (
+           organization_id, factory_id, employee_id, email, intended_role, is_active
+         ) VALUES ($1, $2, $3, $4, $5, TRUE)
+         ON CONFLICT (organization_id, UPPER(btrim(employee_id)))
+         DO UPDATE SET
+           factory_id = EXCLUDED.factory_id,
+           email = EXCLUDED.email,
+           intended_role = EXCLUDED.intended_role,
+           is_active = TRUE`,
+        [actor.organizationId, dto.factoryId, employeeId, email, dto.role],
+      );
+
+      const insReq = await client.query<{ id: string }>(
+        `INSERT INTO public.account_creation_requests (
+           organization_id, factory_id, employee_id, full_name, email, phone, designation,
+           requested_role, resolved_role, portfolio_md_id, assigned_approver_id, approver_role_tier,
+           enrollment_verified, status
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, TRUE, 'PENDING_APPROVAL')
+         RETURNING id`,
+        [
+          actor.organizationId,
+          dto.factoryId,
+          employeeId,
+          fullName,
+          email,
+          dto.phone ?? null,
+          dto.designation ?? null,
+          dto.role === 'factory-manager' ? null : dto.role,
+          dto.role,
+          factoryRow.portfolio_md_id,
+          actor.id,
+          actor.role === 'md' ? 'md' : 'factory-manager',
+        ],
+      );
+
+      await this.audit.record(
+        {
+          organizationId: actor.organizationId,
+          factoryId: dto.factoryId,
+          actorId: actor.id,
+          actorEmployeeId: actor.employeeId,
+          actorName: actor.name,
+          actorRole: actor.role,
+          action: 'DIRECT_EMPLOYEE_INVITATION_CREATED',
+          entityType: 'account_creation_request',
+          entityId: insReq.rows[0].id,
+          newValues: { employeeId, email, role: dto.role, factoryId: dto.factoryId },
+          result: 'success',
+        },
+        client,
+      );
+
+      return insReq.rows[0].id;
+    });
+
+    return this.executeProvisioning(
+      actor,
+      createdReqId,
+      {
+        role: dto.role,
+        factoryId: dto.factoryId,
+        factoryIds: dto.factoryIds,
+      },
+      false,
+    );
+  }
+
+  async revokeRequest(actor: AuthenticatedUser, requestId: string, dto: RevokeAccountRequestDto) {
+    const reason = dto.reason?.trim() || 'Invitation revoked by administrator';
+    const revoked = await this.db.withTransaction(async (client) => {
+      const res = await client.query<AccountRequestRecord>(
+        `SELECT * FROM public.account_creation_requests WHERE id = $1 FOR UPDATE`,
+        [requestId],
+      );
+      const req = res.rows[0];
+      if (!req || req.organization_id !== actor.organizationId) {
+        throw new NotFoundException({ errorCode: 'ERR_REQUEST_NOT_FOUND', message: 'Registration request not found' });
+      }
+      await this.assertActorCanDecideRequest(client, actor, req, req.approved_role ?? req.resolved_role ?? undefined, false);
+
+      if (!['PENDING_APPROVAL', 'AWAITING_VERIFICATION', 'PROVISIONING_FAILED'].includes(req.status)) {
+        throw new ConflictException({
+          errorCode: 'ERR_INVALID_STATE_TRANSITION',
+          message: `Cannot revoke request in ${req.status} state`,
+        });
+      }
+
+      const upd = await client.query<AccountRequestRecord>(
+        `UPDATE public.account_creation_requests
+         SET status = 'EXPIRED',
+             rejection_reason = $2,
+             rejected_by = $3,
+             rejected_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING *`,
+        [requestId, reason, actor.id],
+      );
+
+      if (req.provisioned_profile_id) {
+        await client.query(
+          `UPDATE public.profiles SET account_status = 'suspended', updated_by = $2, updated_at = NOW()
+           WHERE id = $1 AND account_status = 'pending'`,
+          [req.provisioned_profile_id, actor.id],
+        );
+      }
+
+      await this.audit.record(
+        {
+          organizationId: actor.organizationId,
+          factoryId: req.factory_id,
+          actorId: actor.id,
+          actorEmployeeId: actor.employeeId,
+          actorName: actor.name,
+          actorRole: actor.role,
+          action: 'ACCOUNT_REQUEST_REVOKED',
+          entityType: 'account_creation_request',
+          entityId: req.id,
+          previousValues: { status: req.status },
+          newValues: { status: 'EXPIRED', reason },
+          reason,
+          result: 'success',
+        },
+        client,
+      );
+
+      return { record: upd.rows[0], supabaseUserId: req.supabase_user_id };
+    });
+
+    if (revoked.supabaseUserId) {
+      if (typeof this.redis.del === 'function') {
+        await this.redis.del(`sf:auth:purpose_grant:${revoked.supabaseUserId}`).catch(() => {});
+      }
+      await this.db
+        .getSupabaseAdmin()
+        .auth.admin.updateUserById?.(revoked.supabaseUserId, { ban_duration: '876000h' })
+        .catch(() => {});
+    }
+
+    return this.serializeRequest(revoked.record);
   }
 
   async approveRequest(actor: AuthenticatedUser, requestId: string, dto: ApproveAccountRequestDto) {
@@ -980,10 +1299,29 @@ export class AccountRequestsService {
           [req.organization_id, req.employee_id.toUpperCase(), req.factory_id, req.email.toLowerCase()],
         );
         if (!enrollRes.rows.length) {
-          throw new ForbiddenException({
-            errorCode: 'ERR_ENROLLMENT_REQUIRED',
-            message: 'Employee enrollment is no longer active or valid',
-          });
+          if (req.enrollment_verified === false) {
+            await client.query(
+              `INSERT INTO public.employee_enrollment (
+                 organization_id, factory_id, employee_id, email, intended_role, is_active
+               ) VALUES ($1, $2, $3, $4, $5, TRUE)
+               ON CONFLICT (organization_id, UPPER(btrim(employee_id)))
+               DO UPDATE SET
+                 factory_id = EXCLUDED.factory_id,
+                 email = EXCLUDED.email,
+                 intended_role = EXCLUDED.intended_role,
+                 is_active = TRUE`,
+              [req.organization_id, req.factory_id, req.employee_id.toUpperCase(), req.email.toLowerCase(), finalRole],
+            );
+            await client.query(
+              `UPDATE public.account_creation_requests SET enrollment_verified = TRUE WHERE id = $1`,
+              [req.id],
+            );
+          } else {
+            throw new ForbiddenException({
+              errorCode: 'ERR_ENROLLMENT_REQUIRED',
+              message: 'Employee enrollment is no longer active or valid',
+            });
+          }
         }
 
         // Validate MD ownership portfolio consistency across all requested factories
@@ -1533,53 +1871,7 @@ export class AccountRequestsService {
       return { assignedApproverId: null, approverRoleTier: 'unresolved', eligibleApproverIds: [] };
     }
 
-    if (resolvedRole && SUPERVISOR_APPROVABLE_ROLES.has(resolvedRole)) {
-      const explicitSup = reportingSupervisorId
-        ? await this.verifyActiveSuperior(organizationId, factoryId, reportingSupervisorId)
-        : null;
-      if (explicitSup) {
-        return {
-          assignedApproverId: explicitSup,
-          approverRoleTier: 'supervisor',
-          eligibleApproverIds: [explicitSup],
-        };
-      }
-      const lineSupervisors = await this.findActiveUsersInFactory(organizationId, factoryId, ['supervisor'], lineId);
-      if (lineSupervisors.length > 0) {
-        return {
-          assignedApproverId: lineSupervisors.length === 1 ? lineSupervisors[0] : null,
-          approverRoleTier: 'supervisor',
-          eligibleApproverIds: lineSupervisors,
-        };
-      }
-      if (fms.length > 0) {
-        return {
-          assignedApproverId: fms.length === 1 ? fms[0] : null,
-          approverRoleTier: 'factory-manager',
-          eligibleApproverIds: fms,
-        };
-      }
-      if (portfolioMdId) {
-        return {
-          assignedApproverId: portfolioMdId,
-          approverRoleTier: 'md',
-          eligibleApproverIds: [portfolioMdId],
-        };
-      }
-      return { assignedApproverId: null, approverRoleTier: 'unresolved', eligibleApproverIds: [] };
-    }
-
-    // Unassigned / omitted intended_role: retain for authorized FM/MD review (never trust client role)
-    const explicitSup = reportingSupervisorId
-      ? await this.verifyActiveSuperior(organizationId, factoryId, reportingSupervisorId)
-      : null;
-    if (explicitSup) {
-      return {
-        assignedApproverId: explicitSup,
-        approverRoleTier: 'factory-manager',
-        eligibleApproverIds: Array.from(new Set([explicitSup, ...fms])),
-      };
-    }
+    // All non-MD employee requests route exclusively to active Factory Managers (or portfolio MD fallback)
     if (fms.length > 0) {
       return {
         assignedApproverId: fms.length === 1 ? fms[0] : null,
@@ -1700,6 +1992,12 @@ export class AccountRequestsService {
   }
 
   private async loadScopedRequestOrThrow(actor: AuthenticatedUser, requestId: string): Promise<AccountRequestRecord> {
+    if (!['md', 'factory-manager'].includes(actor.role)) {
+      throw new ForbiddenException({
+        errorCode: 'ERR_INSUFFICIENT_PERMISSION',
+        message: 'Only Managing Director or Factory Manager can access account creation requests',
+      });
+    }
     const scope = this.buildActorSqlFilter(actor);
     const res = await this.db.query<AccountRequestRecord>(
       `SELECT r.*, f.code AS factory_code, f.name AS factory_name, o.code AS organization_code
@@ -1738,6 +2036,13 @@ export class AccountRequestsService {
       throw new ForbiddenException({
         errorCode: 'ERR_FORBIDDEN_CROSS_FACTORY',
         message: 'Request belongs to a factory outside your authorized scope',
+      });
+    }
+
+    if (actor.role !== 'md' && actor.role !== 'factory-manager') {
+      throw new ForbiddenException({
+        errorCode: 'ERR_INSUFFICIENT_PERMISSION',
+        message: 'Only Managing Director or Factory Manager can decide account creation requests',
       });
     }
 
@@ -1792,37 +2097,10 @@ export class AccountRequestsService {
       return;
     }
 
-    if (actorRole === 'supervisor') {
-      const isExplicitSuperiorForRole = Boolean(
-        req.assigned_approver_id === actor.id && targetRole && SUPERIOR_DESIGNATED_ROLES.has(targetRole),
-      );
-      if (!isExplicitSuperiorForRole && (!targetRole || !SUPERVISOR_APPROVABLE_ROLES.has(targetRole))) {
-        throw new ForbiddenException({
-          errorCode: 'ERR_SUBORDINATE_SCOPE_DENIED',
-          message: 'Supervisors can only approve or reject subordinate operator and packing-staff requests',
-        });
-      }
-      if (req.assigned_approver_id && req.assigned_approver_id !== actor.id) {
-        throw new ForbiddenException({
-          errorCode: 'ERR_SUBORDINATE_SCOPE_DENIED',
-          message: 'This registration request is assigned to another reporting superior',
-        });
-      }
-      if (req.line_id && !liveAssign.rows.some((r) => r.line_id === null || r.line_id === req.line_id)) {
-        throw new ForbiddenException({
-          errorCode: 'ERR_SUBORDINATE_SCOPE_DENIED',
-          message: 'Supervisors cannot approve employees outside their assigned production line',
-        });
-      }
-      return;
-    }
-
-    if (isApproval || req.assigned_approver_id !== actor.id) {
-      throw new ForbiddenException({
-        errorCode: 'ERR_INSUFFICIENT_PERMISSION',
-        message: 'You do not have authority to decide this registration request',
-      });
-    }
+    throw new ForbiddenException({
+      errorCode: 'ERR_INSUFFICIENT_PERMISSION',
+      message: 'Only Managing Director or Factory Manager can decide account creation requests',
+    });
   }
 
   private buildActorSqlFilter(actor: AuthenticatedUser): string {
@@ -1848,25 +2126,7 @@ export class AccountRequestsService {
     if (actor.role === 'factory-manager') {
       return `${base} AND COALESCE(r.approved_role, r.resolved_role, '') <> 'factory-manager'`;
     }
-    if (actor.role === 'supervisor') {
-      return `${base}
-        AND (
-          r.assigned_approver_id = $3
-          OR (
-            COALESCE(r.approved_role, r.resolved_role) IN ('operator', 'packing-staff')
-            AND r.assigned_approver_id IS NULL
-            AND EXISTS (
-              SELECT 1 FROM public.user_assignments sup_ua
-              WHERE sup_ua.profile_id = $3
-                AND sup_ua.factory_id = r.factory_id
-                AND sup_ua.is_active = TRUE
-                AND (sup_ua.line_id IS NULL OR r.line_id IS NULL OR sup_ua.line_id = r.line_id)
-            )
-          )
-        )`;
-    }
-    // Non-superiors get empty set unless explicitly assigned as approver
-    return `${base} AND r.assigned_approver_id = $3`;
+    return '1 = 0';
   }
 
   private serializeRequest(row: AccountRequestRecord) {
