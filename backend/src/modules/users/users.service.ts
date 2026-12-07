@@ -9,8 +9,8 @@ import { DatabaseService } from '../../database/database.service';
 import { RedisService } from '../redis/redis.service';
 import { AuditService } from '../audit/audit.service';
 import { AuthenticatedUser, RoleCode } from '../../common/types/auth-user.type';
-import { buildEnrollmentInviteUrl, signEnrollmentInvite } from '../auth/enrollment-invite';
-import { ApproveEmployeeDto, ProvisionRosterDto, UpdateAccountStatusDto, UpdateRosterStatusDto, UpdateUserFactoriesDto } from './users.dto';
+import { buildEnrollmentInviteUrl, signEnrollmentInvite, verifyEnrollmentInvite } from '../auth/enrollment-invite';
+import { ApproveEmployeeDto, ProvisionRosterDto, RevokeEnrollmentInviteDto, UpdateAccountStatusDto, UpdateRosterStatusDto, UpdateUserFactoriesDto } from './users.dto';
 
 const MULTI_FACTORY_EMPLOYEE_ROLES = new Set<RoleCode>(['factory-manager']);
 
@@ -729,5 +729,39 @@ export class UsersService {
     if (actor.id === targetId) {
       throw new ForbiddenException('Employees cannot change their own account status or role');
     }
+  }
+
+  async revokeEnrollmentInvite(actor: AuthenticatedUser, dto: RevokeEnrollmentInviteDto) {
+    const raw = dto.inviteToken.includes('invite=')
+      ? decodeURIComponent((dto.inviteToken.match(/[?&]invite=([^&\s]+)/)?.[1] ?? '').trim())
+      : dto.inviteToken.trim();
+    const payload = verifyEnrollmentInvite(raw);
+    if (!payload) {
+      throw new NotFoundException('Invitation token is invalid or already expired');
+    }
+    if (payload.orgId !== actor.organizationId || !actor.assignedFactoryIds.includes(payload.factoryId)) {
+      throw new ForbiddenException({
+        errorCode: 'ERR_FORBIDDEN_CROSS_FACTORY',
+        message: 'Factory is outside your authorized scope',
+      });
+    }
+    if (payload.jti && typeof this.redis.setJson === 'function') {
+      const ttl = Math.max(60, payload.exp - Math.floor(Date.now() / 1000) + 86400);
+      await this.redis.setJson(`sf:invite:revoked:${payload.jti}`, { revokedAt: new Date().toISOString(), actorId: actor.id }, ttl);
+    }
+    await this.audit.record({
+      organizationId: actor.organizationId,
+      factoryId: payload.factoryId,
+      actorId: actor.id,
+      actorEmployeeId: actor.employeeId,
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'ENROLLMENT_INVITE_REVOKED',
+      entityType: 'employee_enrollment',
+      entityId: payload.employeeId,
+      newValues: { employeeId: payload.employeeId, jti: payload.jti ?? null },
+      result: 'success',
+    });
+    return { revoked: true, employeeId: payload.employeeId, jti: payload.jti ?? null };
   }
 }

@@ -12,12 +12,15 @@ import { AppText } from '../../src/design-system/components/AppText';
 import { radii } from '../../src/design-system/tokens/radii';
 import { spacing } from '../../src/design-system/tokens/spacing';
 import { consumePendingRecoveryDeepLink, useAuthStore } from '../../src/store/authStore';
+import { parseAuthDeepLink } from '../../src/services/auth/deepLinkHandler';
 import { useThemeStore } from '../../src/store/themeStore';
 
 function extractAccessToken(rawInput: string): string | null {
+  const parsed = parseAuthDeepLink(rawInput);
+  if (parsed.kind === 'password_setup') return parsed.accessToken;
   const trimmed = rawInput.trim();
   if (!trimmed) return null;
-  if (!trimmed.includes('access_token=')) {
+  if (!trimmed.includes('access_token=') && !trimmed.includes('token_hash=')) {
     return trimmed.length >= 16 && !/\s/.test(trimmed) ? trimmed : null;
   }
   const match = trimmed.match(/[#?&]access_token=([^&\s]+)/);
@@ -26,13 +29,14 @@ function extractAccessToken(rawInput: string): string | null {
 
 export default function ResetPasswordScreen() {
   const { tokens } = useThemeStore();
-  const { completePasswordSetup } = useAuthStore();
+  const { completePasswordSetup, verifyEmailToken } = useAuthStore();
   const { t } = useTranslation(['auth', 'common']);
   const router = useRouter();
   const incomingUrl = Linking.useURL();
 
   const [tokenInput, setTokenInput] = useState('');
   const [resolvedToken, setResolvedToken] = useState<string | null>(null);
+  const [verifyingLink, setVerifyingLink] = useState(false);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -41,6 +45,31 @@ export default function ResetPasswordScreen() {
 
   const applyInput = (raw: string) => {
     setTokenInput(raw);
+    const parsed = parseAuthDeepLink(raw);
+    if (parsed.kind === 'error') {
+      setResolvedToken(null);
+      setError(parsed.errorDescription || t('auth:emailLinkExpiredError'));
+      return;
+    }
+    if (parsed.kind === 'token_hash' && (parsed.otpType === 'invite' || parsed.otpType === 'recovery')) {
+      setError(null);
+      setVerifyingLink(true);
+      void verifyEmailToken(parsed.tokenHash, parsed.otpType)
+        .then((res) => {
+          if (res.accessToken) {
+            setResolvedToken(res.accessToken);
+            setError(null);
+          } else {
+            setError(res.message || t('auth:missingRecoveryTokenError'));
+          }
+        })
+        .catch((err: any) => {
+          setResolvedToken(null);
+          setError(err?.message || t('auth:emailLinkExpiredError'));
+        })
+        .finally(() => setVerifyingLink(false));
+      return;
+    }
     const extracted = extractAccessToken(raw);
     setResolvedToken(extracted);
     setError(null);
@@ -127,7 +156,15 @@ export default function ResetPasswordScreen() {
                 {t('auth:resetPasswordSubtitle')}
               </AppText>
 
-              {resolvedToken && (
+              {verifyingLink && (
+                <View style={[styles.notice, { backgroundColor: tokens.infoLight, borderColor: tokens.border }]}>
+                  <AppText variant="caption" bold style={{ color: tokens.info }}>
+                    {t('common:loading', { defaultValue: 'Verifying secure link...' })}
+                  </AppText>
+                </View>
+              )}
+
+              {resolvedToken && !verifyingLink && (
                 <View style={[styles.notice, { backgroundColor: tokens.infoLight, borderColor: tokens.border }]}>
                   <AppText variant="caption" bold style={{ color: tokens.info }}>
                     {t('auth:recoveryTokenDetected')}

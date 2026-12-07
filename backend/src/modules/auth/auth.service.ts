@@ -23,6 +23,7 @@ import {
   RegisterEmployeeDto,
   RegistrationStatusLookupDto,
   ResendVerificationDto,
+  VerifyEmailTokenDto,
 } from './auth.dto';
 
 const GENERIC_FORGOT_PASSWORD_MESSAGE =
@@ -566,6 +567,76 @@ export class AuthService {
       iat,
       sessionId,
       amrMethods,
+    };
+  }
+
+  async verifyEmailToken(dto: VerifyEmailTokenDto) {
+    const supabase = this.db.getSupabasePublic();
+    const { data, error } = await supabase.auth.verifyOtp({
+      token_hash: dto.tokenHash.trim(),
+      type: dto.type,
+    });
+
+    if (error || !data?.user) {
+      throw new UnauthorizedException({
+        errorCode: 'ERR_INVALID_RECOVERY_TOKEN',
+        message: 'This verification or setup link is invalid, expired, or has already been used.',
+      });
+    }
+
+    const profileRes = await this.db.query<{
+      id: string;
+      organization_id: string;
+      employee_id: string;
+      name: string;
+      role_code: string;
+      account_status: string;
+    }>(
+      `SELECT id, organization_id, employee_id, name, role_code, account_status
+       FROM public.profiles WHERE id = $1`,
+      [data.user.id],
+    );
+    const profile = profileRes.rows[0];
+    if (!profile) {
+      throw new UnauthorizedException({
+        errorCode: 'ERR_PROFILE_NOT_FOUND',
+        message: 'Employee profile not found',
+      });
+    }
+
+    if (profile.account_status !== 'active' && profile.account_status !== 'pending') {
+      throw new ForbiddenException({
+        errorCode: 'ERR_ACCOUNT_INACTIVE',
+        message: `Account status is ${profile.account_status}. Approval required.`,
+      });
+    }
+
+    if (dto.type === 'signup' || dto.type === 'email') {
+      if (profile.account_status === 'pending') {
+        await this.tryFinalizeApprovedAccountOnVerifiedLogin(profile);
+      }
+      if (data.session?.access_token) {
+        await this.db.getSupabaseAdmin().auth.admin.signOut?.(data.session.access_token, 'local').catch(() => {});
+      }
+      return {
+        verified: true,
+        type: dto.type,
+        message: 'Email verified successfully. You can now sign in with your employee email and password.',
+      };
+    }
+
+    if (!data.session?.access_token) {
+      throw new UnauthorizedException({
+        errorCode: 'ERR_INVALID_RECOVERY_TOKEN',
+        message: 'This setup or recovery link did not produce a valid verification session. Request a fresh link.',
+      });
+    }
+
+    return {
+      verified: true,
+      type: dto.type,
+      accessToken: data.session.access_token,
+      message: 'Verification successful. Create your new password to continue.',
     };
   }
 

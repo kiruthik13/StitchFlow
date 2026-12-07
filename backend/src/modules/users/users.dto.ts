@@ -283,3 +283,11 @@ export class UpdateRosterStatusDto {
   @IsBoolean()
   isActive!: boolean;
 }
+
+export class RevokeEnrollmentInviteDto {
+  @ApiProperty()
+  @IsString()
+  @MinLength(16)
+  @MaxLength(2048)
+  inviteToken!: string;
+}

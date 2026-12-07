@@ -13,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { useThemeStore } from '../../src/store/themeStore';
 import { getRecentLogins, RecentLoginEntry, setPendingRecoveryDeepLink, useAuthStore, isDemoModeAvailable } from '../../src/store/authStore';
+import { parseAuthDeepLink } from '../../src/services/auth/deepLinkHandler';
 import { UserRole } from '../../src/core/types';
 import { AppText } from '../../src/design-system/components/AppText';
 import { AppButton } from '../../src/design-system/components/AppButton';
@@ -62,11 +63,13 @@ const DEMO_ROLES: UserRole[] = [
 
 export default function LoginScreen() {
   const { tokens, mode } = useThemeStore();
-  const { login, demoLogin, resendVerification } = useAuthStore();
+  const { login, demoLogin, resendVerification, verifyEmailToken } = useAuthStore();
   const { t } = useTranslation(['auth', 'common']);
   const router = useRouter();
   const params = useLocalSearchParams<{
     verified?: string;
+    token_hash?: string;
+    type?: string;
     error?: string;
     error_code?: string;
     error_description?: string;
@@ -98,9 +101,16 @@ export default function LoginScreen() {
   useEffect(() => {
     const queryErrorCode = typeof params.error_code === 'string' ? params.error_code : '';
     const queryError = typeof params.error === 'string' ? params.error : '';
+    const queryTokenHash = typeof params.token_hash === 'string' ? params.token_hash : '';
+    const queryType = typeof params.type === 'string' ? params.type : '';
     const rawUrl = incomingUrl || '';
+    const parsed = parseAuthDeepLink(rawUrl);
 
-    if (queryErrorCode === 'otp_expired' || rawUrl.includes('otp_expired') || queryError === 'access_denied') {
+    if (
+      queryErrorCode === 'otp_expired' ||
+      queryError === 'access_denied' ||
+      parsed.kind === 'error'
+    ) {
       setAuthError(t('auth:emailLinkExpiredError'));
       setCanResendVerification(true);
       setInfoNotice(null);
@@ -108,20 +118,37 @@ export default function LoginScreen() {
     }
 
     if (
-      rawUrl.includes('#access_token=') &&
-      (rawUrl.includes('type=recovery') || rawUrl.includes('type=invite') || rawUrl.includes('reset-password'))
+      parsed.kind === 'password_setup' ||
+      (parsed.kind === 'token_hash' && (parsed.otpType === 'invite' || parsed.otpType === 'recovery'))
     ) {
       setPendingRecoveryDeepLink(rawUrl);
       router.replace('/(auth)/reset-password' as never);
       return;
     }
 
-    if (params.verified === 'true' || rawUrl.includes('type=signup') || rawUrl.includes('#access_token=')) {
+    const tokenHash = queryTokenHash || (parsed.kind === 'token_hash' ? parsed.tokenHash : '');
+    const otpType = (queryType || (parsed.kind === 'token_hash' ? parsed.otpType : '')) as 'signup' | 'email';
+    if (tokenHash && (otpType === 'signup' || otpType === 'email')) {
+      void verifyEmailToken(tokenHash, otpType)
+        .then((res) => {
+          setInfoNotice(res.message || t('auth:emailVerifiedSuccessNotice'));
+          setAuthError(null);
+          setCanResendVerification(false);
+        })
+        .catch((err: any) => {
+          setAuthError(err?.message || t('auth:emailLinkExpiredError'));
+          setCanResendVerification(true);
+          setInfoNotice(null);
+        });
+      return;
+    }
+
+    if (params.verified === 'true' || parsed.kind === 'email_verified') {
       setInfoNotice(t('auth:emailVerifiedSuccessNotice'));
       setAuthError(null);
       setCanResendVerification(false);
     }
-  }, [params.verified, params.error, params.error_code, incomingUrl, t, router]);
+  }, [params.verified, params.token_hash, params.type, params.error, params.error_code, incomingUrl, t, router, verifyEmailToken]);
 
   const handleRealLogin = async () => {
     setAuthError(null);

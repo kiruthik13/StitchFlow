@@ -5,10 +5,16 @@ import { useNotificationUpdates } from '../src/services/api/useNotificationUpdat
 import { ForegroundNotificationBanner } from '../src/design-system/components/notifications/ForegroundNotificationBanner';
 import { ActionFeedbackHost } from '../src/design-system/components/ActionFeedbackHost';
 import { AppState, Platform } from 'react-native';
-import { Stack } from 'expo-router';
+import * as Linking from 'expo-linking';
+import { Stack, useRouter } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { useThemeStore } from '../src/store/themeStore';
-import { useAuthStore } from '../src/store/authStore';
+import {
+  setPendingAuthDeepLinkRoute,
+  setPendingRecoveryDeepLink,
+  useAuthStore,
+} from '../src/store/authStore';
+import { getAuthRouteForDeepLink, parseAuthDeepLink } from '../src/services/auth/deepLinkHandler';
 import { useLanguageStore } from '../src/store/languageStore';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -52,6 +58,7 @@ export default function RootLayout() {
   const mode = useThemeStore((s) => s.mode);
   const initializeAuth = useAuthStore((s) => s.initialize);
   const initializeLang = useLanguageStore((s) => s.initialize);
+  const router = useRouter();
 
   useEffect(() => {
     let active = true;
@@ -59,9 +66,25 @@ export default function RootLayout() {
       if (!active) return;
       SplashScreen.hideAsync().catch(() => {});
     };
+    const captureColdStartLink = async () => {
+      try {
+        const initialUrl = await Linking.getInitialURL();
+        if (!initialUrl) return;
+        const parsed = parseAuthDeepLink(initialUrl);
+        const targetRoute = getAuthRouteForDeepLink(parsed);
+        if (targetRoute) {
+          if (parsed.kind === 'password_setup' || (parsed.kind === 'token_hash' && (parsed.otpType === 'invite' || parsed.otpType === 'recovery'))) {
+            setPendingRecoveryDeepLink(initialUrl);
+          }
+          setPendingAuthDeepLinkRoute(targetRoute);
+        }
+      } catch {
+        // Ignore malformed initial URL
+      }
+    };
     // Safety fallback so deep links bypassing app/index.tsx never remain stuck on the native splash logo
     const fallbackTimer = setTimeout(hideNativeSplash, 2500);
-    void Promise.all([initializeTheme(), initializeAuth(), initializeLang()]).finally(() => {
+    void Promise.all([initializeTheme(), initializeAuth(), initializeLang(), captureColdStartLink()]).finally(() => {
       clearTimeout(fallbackTimer);
       hideNativeSplash();
     });
@@ -70,6 +93,19 @@ export default function RootLayout() {
       clearTimeout(fallbackTimer);
     };
   }, [initializeTheme, initializeAuth, initializeLang]);
+
+  useEffect(() => {
+    const sub = Linking.addEventListener('url', ({ url }) => {
+      const parsed = parseAuthDeepLink(url);
+      const targetRoute = getAuthRouteForDeepLink(parsed);
+      if (!targetRoute) return;
+      if (parsed.kind === 'password_setup' || (parsed.kind === 'token_hash' && (parsed.otpType === 'invite' || parsed.otpType === 'recovery'))) {
+        setPendingRecoveryDeepLink(url);
+      }
+      router.replace(targetRoute as never);
+    });
+    return () => sub.remove();
+  }, [router]);
 
   useEffect(() => {
     if (Platform.OS === 'web') return;

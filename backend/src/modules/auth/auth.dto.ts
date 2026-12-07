@@ -215,3 +215,16 @@ export class CompletePasswordSetupDto {
   @MaxLength(128)
   password!: string;
 }
+
+export class VerifyEmailTokenDto {
+  @ApiProperty({ description: 'Supabase one-time token_hash from email deep link' })
+  @Transform(({ value }) => normalizeRequiredString(value))
+  @IsString()
+  @MinLength(16)
+  @MaxLength(512)
+  tokenHash!: string;
+
+  @ApiProperty({ enum: ['invite', 'recovery', 'signup', 'email'] })
+  @IsIn(['invite', 'recovery', 'signup', 'email'])
+  type!: 'invite' | 'recovery' | 'signup' | 'email';
+}

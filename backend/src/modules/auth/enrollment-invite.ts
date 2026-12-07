@@ -1,7 +1,9 @@
 import * as crypto from 'crypto';
+import { loadEnv } from '../../config/env.config';
 
 export interface EnrollmentInvitePayload {
   v: 1;
+  jti?: string;
   orgId: string;
   factoryId: string;
   orgCode: string;
@@ -30,6 +32,7 @@ export function signEnrollmentInvite(
 
   const payload: EnrollmentInvitePayload = {
     v: 1,
+    jti: input.jti || crypto.randomUUID(),
     orgId: input.orgId,
     factoryId: input.factoryId,
     orgCode: input.orgCode.trim().toUpperCase(),
@@ -82,5 +85,7 @@ export function verifyEnrollmentInvite(token: string): EnrollmentInvitePayload |
 
 export function buildEnrollmentInviteUrl(token: string | null): string | null {
   if (!token) return null;
-  return `stitchflow://register?invite=${encodeURIComponent(token)}`;
+  const baseUrl = loadEnv().enrollmentInviteBaseUrl;
+  const sep = baseUrl.includes('?') ? '&' : '?';
+  return `${baseUrl}${sep}invite=${encodeURIComponent(token)}`;
 }

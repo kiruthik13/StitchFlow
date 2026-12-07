@@ -197,6 +197,15 @@ export class AccountRequestsService {
             message: 'Employee enrollment could not be verified',
           });
         }
+        if (invite.jti && typeof this.redis.getJson === 'function') {
+          const revoked = await this.redis.getJson<{ revokedAt?: string }>(`sf:invite:revoked:${invite.jti}`);
+          if (revoked) {
+            throw new ForbiddenException({
+              errorCode: 'ERR_INVITE_REVOKED',
+              message: 'This employee invitation has been revoked by an administrator.',
+            });
+          }
+        }
         tokenOrgId = invite.orgId;
         tokenFactoryId = invite.factoryId;
         tokenHash = sha256Hex(extracted);

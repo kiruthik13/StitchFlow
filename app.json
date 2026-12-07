@@ -19,6 +19,33 @@
         "backgroundColor": "#FFFFFF"
       },
       "package": "com.stitchflow.app",
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "stitchflow-backend-production-e577ff0c.up.railway.app",
+              "pathPrefix": "/auth/callback"
+            },
+            {
+              "scheme": "https",
+              "host": "stitchflow-backend-production-e577ff0c.up.railway.app",
+              "pathPrefix": "/auth/invite"
+            },
+            {
+              "scheme": "https",
+              "host": "stitchflow-backend-production-e577ff0c.up.railway.app",
+              "pathPrefix": "/auth/reset-password"
+            }
+          ],
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
+        }
+      ],
       "permissions": [
         "CAMERA",
         "VIBRATE",
@@ -60,7 +87,8 @@
         }
       ],
       "expo-sharing",
-      "expo-sqlite"
+      "expo-sqlite",
+      "expo-secure-store"
     ],
     "experiments": {
       "typedRoutes": true

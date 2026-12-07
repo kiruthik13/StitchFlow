@@ -10,6 +10,7 @@ import {
   RegisterEmployeeDto,
   RegistrationStatusLookupDto,
   ResendVerificationDto,
+  VerifyEmailTokenDto,
 } from './auth.dto';
 import { AuthService } from './auth.service';
 
@@ -49,6 +50,13 @@ export class AuthController {
   @ApiOperation({ summary: 'Request password recovery email for active, approved, email-verified accounts' })
   forgotPassword(@Body() dto: ForgotPasswordDto) {
     return this.authService.forgotPassword(dto);
+  }
+
+  @Public()
+  @Post('verify-email-token')
+  @ApiOperation({ summary: 'Verify a Supabase email token_hash (invite, recovery, or signup) without client-side Supabase keys' })
+  verifyEmailToken(@Body() dto: VerifyEmailTokenDto) {
+    return this.authService.verifyEmailToken(dto);
   }
 
   @Public()

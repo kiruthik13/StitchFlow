@@ -1,12 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Redirect } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
-import { useAuthStore } from '../src/store/authStore';
+import { consumePendingAuthDeepLinkRoute, useAuthStore } from '../src/store/authStore';
 import { AnimatedBrandSplash } from '../src/design-system/components/splash/AnimatedBrandSplash';
 
 export default function RootIndex() {
   const { isAuthenticated, isLoading } = useAuthStore();
   const [splashFinished, setSplashFinished] = useState(false);
+  const [pendingDeepLinkRoute, setPendingDeepLinkRoute] = useState<string | null>(null);
   const hiddenNativeRef = useRef(false);
 
   useEffect(() => {
@@ -17,6 +18,13 @@ export default function RootIndex() {
     }
   }, []);
 
+  useEffect(() => {
+    if (!isLoading) {
+      const route = consumePendingAuthDeepLinkRoute();
+      if (route) setPendingDeepLinkRoute(route);
+    }
+  }, [isLoading]);
+
   if (!splashFinished) {
     return (
       <AnimatedBrandSplash
@@ -24,6 +32,10 @@ export default function RootIndex() {
         onAnimationComplete={() => setSplashFinished(true)}
       />
     );
+  }
+
+  if (pendingDeepLinkRoute) {
+    return <Redirect href={pendingDeepLinkRoute as never} />;
   }
 
   if (isAuthenticated) {

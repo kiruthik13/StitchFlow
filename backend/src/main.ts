@@ -17,7 +17,14 @@ async function bootstrap() {
     credentials: true,
   });
 
-  app.setGlobalPrefix('api/v1');
+  app.setGlobalPrefix('api/v1', {
+    exclude: [
+      '.well-known/assetlinks.json',
+      'auth/callback',
+      'auth/invite',
+      'auth/reset-password',
+    ],
+  });
   app.useGlobalFilters(new GlobalHttpExceptionFilter());
   app.useGlobalPipes(
     new ValidationPipe({

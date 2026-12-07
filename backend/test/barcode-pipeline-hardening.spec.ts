@@ -32,6 +32,13 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
   default: { getItem: jest.fn(), setItem: jest.fn(), removeItem: jest.fn() },
 }), { virtual: true });
 
+jest.mock('expo-secure-store', () => ({
+  isAvailableAsync: jest.fn().mockResolvedValue(false),
+  getItemAsync: jest.fn().mockResolvedValue(null),
+  setItemAsync: jest.fn().mockResolvedValue(undefined),
+  deleteItemAsync: jest.fn().mockResolvedValue(undefined),
+}), { virtual: true });
+
 const {
   clearScannerDiagnostics,
   classifyProductionUpdateError,

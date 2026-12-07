@@ -84,6 +84,10 @@ interface AuthState {
   checkRegistrationStatus: (requestId: string, statusToken: string) => Promise<RegistrationStatusResult>;
   resendVerification: (email: string) => Promise<{ sent: boolean; message: string }>;
   forgotPassword: (email: string) => Promise<{ message: string }>;
+  verifyEmailToken: (
+    tokenHash: string,
+    type: 'invite' | 'recovery' | 'signup' | 'email',
+  ) => Promise<{ verified: boolean; type: string; accessToken?: string; message: string }>;
   completePasswordSetup: (accessToken: string, password: string) => Promise<{ updated: boolean; accountActivated: boolean; message: string }>;
   demoLogin: (role: UserRole) => Promise<void>;
   logout: () => Promise<void>;
@@ -100,6 +104,16 @@ export function setPendingRecoveryDeepLink(url: string | null): void {
 export function consumePendingRecoveryDeepLink(): string | null {
   const val = ephemeralRecoveryLink;
   ephemeralRecoveryLink = null;
+  return val;
+}
+
+let pendingAuthRoute: string | null = null;
+export function setPendingAuthDeepLinkRoute(route: string | null): void {
+  pendingAuthRoute = route;
+}
+export function consumePendingAuthDeepLinkRoute(): string | null {
+  const val = pendingAuthRoute;
+  pendingAuthRoute = null;
   return val;
 }
 
@@ -234,6 +248,18 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       timeoutMs: 30000,
       body: JSON.stringify({ email: email.trim().toLowerCase() }),
     });
+  },
+
+  verifyEmailToken: async (tokenHash: string, type: 'invite' | 'recovery' | 'signup' | 'email') => {
+    return apiRequest<{ verified: boolean; type: string; accessToken?: string; message: string }>(
+      '/auth/verify-email-token',
+      {
+        method: 'POST',
+        skipAuth: true,
+        timeoutMs: 30000,
+        body: JSON.stringify({ tokenHash: tokenHash.trim(), type }),
+      },
+    );
   },
 
   completePasswordSetup: async (accessToken: string, password: string) => {

@@ -1,6 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as SecureStore from 'expo-secure-store';
 
-const SESSION_KEY = '@stitchflow_session';
+const SESSION_KEY = 'stitchflow_session_v1';
+const LEGACY_SESSION_KEY = '@stitchflow_session';
+const PRODUCTION_FALLBACK_API_BASE_URL = 'https://stitchflow-backend-production-e577ff0c.up.railway.app/api/v1';
 
 export interface StoredSession {
   accessToken: string;
@@ -21,13 +24,51 @@ export class ApiError extends Error {
   }
 }
 
+function isDevRuntime(): boolean {
+  const appEnv = (process.env.EXPO_PUBLIC_APP_ENV || '').trim().toLowerCase();
+  if (appEnv === 'production' || appEnv === 'preview') return false;
+  return Boolean((globalThis as { __DEV__?: boolean }).__DEV__);
+}
+
 export function getApiBaseUrl(): string {
-  return (process.env.EXPO_PUBLIC_API_BASE_URL || 'http://10.0.2.2:3000/api/v1').replace(/\/+$/, '');
+  const configured = (process.env.EXPO_PUBLIC_API_BASE_URL || '').trim();
+  if (configured) {
+    if (!isDevRuntime() && /^https?:\/\/(localhost|127\.0\.0\.1|10\.0\.2\.2)(:\d+)?(\/|$)/i.test(configured)) {
+      return PRODUCTION_FALLBACK_API_BASE_URL;
+    }
+    return configured.replace(/\/+$/, '');
+  }
+  return (isDevRuntime() ? 'http://10.0.2.2:3000/api/v1' : PRODUCTION_FALLBACK_API_BASE_URL).replace(/\/+$/, '');
+}
+
+async function canUseSecureStore(): Promise<boolean> {
+  try {
+    if (typeof SecureStore.isAvailableAsync === 'function') {
+      return await SecureStore.isAvailableAsync();
+    }
+    return typeof SecureStore.getItemAsync === 'function';
+  } catch {
+    return false;
+  }
 }
 
 export async function getStoredSession(): Promise<StoredSession | null> {
   try {
-    const raw = await AsyncStorage.getItem(SESSION_KEY);
+    if (await canUseSecureStore()) {
+      const secureRaw = await SecureStore.getItemAsync(SESSION_KEY);
+      if (secureRaw) {
+        return JSON.parse(secureRaw) as StoredSession;
+      }
+      // One-time migration from legacy plaintext AsyncStorage key if present
+      const legacyRaw = await AsyncStorage.getItem(LEGACY_SESSION_KEY);
+      if (legacyRaw) {
+        await SecureStore.setItemAsync(SESSION_KEY, legacyRaw);
+        await AsyncStorage.removeItem(LEGACY_SESSION_KEY);
+        return JSON.parse(legacyRaw) as StoredSession;
+      }
+      return null;
+    }
+    const raw = await AsyncStorage.getItem(LEGACY_SESSION_KEY);
     return raw ? (JSON.parse(raw) as StoredSession) : null;
   } catch {
     return null;
@@ -35,32 +76,51 @@ export async function getStoredSession(): Promise<StoredSession | null> {
 }
 
 export async function saveStoredSession(session: StoredSession | null): Promise<void> {
+  const secureAvailable = await canUseSecureStore();
   if (!session) {
-    await AsyncStorage.removeItem(SESSION_KEY);
+    if (secureAvailable) {
+      await SecureStore.deleteItemAsync(SESSION_KEY).catch(() => {});
+    }
+    await AsyncStorage.removeItem(LEGACY_SESSION_KEY).catch(() => {});
     return;
   }
-  await AsyncStorage.setItem(SESSION_KEY, JSON.stringify(session));
+
+  const serialized = JSON.stringify(session);
+  if (secureAvailable) {
+    await SecureStore.setItemAsync(SESSION_KEY, serialized);
+    await AsyncStorage.removeItem(LEGACY_SESSION_KEY).catch(() => {});
+    return;
+  }
+  await AsyncStorage.setItem(LEGACY_SESSION_KEY, serialized);
 }
 
+let inFlightRefresh: Promise<StoredSession | null> | null = null;
+
 async function refreshAccessToken(refreshToken: string): Promise<StoredSession | null> {
-  try {
-    const res = await fetch(`${getApiBaseUrl()}/auth/refresh`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken }),
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    const next: StoredSession = {
-      accessToken: data.accessToken,
-      refreshToken: data.refreshToken,
-      expiresAt: data.expiresAt,
-    };
-    await saveStoredSession(next);
-    return next;
-  } catch {
-    return null;
-  }
+  if (inFlightRefresh) return inFlightRefresh;
+  inFlightRefresh = (async () => {
+    try {
+      const res = await fetch(`${getApiBaseUrl()}/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken }),
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const next: StoredSession = {
+        accessToken: data.accessToken,
+        refreshToken: data.refreshToken,
+        expiresAt: data.expiresAt,
+      };
+      await saveStoredSession(next);
+      return next;
+    } catch {
+      return null;
+    } finally {
+      inFlightRefresh = null;
+    }
+  })();
+  return inFlightRefresh;
 }
 
 export async function refreshStoredAccessToken(): Promise<string | null> {

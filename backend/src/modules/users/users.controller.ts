@@ -10,6 +10,7 @@ import {
   ListAccountRequestsQueryDto,
   ProvisionRosterDto,
   RejectAccountRequestDto,
+  RevokeEnrollmentInviteDto,
   UpdateAccountStatusDto,
   UpdateRosterStatusDto,
   UpdateUserFactoriesDto,
@@ -52,6 +53,13 @@ export class UsersController {
     @Body() dto: UpdateRosterStatusDto,
   ) {
     return this.usersService.updateRosterStatus(user, employeeId, dto);
+  }
+
+  @Post('roster/revoke-invite')
+  @RequirePermissions('CAN_MANAGE_USERS')
+  @ApiOperation({ summary: 'Revoke an issued signed employee enrollment invitation token' })
+  revokeEnrollmentInvite(@CurrentUser() user: AuthenticatedUser, @Body() dto: RevokeEnrollmentInviteDto) {
+    return this.usersService.revokeEnrollmentInvite(user, dto);
   }
 
   @Get('registration-requests')
