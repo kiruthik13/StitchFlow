@@ -7,6 +7,8 @@ import { AccountRequestsService } from './account-requests.service';
 import {
   ApproveAccountRequestDto,
   ApproveEmployeeDto,
+  CheckReRegistrationEligibilityQueryDto,
+  CloseEmployeeAccountDto,
   DirectInviteEmployeeDto,
   ListAccountRequestsQueryDto,
   ProvisionRosterDto,
@@ -62,6 +64,23 @@ export class UsersController {
   @ApiOperation({ summary: 'MD / Factory Manager direct employee invitation (Method A)' })
   inviteEmployeeDirectly(@CurrentUser() user: AuthenticatedUser, @Body() dto: DirectInviteEmployeeDto) {
     return this.accountRequestsService!.inviteEmployeeDirectly(user, dto);
+  }
+
+  @Get('reregistration-eligibility')
+  @RequirePermissions('CAN_MANAGE_USERS')
+  @ApiOperation({ summary: 'Check whether an Employee ID or email is eligible for invitation / re-registration' })
+  checkReRegistrationEligibility(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: CheckReRegistrationEligibilityQueryDto,
+  ) {
+    return this.accountRequestsService!.checkReRegistrationEligibility(user, query);
+  }
+
+  @Get('consistency-audit')
+  @RequirePermissions('CAN_MANAGE_USERS')
+  @ApiOperation({ summary: 'Dry-run account consistency diagnostic scoped to authorized factories' })
+  getConsistencyAudit(@CurrentUser() user: AuthenticatedUser) {
+    return this.accountRequestsService!.getConsistencyAudit(user);
   }
 
   @Post('roster/revoke-invite')
@@ -164,6 +183,17 @@ export class UsersController {
     return this.accountRequestsService!.revokeRequest(user, id, dto);
   }
 
+  @Post('registration-requests/:id/cancel')
+  @RequirePermissions('CAN_MANAGE_USERS')
+  @ApiOperation({ summary: 'Cancel a pending or failed account creation request' })
+  cancelRegistrationRequest(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: RevokeAccountRequestDto,
+  ) {
+    return this.accountRequestsService!.cancelRequest(user, id, dto);
+  }
+
   @Get('registration-requests/:id/audit')
   @RequirePermissions('CAN_MANAGE_USERS')
   @ApiOperation({ summary: 'Retrieve audit trail for an account creation request' })
@@ -202,5 +232,16 @@ export class UsersController {
     @Body() dto: UpdateUserFactoriesDto,
   ) {
     return this.usersService.updateUserFactories(user, id, dto);
+  }
+
+  @Post(':id/close')
+  @RequirePermissions('CAN_MANAGE_USERS')
+  @ApiOperation({ summary: 'Authorized account closure preserving production history and releasing email for reuse' })
+  closeEmployeeAccount(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CloseEmployeeAccountDto,
+  ) {
+    return this.accountRequestsService!.closeEmployeeAccount(user, id, dto);
   }
 }

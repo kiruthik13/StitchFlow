@@ -102,6 +102,7 @@ describeIfDb('Live PostgreSQL Integration: Direct Invite SQL & Multi-MD Portfoli
                 data: { user: { id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeee99' } },
                 error: null,
               }),
+              deleteUser: jest.fn().mockResolvedValue({ data: {}, error: null }),
             },
           },
         }),
@@ -162,6 +163,82 @@ describeIfDb('Live PostgreSQL Integration: Direct Invite SQL & Multi-MD Portfoli
           role: 'operator',
         }),
       ).rejects.toThrow(ConflictException);
+
+      // 4. Cross-portfolio conflict: MD03 using email already pending under MD01 (EMP-1346) gets 409 ERR_CROSS_PORTFOLIO_CONFLICT without leaking MD01 details
+      try {
+        await service.inviteEmployeeDirectly(md03, {
+          employeeId: 'EMP-1044',
+          fullName: 'Test 1044',
+          email: 'kiruthikchidambaram04@gmail.com',
+          factoryId: FAC_BLR_2,
+          role: 'operator',
+        });
+        fail('Expected ConflictException');
+      } catch (err: any) {
+        expect(err).toBeInstanceOf(ConflictException);
+        const resp = err.getResponse();
+        expect(resp.errorCode).toBe('ERR_CROSS_PORTFOLIO_CONFLICT');
+        expect(resp.message).not.toContain('EMP-1346');
+        expect(resp.message).not.toContain('FAC-TPR-1');
+      }
+
+      // 5. Same-portfolio pending request -> cancelRequest -> legitimate email reuse succeeds
+      await client.query(
+        `INSERT INTO public.account_creation_requests (
+           organization_id, factory_id, employee_id, full_name, email,
+           requested_role, resolved_role, portfolio_md_id, status, enrollment_verified
+         ) VALUES ($1, $2, 'EMP-BLR-PEND', 'Pending Emp', 'blr.pend@stitchflow.test', 'operator', 'operator', $3, 'PENDING_APPROVAL', TRUE)`,
+        [ORG_ID, FAC_BLR_2, MD03_ID],
+      );
+      const pendRow = await client.query(`SELECT id FROM public.account_creation_requests WHERE employee_id = 'EMP-BLR-PEND'`);
+      const pendId = pendRow.rows[0].id;
+
+      // Cross-portfolio MD01 cannot cancel MD03's pending request
+      const md01: AuthenticatedUser = {
+        id: MD01_ID,
+        organizationId: ORG_ID,
+        assignedFactoryIds: [FAC_TPR_1],
+        primaryFactoryId: FAC_TPR_1,
+        role: 'md',
+        accountStatus: 'active',
+        employeeId: 'EMP-MD01',
+        email: 'md@stitchflow.dev',
+        name: 'Aravind Krishnamurthy',
+        permissions: ['CAN_MANAGE_USERS'],
+      };
+      await expect(service.cancelRequest(md01, pendId, { reason: 'Cross MD attempt' })).rejects.toThrow(ForbiddenException);
+
+      // Same-portfolio MD03 cancels request -> email becomes eligible again
+      const cancelled = await service.cancelRequest(md03, pendId, { reason: 'Re-registering' });
+      expect(cancelled.status).toBe('EXPIRED');
+
+      const eligAfterCancel = await service.checkReRegistrationEligibility(md03, {
+        employeeId: 'EMP-BLR-NEW',
+        email: 'blr.pend@stitchflow.test',
+        factoryId: FAC_BLR_2,
+      });
+      expect(eligAfterCancel.eligible).toBe(true);
+
+      // 6. Close account preserves profile + audit history, invalidates cache, and releases email for reuse
+      const closeRes = await service.closeEmployeeAccount(md03, syntheticAuthId, { reason: 'Left factory' });
+      expect(closeRes.closed).toBe(true);
+      expect(closeRes.emailReleasedForReuse).toBe(true);
+      expect(redis.invalidateUserAuthCache).toHaveBeenCalledWith(syntheticAuthId);
+
+      const eligAfterClose = await service.checkReRegistrationEligibility(md03, {
+        employeeId: 'EMP-BLR-REHIRED',
+        email: 'blr.test1@stitchflow.test',
+        factoryId: FAC_BLR_2,
+      });
+      expect(eligAfterClose.eligible).toBe(true);
+
+      // 7. MD03 cannot close MD01's employee or run consistency audit outside scope
+      const md01OpId = '448a9225-8a06-4c5f-a0b5-fb66cffe077c';
+      await expect(service.closeEmployeeAccount(md03, md01OpId, { reason: 'Cross MD' })).rejects.toThrow(ForbiddenException);
+
+      const auditSummary = await service.getConsistencyAudit(md03);
+      expect(auditSummary.dryRun).toBe(true);
+      expect(auditSummary.scopedFactoriesCount).toBe(1);
     } finally {
       await client.query('ROLLBACK');
     }

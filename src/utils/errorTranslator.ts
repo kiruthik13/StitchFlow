@@ -19,11 +19,20 @@ const BACKEND_ERROR_KEY_MAP: Record<string, string> = {
   ERR_STAGE_CONFLICT: 'errors:productionUpdateFailed',
   ERR_QTY_EXCEEDED: 'errors:quantityExceeded',
   ERR_DUPLICATE_EMPLOYEE_ID: 'errors:duplicateEmployee',
+  ERR_DUPLICATE_EMPLOYEE: 'errors:duplicateEmployee',
   ERR_DUPLICATE_EMAIL: 'errors:duplicateEmail',
   ERR_DUPLICATE_SCAN: 'errors:duplicateScan',
+  ERR_DUPLICATE_REQUEST: 'errors:duplicateRequest',
+  ERR_ACCOUNT_ALREADY_ACTIVE: 'errors:accountAlreadyActive',
+  ERR_ACCOUNT_AWAITING_VERIFICATION: 'errors:accountAwaitingVerification',
+  ERR_ACCOUNT_SUSPENDED: 'errors:accountSuspended',
+  ERR_ACCOUNT_REQUIRES_CLOSURE: 'errors:accountRequiresClosure',
+  ERR_CROSS_PORTFOLIO_CONFLICT: 'errors:crossPortfolioConflict',
+  ERR_REREGISTRATION_NOT_ALLOWED: 'errors:reregistrationNotAllowed',
   ERR_INVALID_INVITE_TOKEN: 'errors:invalidInviteToken',
   ERR_INVITE_REVOKED: 'errors:inviteRevoked',
   ERR_PROVISIONING_FAILED: 'errors:provisioningFailed',
+  ERR_ACCOUNT_PROVISIONING_FAILED: 'errors:provisioningFailed',
 };
 
 /**

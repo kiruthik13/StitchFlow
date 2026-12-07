@@ -47,5 +47,12 @@
   "duplicateEmail": "An account with this email address already exists.",
   "invalidInviteToken": "This invitation link is invalid or has expired.",
   "inviteRevoked": "This invitation has been revoked by management.",
-  "provisioningFailed": "Account provisioning failed. Management can retry safely."
+  "provisioningFailed": "Account provisioning failed. Management can retry safely.",
+  "duplicateRequest": "An active or pending registration request already exists for this employee in your factory scope.",
+  "accountAlreadyActive": "This employee already has an active account in your factory scope.",
+  "accountAwaitingVerification": "This account is already provisioned and awaiting email verification. Resend or revoke the invitation from Requests.",
+  "accountSuspended": "This employee account is suspended. Reactivate or close the account before re-registering.",
+  "accountRequiresClosure": "This account must be closed by an authorized administrator before the email can be reused.",
+  "crossPortfolioConflict": "This email is associated with an existing account or registration request. Contact the authorized administrator before registering again.",
+  "reregistrationNotAllowed": "Re-registration is not permitted for this request state."
 }

@@ -324,11 +324,14 @@ describe('Production Auth, App Links, Invites & Deep-Link Flows', () => {
         if (sql.includes('FROM public.factories f')) {
           return { rows: [{ id: 'fac-1', portfolio_md_id: 'md-1' }], rowCount: 1 };
         }
-        if (sql.includes('JOIN public.user_assignments ua')) {
-          return { rows: [{ role_code: 'md', is_md_owner: true, line_id: null }] };
-        }
         if (sql.includes('FROM public.profiles') && sql.includes('LIMIT 1')) {
           return { rows: [] };
+        }
+        if (sql.includes('FROM public.employee_enrollment') && sql.includes('LIMIT 1')) {
+          return { rows: [] };
+        }
+        if (sql.includes('JOIN public.user_assignments ua')) {
+          return { rows: [{ role_code: 'md', is_md_owner: true, line_id: null }] };
         }
         if (sql.includes('FROM public.account_creation_requests') && sql.includes('LIMIT 1')) {
           return { rows: [] };

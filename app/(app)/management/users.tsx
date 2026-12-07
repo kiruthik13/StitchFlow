@@ -259,7 +259,65 @@ export default function UserManagementScreen() {
         body: JSON.stringify({ reason: 'Revoked by administrator' }),
       }),
     onSuccess: invalidateRegistrationData,
-    onError: (err: Error) => Alert.alert(t('errors:serverError'), getLocalizedApiError(err)),
+    onError: (err: Error) => Alert.alert(t('common:error'), getLocalizedApiError(err)),
+  });
+
+  const cancelRequest = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest(`/users/registration-requests/${id}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: 'Cancelled by administrator' }),
+      }),
+    onSuccess: () => {
+      invalidateRegistrationData();
+      Alert.alert(t('common:done'), t('auth:requestCancelledSuccess'));
+    },
+    onError: (err: Error) => Alert.alert(t('common:error'), getLocalizedApiError(err)),
+  });
+
+  const closeAccount = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest(`/users/${id}/close`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: 'Authorized closure for email reuse' }),
+      }),
+    onSuccess: () => {
+      invalidateRegistrationData();
+      Alert.alert(t('common:done'), t('auth:accountClosedSuccess'));
+    },
+    onError: (err: Error) => Alert.alert(t('common:error'), getLocalizedApiError(err)),
+  });
+
+  const checkEligibility = useMutation({
+    mutationFn: () => {
+      const params = new URLSearchParams();
+      if (inviteEmpId.trim()) params.set('employeeId', inviteEmpId.trim().toUpperCase());
+      if (inviteEmail.trim()) params.set('email', inviteEmail.trim().toLowerCase());
+      const targetFac = factoryId || authorizedFactories[0]?.id;
+      if (targetFac) params.set('factoryId', targetFac);
+      return apiRequest<{
+        eligible: boolean;
+        errorCode: string | null;
+        conflictingScope: string;
+        message: string;
+      }>(`/users/reregistration-eligibility?${params.toString()}`);
+    },
+    onSuccess: (res) => {
+      if (res.eligible) {
+        Alert.alert(t('common:done'), t('auth:eligibleForInvite'));
+      } else {
+        const keyMap: Record<string, string> = {
+          ERR_CROSS_PORTFOLIO_CONFLICT: 'errors:crossPortfolioConflict',
+          ERR_DUPLICATE_REQUEST: 'errors:duplicateRequest',
+          ERR_ACCOUNT_ALREADY_ACTIVE: 'errors:accountAlreadyActive',
+          ERR_ACCOUNT_AWAITING_VERIFICATION: 'errors:accountAwaitingVerification',
+          ERR_ACCOUNT_SUSPENDED: 'errors:accountSuspended',
+          ERR_ACCOUNT_PROVISIONING_FAILED: 'errors:provisioningFailed',
+        };
+        Alert.alert(t('common:error'), res.errorCode && keyMap[res.errorCode] ? t(keyMap[res.errorCode]) : t('errors:conflictError'));
+      }
+    },
+    onError: (err: Error) => Alert.alert(t('common:error'), getLocalizedApiError(err)),
   });
 
   const directInvite = useMutation({
@@ -282,7 +340,7 @@ export default function UserManagementScreen() {
       invalidateRegistrationData();
       Alert.alert(t('common:done'), t('production:rosterProvisionSuccess'));
     },
-    onError: (err: Error) => Alert.alert(t('errors:serverError'), getLocalizedApiError(err)),
+    onError: (err: Error) => Alert.alert(t('common:error'), getLocalizedApiError(err)),
   });
 
   const revokeRosterInvite = useMutation({
@@ -600,12 +658,25 @@ export default function UserManagementScreen() {
                         );
                       })}
                     </View>
-                    <AppButton
-                      title={t('production:sendInviteEmail', { defaultValue: 'Approve & Send Invitation' })}
-                      loading={directInvite.isPending}
-                      disabled={directInvite.isPending || !inviteEmpId.trim() || !inviteName.trim() || !inviteEmail.trim()}
-                      onPress={() => directInvite.mutate()}
-                    />
+                    <View style={{ flexDirection: 'row', gap: spacing[2] }}>
+                      <View style={{ flex: 1 }}>
+                        <AppButton
+                          title={t('auth:checkEligibility')}
+                          variant="outline"
+                          loading={checkEligibility.isPending}
+                          disabled={checkEligibility.isPending || (!inviteEmpId.trim() && !inviteEmail.trim())}
+                          onPress={() => checkEligibility.mutate()}
+                        />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <AppButton
+                          title={t('production:sendInviteEmail')}
+                          loading={directInvite.isPending}
+                          disabled={directInvite.isPending || !inviteEmpId.trim() || !inviteName.trim() || !inviteEmail.trim()}
+                          onPress={() => directInvite.mutate()}
+                        />
+                      </View>
+                    </View>
                   </View>
                 )}
               </AppCard>
@@ -815,6 +886,23 @@ export default function UserManagementScreen() {
                                 setRejectReasonInput('');
                                 setRejectResubmission(true);
                               }}
+                            />
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <AppButton
+                              title={t('auth:cancelPendingRequest')}
+                              size="sm"
+                              variant="outline"
+                              disabled={cancelRequest.isPending}
+                              onPress={() =>
+                                showConfirmSheet({
+                                  title: t('auth:cancelRequestConfirmTitle'),
+                                  message: t('auth:cancelRequestConfirmMsg'),
+                                  confirmLabel: t('auth:cancelPendingRequest'),
+                                  cancelLabel: t('common:cancel'),
+                                  onConfirm: () => cancelRequest.mutate(req.id),
+                                })
+                              }
                             />
                           </View>
                         </View>
@@ -1385,16 +1473,52 @@ export default function UserManagementScreen() {
                         disabled={updateAccountStatus.isPending}
                         onPress={() => updateAccountStatus.mutate({ id: u.id, status: 'suspended' })}
                       />
+                      {u.role_code !== 'md' && (
+                        <AppButton
+                          title={t('auth:closeAccountForReuse')}
+                          size="sm"
+                          variant="danger"
+                          disabled={closeAccount.isPending}
+                          onPress={() =>
+                            showConfirmSheet({
+                              title: t('auth:closeAccountConfirmTitle'),
+                              message: t('auth:closeAccountConfirmMsg'),
+                              confirmLabel: t('auth:closeAccountForReuse'),
+                              cancelLabel: t('common:cancel'),
+                              onConfirm: () => closeAccount.mutate(u.id),
+                            })
+                          }
+                        />
+                      )}
                     </View>
                   )}
                   {u.account_status === 'suspended' && (
-                    <AppButton
-                      title={t('production:activateUser')}
-                      size="sm"
-                      variant="outline"
-                      disabled={updateAccountStatus.isPending}
-                      onPress={() => updateAccountStatus.mutate({ id: u.id, status: 'active' })}
-                    />
+                    <View style={{ gap: spacing[2] }}>
+                      <AppButton
+                        title={t('production:activateUser')}
+                        size="sm"
+                        variant="outline"
+                        disabled={updateAccountStatus.isPending}
+                        onPress={() => updateAccountStatus.mutate({ id: u.id, status: 'active' })}
+                      />
+                      {u.role_code !== 'md' && (
+                        <AppButton
+                          title={t('auth:closeAccountForReuse')}
+                          size="sm"
+                          variant="danger"
+                          disabled={closeAccount.isPending}
+                          onPress={() =>
+                            showConfirmSheet({
+                              title: t('auth:closeAccountConfirmTitle'),
+                              message: t('auth:closeAccountConfirmMsg'),
+                              confirmLabel: t('auth:closeAccountForReuse'),
+                              cancelLabel: t('common:cancel'),
+                              onConfirm: () => closeAccount.mutate(u.id),
+                            })
+                          }
+                        />
+                      )}
+                    </View>
                   )}
                 </StructuredRecordCard>
               );

@@ -353,3 +353,33 @@ export class RevokeAccountRequestDto {
   @MaxLength(500)
   reason?: string;
 }
+
+export class CheckReRegistrationEligibilityQueryDto {
+  @ApiPropertyOptional()
+  @Transform(({ value }) => normalizeOptionalString(value))
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  employeeId?: string;
+
+  @ApiPropertyOptional()
+  @Transform(({ value }) => normalizeOptionalString(value))
+  @IsOptional()
+  @IsEmail()
+  email?: string;
+
+  @ApiPropertyOptional()
+  @Transform(({ value }) => normalizeOptionalString(value))
+  @IsOptional()
+  @Matches(UUID_REGEX, { message: '$property must be a UUID' })
+  factoryId?: string;
+}
+
+export class CloseEmployeeAccountDto {
+  @ApiPropertyOptional({ maxLength: 500 })
+  @Transform(({ value }) => normalizeOptionalString(value))
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}
