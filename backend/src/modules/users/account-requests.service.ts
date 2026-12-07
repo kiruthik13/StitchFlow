@@ -851,7 +851,7 @@ export class AccountRequestsService {
         `INSERT INTO public.employee_enrollment (
            organization_id, factory_id, employee_id, email, intended_role, is_active
          ) VALUES ($1, $2, $3, $4, $5, TRUE)
-         ON CONFLICT (organization_id, UPPER(btrim(employee_id)))
+         ON CONFLICT (organization_id, employee_id)
          DO UPDATE SET
            factory_id = EXCLUDED.factory_id,
            email = EXCLUDED.email,
@@ -1307,7 +1307,7 @@ export class AccountRequestsService {
               `INSERT INTO public.employee_enrollment (
                  organization_id, factory_id, employee_id, email, intended_role, is_active
                ) VALUES ($1, $2, $3, $4, $5, TRUE)
-               ON CONFLICT (organization_id, UPPER(btrim(employee_id)))
+               ON CONFLICT (organization_id, employee_id)
                DO UPDATE SET
                  factory_id = EXCLUDED.factory_id,
                  email = EXCLUDED.email,
