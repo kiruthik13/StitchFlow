@@ -777,7 +777,10 @@ export class AccountRequestsService {
 
   private async releaseUnlinkedEnrollmentEmail(
     client: PoolClient,
-    req: Pick<AccountRequestRecord, 'id' | 'organization_id' | 'employee_id' | 'provisioned_profile_id'>,
+    req: Pick<
+      AccountRequestRecord,
+      'id' | 'organization_id' | 'factory_id' | 'employee_id' | 'email' | 'provisioned_profile_id'
+    >,
   ): Promise<void> {
     if (req.provisioned_profile_id) {
       return;
@@ -789,13 +792,21 @@ export class AccountRequestsService {
            email = $3
        WHERE ee.organization_id = $1
          AND UPPER(btrim(ee.employee_id)) = $2
+         AND ee.factory_id = $4
+         AND LOWER(btrim(ee.email)) = $5
          AND NOT EXISTS (
            SELECT 1
            FROM public.profiles p
            WHERE p.organization_id = $1
              AND UPPER(btrim(p.employee_id)) = $2
          )`,
-      [req.organization_id, req.employee_id.trim().toUpperCase(), archivedEmail],
+      [
+        req.organization_id,
+        req.employee_id.trim().toUpperCase(),
+        archivedEmail,
+        req.factory_id,
+        req.email.trim().toLowerCase(),
+      ],
     );
   }
 
@@ -1567,19 +1578,19 @@ export class AccountRequestsService {
       });
     }
 
-    let cacheInvalidated = true;
     try {
       await this.redis.invalidateUserAuthCache(targetProfileId);
       if (typeof this.redis.del === 'function') {
         await this.redis.del(`sf:auth:purpose_grant:${targetProfileId}`);
       }
     } catch (err) {
-      cacheInvalidated = false;
-      this.logger.warn(
-        `Auth cache invalidation failed during closeEmployeeAccount for ${targetProfileId}: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.error(`Auth cache invalidation failed during closeEmployeeAccount for ${targetProfileId}: ${msg}`);
+      throw new ServiceUnavailableException({
+        errorCode: 'ERR_ACCOUNT_CLOSURE_CACHE_FAILED',
+        message: `Account archived, but auth cache invalidation failed: ${msg}. Retry closure before treating session revocation as complete.`,
+        retryable: true,
+      });
     }
 
     return {
@@ -1587,7 +1598,7 @@ export class AccountRequestsService {
       id: closed.id,
       employeeId: closed.employeeId,
       archivedEmail: closed.archivedEmail,
-      cacheInvalidated,
+      cacheInvalidated: true,
       pendingSchemaClosure: closed.pendingSchemaClosure,
       emailReleasedForReuse: !closed.pendingSchemaClosure,
     };
