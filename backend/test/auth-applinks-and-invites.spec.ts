@@ -330,6 +330,9 @@ describe('Production Auth, App Links, Invites & Deep-Link Flows', () => {
         if (sql.includes('FROM public.employee_enrollment') && sql.includes('LIMIT 1')) {
           return { rows: [] };
         }
+        if (sql.includes('FROM auth.users') && sql.includes('LIMIT 1')) {
+          return { rows: [] };
+        }
         if (sql.includes('JOIN public.user_assignments ua')) {
           return { rows: [{ role_code: 'md', is_md_owner: true, line_id: null }] };
         }

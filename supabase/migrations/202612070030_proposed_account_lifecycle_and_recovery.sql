@@ -1,16 +1,45 @@
 -- =============================================================================
 -- StitchFlow Proposed Migration 202612070030 (FORWARD-ONLY — STAGED FOR APPROVAL)
--- Account Lifecycle Trigger Update: Allow Revoking AWAITING_VERIFICATION -> EXPIRED
+-- Consistent Account Lifecycle States, Partial Unique Indexes, and Trigger Guard
 --
 -- Prerequisites:
 --   1. Migrations 202611260001..202612070029 applied.
---   2. Preserves all existing business data, audit logs, and MD portfolio isolation.
+--   2. Preserves all production data, audit logs, and Multi-MD portfolio isolation.
 --
 -- DO NOT APPLY TO LIVE DATABASE WITHOUT EXPLICIT APPROVAL.
 -- =============================================================================
 
 BEGIN;
 
+-- 1. Expand status CHECK constraint to support explicit CANCELLED and CLOSED terminal states
+ALTER TABLE public.account_creation_requests
+  DROP CONSTRAINT IF EXISTS account_creation_requests_status_check;
+
+ALTER TABLE public.account_creation_requests
+  ADD CONSTRAINT account_creation_requests_status_check CHECK (status IN (
+    'PENDING_APPROVAL',
+    'APPROVED_PROVISIONING',
+    'AWAITING_VERIFICATION',
+    'ACTIVE',
+    'REJECTED',
+    'EXPIRED',
+    'PROVISIONING_FAILED',
+    'CANCELLED',
+    'CLOSED'
+  ));
+
+-- 2. Partial unique indexes enforce uniqueness ONLY across non-terminal requests
+DROP INDEX IF EXISTS public.uq_acr_active_org_employee;
+CREATE UNIQUE INDEX uq_acr_active_org_employee
+  ON public.account_creation_requests (organization_id, UPPER(btrim(employee_id)))
+  WHERE status IN ('PENDING_APPROVAL', 'APPROVED_PROVISIONING', 'AWAITING_VERIFICATION', 'PROVISIONING_FAILED', 'ACTIVE');
+
+DROP INDEX IF EXISTS public.uq_acr_active_email;
+CREATE UNIQUE INDEX uq_acr_active_email
+  ON public.account_creation_requests (LOWER(btrim(email)))
+  WHERE status IN ('PENDING_APPROVAL', 'APPROVED_PROVISIONING', 'AWAITING_VERIFICATION', 'PROVISIONING_FAILED', 'ACTIVE');
+
+-- 3. Update state-machine trigger to support authorized revocation, cancellation, and account closure
 CREATE OR REPLACE FUNCTION stitchflow_internal.guard_account_creation_request()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -91,7 +120,7 @@ BEGIN
     IF EXISTS (
       SELECT 1 FROM public.profiles p
       WHERE (p.organization_id = NEW.organization_id AND UPPER(btrim(p.employee_id)) = NEW.employee_id)
-         OR LOWER(btrim(p.email)) = NEW.email
+         OR (LOWER(btrim(p.email)) = NEW.email AND p.email NOT LIKE 'closed+%@archived.stitchflow.local')
     ) THEN
       RAISE EXCEPTION 'Duplicate employee account already exists' USING ERRCODE = '23505';
     END IF;
@@ -111,19 +140,17 @@ BEGIN
     RAISE EXCEPTION 'Self-approval or self-rejection is strictly prohibited' USING ERRCODE = '42501';
   END IF;
 
-  IF OLD.status = 'ACTIVE' AND NEW.status <> 'ACTIVE' THEN
-    RAISE EXCEPTION 'ACTIVE account creation requests are terminal' USING ERRCODE = 'P0001';
-  ELSIF OLD.status = 'REJECTED' AND NEW.status <> 'REJECTED' THEN
-    RAISE EXCEPTION 'REJECTED account creation requests are terminal' USING ERRCODE = 'P0001';
-  ELSIF OLD.status = 'EXPIRED' AND NEW.status <> 'EXPIRED' THEN
-    RAISE EXCEPTION 'EXPIRED account creation requests are terminal' USING ERRCODE = 'P0001';
-  ELSIF OLD.status = 'PENDING_APPROVAL' AND NEW.status NOT IN ('PENDING_APPROVAL', 'APPROVED_PROVISIONING', 'REJECTED', 'EXPIRED') THEN
+  IF OLD.status IN ('REJECTED', 'EXPIRED', 'CANCELLED', 'CLOSED') AND NEW.status <> OLD.status THEN
+    RAISE EXCEPTION '% account creation requests are terminal', OLD.status USING ERRCODE = 'P0001';
+  ELSIF OLD.status = 'ACTIVE' AND NEW.status NOT IN ('ACTIVE', 'CLOSED') THEN
+    RAISE EXCEPTION 'Invalid state transition from ACTIVE to %', NEW.status USING ERRCODE = 'P0001';
+  ELSIF OLD.status = 'PENDING_APPROVAL' AND NEW.status NOT IN ('PENDING_APPROVAL', 'APPROVED_PROVISIONING', 'REJECTED', 'EXPIRED', 'CANCELLED') THEN
     RAISE EXCEPTION 'Invalid state transition from PENDING_APPROVAL to %', NEW.status USING ERRCODE = 'P0001';
   ELSIF OLD.status = 'APPROVED_PROVISIONING' AND NEW.status NOT IN ('APPROVED_PROVISIONING', 'AWAITING_VERIFICATION', 'PROVISIONING_FAILED') THEN
     RAISE EXCEPTION 'Invalid state transition from APPROVED_PROVISIONING to %', NEW.status USING ERRCODE = 'P0001';
-  ELSIF OLD.status = 'PROVISIONING_FAILED' AND NEW.status NOT IN ('PROVISIONING_FAILED', 'APPROVED_PROVISIONING', 'REJECTED', 'EXPIRED') THEN
+  ELSIF OLD.status = 'PROVISIONING_FAILED' AND NEW.status NOT IN ('PROVISIONING_FAILED', 'APPROVED_PROVISIONING', 'REJECTED', 'EXPIRED', 'CANCELLED') THEN
     RAISE EXCEPTION 'Invalid state transition from PROVISIONING_FAILED to %', NEW.status USING ERRCODE = 'P0001';
-  ELSIF OLD.status = 'AWAITING_VERIFICATION' AND NEW.status NOT IN ('AWAITING_VERIFICATION', 'ACTIVE', 'EXPIRED') THEN
+  ELSIF OLD.status = 'AWAITING_VERIFICATION' AND NEW.status NOT IN ('AWAITING_VERIFICATION', 'ACTIVE', 'EXPIRED', 'CANCELLED', 'CLOSED') THEN
     RAISE EXCEPTION 'Invalid state transition from AWAITING_VERIFICATION to %', NEW.status USING ERRCODE = 'P0001';
   END IF;
 

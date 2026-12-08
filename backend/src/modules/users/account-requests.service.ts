@@ -775,6 +775,296 @@ export class AccountRequestsService {
     };
   }
 
+  private async releaseUnlinkedEnrollmentEmail(
+    client: PoolClient,
+    req: Pick<AccountRequestRecord, 'id' | 'organization_id' | 'employee_id' | 'provisioned_profile_id'>,
+  ): Promise<void> {
+    if (req.provisioned_profile_id) {
+      return;
+    }
+    const archivedEmail = `closed+${req.id}@archived.stitchflow.local`;
+    await client.query(
+      `UPDATE public.employee_enrollment ee
+       SET is_active = FALSE,
+           email = $3
+       WHERE ee.organization_id = $1
+         AND UPPER(btrim(ee.employee_id)) = $2
+         AND NOT EXISTS (
+           SELECT 1
+           FROM public.profiles p
+           WHERE p.organization_id = $1
+             AND UPPER(btrim(p.employee_id)) = $2
+         )`,
+      [req.organization_id, req.employee_id.trim().toUpperCase(), archivedEmail],
+    );
+  }
+
+  private async evaluateIdentityConflict(
+    queryRunner: { query: (text: string, values?: any[]) => Promise<{ rows: any[] }> },
+    actor: AuthenticatedUser,
+    input: {
+      employeeId?: string | null;
+      email?: string | null;
+      factoryId?: string | null;
+      enforceFactoryOwnership?: boolean;
+    },
+  ): Promise<
+    | { conflict: false; factoryRow: { id: string; portfolio_md_id: string | null } | null }
+    | {
+        conflict: true;
+        httpStatus: 'forbidden' | 'conflict';
+        errorCode: string;
+        conflictingScope: 'cross_portfolio' | 'same_portfolio';
+        conflictField: 'employeeId' | 'email' | 'factoryId';
+        existingProfileId?: string;
+        existingRequestId?: string;
+        existingStatus?: string;
+        suggestedAction?: string;
+        message: string;
+      }
+  > {
+    const employeeId = input.employeeId?.trim().toUpperCase() || null;
+    const email = input.email?.trim().toLowerCase() || null;
+    let factoryRow: { id: string; portfolio_md_id: string | null } | null = null;
+
+    if (input.enforceFactoryOwnership && input.factoryId) {
+      const facRes = await queryRunner.query(
+        `SELECT f.id, md_ua.profile_id AS portfolio_md_id
+         FROM public.factories f
+         JOIN public.user_assignments actor_ua
+           ON actor_ua.profile_id = $3 AND actor_ua.factory_id = f.id AND actor_ua.is_active = TRUE
+         LEFT JOIN public.user_assignments md_ua
+           ON md_ua.factory_id = f.id AND md_ua.is_active = TRUE AND md_ua.is_md_owner = TRUE
+         WHERE f.id = $1 AND f.organization_id = $2 AND f.is_active = TRUE
+           AND ($4::text <> 'md' OR actor_ua.is_md_owner = TRUE)`,
+        [input.factoryId, actor.organizationId, actor.id, actor.role],
+      );
+      factoryRow = facRes.rows[0] ?? null;
+      if (!factoryRow) {
+        return {
+          conflict: true,
+          httpStatus: 'forbidden',
+          errorCode: 'ERR_FORBIDDEN_CROSS_FACTORY',
+          conflictingScope: 'cross_portfolio',
+          conflictField: 'factoryId',
+          message: 'Factory is outside your authorized scope',
+        };
+      }
+    }
+
+    const existingProfile = await queryRunner.query(
+      `SELECT p.id, p.organization_id, p.employee_id, p.email, p.account_status,
+              ARRAY_AGG(ua.factory_id) FILTER (WHERE ua.is_active = TRUE) AS active_factories
+       FROM public.profiles p
+       LEFT JOIN public.user_assignments ua ON ua.profile_id = p.id AND ua.is_active = TRUE
+       WHERE (
+         ($2::text IS NOT NULL AND p.organization_id = $1 AND UPPER(btrim(p.employee_id)) = $2)
+         OR ($3::text IS NOT NULL AND LOWER(btrim(p.email)) = $3)
+       )
+       GROUP BY p.id, p.organization_id, p.employee_id, p.email, p.account_status
+       LIMIT 1`,
+      [actor.organizationId, employeeId, email],
+    );
+    if (existingProfile.rows.length > 0) {
+      const prof = existingProfile.rows[0];
+      const profFactories: string[] = Array.isArray(prof.active_factories) ? prof.active_factories : [];
+      const samePortfolio =
+        (!prof.organization_id || prof.organization_id === actor.organizationId) &&
+        profFactories.length > 0 &&
+        profFactories.every((fid: string) => actor.assignedFactoryIds.includes(fid));
+      const empMatch = employeeId !== null && prof.employee_id.trim().toUpperCase() === employeeId;
+      const emailMatch = email !== null && prof.email.trim().toLowerCase() === email;
+      const conflictField: 'employeeId' | 'email' = empMatch ? 'employeeId' : emailMatch ? 'email' : 'employeeId';
+
+      if (!samePortfolio) {
+        return {
+          conflict: true,
+          httpStatus: 'conflict',
+          errorCode: 'ERR_CROSS_PORTFOLIO_CONFLICT',
+          conflictingScope: 'cross_portfolio',
+          conflictField,
+          message:
+            'This email is associated with an existing account or registration request. Contact the authorized administrator before registering again.',
+        };
+      }
+
+      if (prof.account_status === 'suspended') {
+        return {
+          conflict: true,
+          httpStatus: 'conflict',
+          errorCode: 'ERR_ACCOUNT_SUSPENDED',
+          conflictingScope: 'same_portfolio',
+          conflictField,
+          existingProfileId: prof.id,
+          existingStatus: prof.account_status,
+          suggestedAction: 'REACTIVATE_OR_CLOSE',
+          message: 'This employee account is currently suspended. Reactivate or close it before re-registering.',
+        };
+      }
+      if (prof.account_status === 'pending') {
+        return {
+          conflict: true,
+          httpStatus: 'conflict',
+          errorCode: 'ERR_ACCOUNT_AWAITING_VERIFICATION',
+          conflictingScope: 'same_portfolio',
+          conflictField,
+          existingProfileId: prof.id,
+          existingStatus: prof.account_status,
+          suggestedAction: 'RESEND_OR_REVOKE',
+          message: 'This employee account is awaiting email verification and setup.',
+        };
+      }
+
+      return {
+        conflict: true,
+        httpStatus: 'conflict',
+        errorCode: empMatch ? 'ERR_DUPLICATE_EMPLOYEE_ID' : 'ERR_DUPLICATE_EMAIL',
+        conflictingScope: 'same_portfolio',
+        conflictField,
+        existingProfileId: prof.id,
+        existingStatus: prof.account_status,
+        suggestedAction: 'VIEW_USER',
+        message: empMatch
+          ? 'An active employee account with this Employee ID already exists'
+          : 'An active employee account with this email address already exists',
+      };
+    }
+
+    const existingReq = await queryRunner.query(
+      `SELECT r.id, r.status, r.factory_id, r.portfolio_md_id, r.employee_id, r.email
+       FROM public.account_creation_requests r
+       LEFT JOIN public.profiles p ON p.id = r.provisioned_profile_id
+       WHERE (
+         ($2::text IS NOT NULL AND r.organization_id = $1 AND UPPER(btrim(r.employee_id)) = $2)
+         OR ($3::text IS NOT NULL AND LOWER(btrim(r.email)) = $3)
+       )
+         AND r.status IN ('PENDING_APPROVAL', 'APPROVED_PROVISIONING', 'AWAITING_VERIFICATION', 'PROVISIONING_FAILED', 'ACTIVE')
+         AND NOT (
+           r.status IN ('AWAITING_VERIFICATION', 'ACTIVE')
+           AND p.id IS NOT NULL
+           AND COALESCE(p.email, '') LIKE 'closed+%@archived.stitchflow.local'
+         )
+       ORDER BY r.created_at DESC
+       LIMIT 1`,
+      [actor.organizationId, employeeId, email],
+    );
+    if (existingReq.rows.length > 0) {
+      const reqRow = existingReq.rows[0];
+      const samePortfolio =
+        actor.assignedFactoryIds.includes(reqRow.factory_id) &&
+        (actor.role !== 'md' || !reqRow.portfolio_md_id || reqRow.portfolio_md_id === actor.id);
+      const empMatch = employeeId !== null && reqRow.employee_id.trim().toUpperCase() === employeeId;
+      const conflictField: 'employeeId' | 'email' = empMatch ? 'employeeId' : 'email';
+
+      if (!samePortfolio) {
+        return {
+          conflict: true,
+          httpStatus: 'conflict',
+          errorCode: 'ERR_CROSS_PORTFOLIO_CONFLICT',
+          conflictingScope: 'cross_portfolio',
+          conflictField,
+          message:
+            'This email is associated with an existing account or registration request. Contact the authorized administrator before registering again.',
+        };
+      }
+
+      const errCode =
+        reqRow.status === 'AWAITING_VERIFICATION'
+          ? 'ERR_ACCOUNT_AWAITING_VERIFICATION'
+          : reqRow.status === 'PROVISIONING_FAILED'
+            ? 'ERR_ACCOUNT_PROVISIONING_FAILED'
+            : reqRow.status === 'ACTIVE'
+              ? 'ERR_ACCOUNT_REQUIRES_CLOSURE'
+              : 'ERR_DUPLICATE_REQUEST';
+      const suggestedAction =
+        reqRow.status === 'AWAITING_VERIFICATION'
+          ? 'RESEND_OR_REVOKE'
+          : reqRow.status === 'PROVISIONING_FAILED'
+            ? 'RETRY_OR_CANCEL'
+            : reqRow.status === 'ACTIVE'
+              ? 'RECONCILE_OR_CLOSE'
+              : 'REVIEW_OR_CANCEL';
+
+      return {
+        conflict: true,
+        httpStatus: 'conflict',
+        errorCode: errCode,
+        conflictingScope: 'same_portfolio',
+        conflictField,
+        existingRequestId: reqRow.id,
+        existingStatus: reqRow.status,
+        suggestedAction,
+        message: `An existing request (${reqRow.status}) already exists in your scope`,
+      };
+    }
+
+    const existingEnroll = await queryRunner.query(
+      `SELECT employee_id, email, factory_id, is_active
+       FROM public.employee_enrollment
+       WHERE organization_id = $1
+         AND (
+           ($2::text IS NOT NULL AND UPPER(btrim(employee_id)) = $2)
+           OR ($3::text IS NOT NULL AND LOWER(btrim(email)) = $3)
+         )
+       LIMIT 1`,
+      [actor.organizationId, employeeId, email],
+    );
+    if (existingEnroll.rows.length > 0 && existingEnroll.rows[0].employee_id && existingEnroll.rows[0].email) {
+      const enroll = existingEnroll.rows[0];
+      const empMatch = employeeId !== null && enroll.employee_id.trim().toUpperCase() === employeeId;
+      const emailMatch = email !== null && enroll.email.trim().toLowerCase() === email;
+      const samePortfolio = actor.assignedFactoryIds.includes(enroll.factory_id);
+
+      if (enroll.is_active && !samePortfolio) {
+        return {
+          conflict: true,
+          httpStatus: 'forbidden',
+          errorCode: 'ERR_FORBIDDEN_CROSS_FACTORY',
+          conflictingScope: 'cross_portfolio',
+          conflictField: empMatch ? 'employeeId' : 'email',
+          message: 'Employee ID is enrolled in another factory portfolio',
+        };
+      }
+
+      if (emailMatch && !empMatch) {
+        return {
+          conflict: true,
+          httpStatus: 'conflict',
+          errorCode: samePortfolio ? 'ERR_DUPLICATE_EMAIL' : 'ERR_CROSS_PORTFOLIO_CONFLICT',
+          conflictingScope: samePortfolio ? 'same_portfolio' : 'cross_portfolio',
+          conflictField: 'email',
+          suggestedAction: 'RECONCILE_OR_CLOSE',
+          message: samePortfolio
+            ? 'This email is currently reserved by another employee enrollment record in your scope.'
+            : 'This email is associated with an existing account or registration request. Contact the authorized administrator before registering again.',
+        };
+      }
+    }
+
+    if (email) {
+      const existingAuth = await queryRunner.query(
+        `SELECT id, email
+         FROM auth.users
+         WHERE LOWER(btrim(email)) = $1
+         LIMIT 1`,
+        [email],
+      );
+      if (existingAuth.rows.length > 0 && existingAuth.rows[0]?.email?.trim().toLowerCase() === email) {
+        return {
+          conflict: true,
+          httpStatus: 'conflict',
+          errorCode: 'ERR_AUTH_IDENTITY_EXISTS',
+          conflictingScope: 'cross_portfolio',
+          conflictField: 'email',
+          suggestedAction: 'RECONCILE_OR_CLOSE',
+          message: 'This email already has an authentication identity that must be closed before reuse.',
+        };
+      }
+    }
+
+    return { conflict: false, factoryRow };
+  }
+
   async inviteEmployeeDirectly(actor: AuthenticatedUser, dto: DirectInviteEmployeeDto) {
     if (!['md', 'factory-manager'].includes(actor.role)) {
       throw new ForbiddenException({
@@ -800,166 +1090,28 @@ export class AccountRequestsService {
     const fullName = dto.fullName.trim();
 
     const createdReqId = await this.db.withTransaction(async (client) => {
-      const facRes = await client.query<{ id: string; portfolio_md_id: string | null }>(
-        `SELECT f.id, md_ua.profile_id AS portfolio_md_id
-         FROM public.factories f
-         JOIN public.user_assignments actor_ua
-           ON actor_ua.profile_id = $3 AND actor_ua.factory_id = f.id AND actor_ua.is_active = TRUE
-         LEFT JOIN public.user_assignments md_ua
-           ON md_ua.factory_id = f.id AND md_ua.is_active = TRUE AND md_ua.is_md_owner = TRUE
-         WHERE f.id = $1 AND f.organization_id = $2 AND f.is_active = TRUE
-           AND ($4::text <> 'md' OR actor_ua.is_md_owner = TRUE)`,
-        [dto.factoryId, actor.organizationId, actor.id, actor.role],
-      );
-      const factoryRow = facRes.rows[0];
-      if (!factoryRow) {
-        throw new ForbiddenException({
-          errorCode: 'ERR_FORBIDDEN_CROSS_FACTORY',
-          message: 'Factory is outside your authorized scope',
-        });
-      }
-
-      const existingProfile = await client.query<{
-        id: string;
-        employee_id: string;
-        email: string;
-        account_status: string;
-        active_factories: string[] | null;
-      }>(
-        `SELECT p.id, p.employee_id, p.email, p.account_status,
-                ARRAY_AGG(ua.factory_id) FILTER (WHERE ua.is_active = TRUE) AS active_factories
-         FROM public.profiles p
-         LEFT JOIN public.user_assignments ua ON ua.profile_id = p.id AND ua.is_active = TRUE
-         WHERE (p.organization_id = $1 AND UPPER(btrim(p.employee_id)) = $2)
-            OR LOWER(btrim(p.email)) = $3
-         GROUP BY p.id, p.employee_id, p.email, p.account_status
-         LIMIT 1`,
-        [actor.organizationId, employeeId, email],
-      );
-      if (existingProfile.rows.length > 0) {
-        const prof = existingProfile.rows[0];
-        const profFactories = prof.active_factories ?? [];
-        const samePortfolio =
-          profFactories.length > 0 && profFactories.every((fid) => actor.assignedFactoryIds.includes(fid));
-        const empMatch = prof.employee_id.trim().toUpperCase() === employeeId;
-        const emailMatch = prof.email.trim().toLowerCase() === email;
-
-        if (!samePortfolio) {
-          throw new ConflictException({
-            errorCode: 'ERR_CROSS_PORTFOLIO_CONFLICT',
-            conflictField: emailMatch ? 'email' : 'employeeId',
-            message:
-              'This email is associated with an existing account or registration request. Contact the authorized administrator before registering again.',
-          });
+      const conflictCheck = await this.evaluateIdentityConflict(client, actor, {
+        employeeId,
+        email,
+        factoryId: dto.factoryId,
+        enforceFactoryOwnership: true,
+      });
+      if (conflictCheck.conflict) {
+        const payload = {
+          errorCode: conflictCheck.errorCode,
+          conflictField: conflictCheck.conflictField,
+          existingProfileId: conflictCheck.existingProfileId,
+          existingRequestId: conflictCheck.existingRequestId,
+          existingStatus: conflictCheck.existingStatus,
+          suggestedAction: conflictCheck.suggestedAction,
+          message: conflictCheck.message,
+        };
+        if (conflictCheck.httpStatus === 'forbidden') {
+          throw new ForbiddenException(payload);
         }
-
-        if (prof.account_status === 'suspended') {
-          throw new ConflictException({
-            errorCode: 'ERR_ACCOUNT_SUSPENDED',
-            conflictField: empMatch ? 'employeeId' : 'email',
-            existingProfileId: prof.id,
-            suggestedAction: 'REACTIVATE_OR_CLOSE',
-            message: 'This employee account is currently suspended. Reactivate or close it before re-registering.',
-          });
-        }
-        if (prof.account_status === 'pending') {
-          throw new ConflictException({
-            errorCode: 'ERR_ACCOUNT_AWAITING_VERIFICATION',
-            conflictField: empMatch ? 'employeeId' : 'email',
-            existingProfileId: prof.id,
-            suggestedAction: 'RESEND_OR_REVOKE',
-            message: 'This employee account is awaiting email verification and setup.',
-          });
-        }
-
-        throw new ConflictException({
-          errorCode: empMatch ? 'ERR_DUPLICATE_EMPLOYEE_ID' : 'ERR_DUPLICATE_EMAIL',
-          conflictField: empMatch ? 'employeeId' : 'email',
-          existingProfileId: prof.id,
-          suggestedAction: 'VIEW_USER',
-          message: empMatch
-            ? 'An active employee account with this Employee ID already exists'
-            : 'An active employee account with this email address already exists',
-        });
+        throw new ConflictException(payload);
       }
-
-      const existingReq = await client.query<{
-        id: string;
-        status: string;
-        factory_id: string;
-        portfolio_md_id: string | null;
-        employee_id: string;
-        email: string;
-      }>(
-        `SELECT r.id, r.status, r.factory_id, r.portfolio_md_id, r.employee_id, r.email
-         FROM public.account_creation_requests r
-         LEFT JOIN public.profiles p ON p.id = r.provisioned_profile_id
-         WHERE ((r.organization_id = $1 AND UPPER(btrim(r.employee_id)) = $2) OR LOWER(btrim(r.email)) = $3)
-           AND r.status IN ('PENDING_APPROVAL', 'APPROVED_PROVISIONING', 'AWAITING_VERIFICATION', 'PROVISIONING_FAILED', 'ACTIVE')
-           AND NOT (r.status = 'AWAITING_VERIFICATION' AND p.email LIKE 'closed+%@archived.stitchflow.local')
-         ORDER BY r.created_at DESC
-         LIMIT 1`,
-        [actor.organizationId, employeeId, email],
-      );
-      if (existingReq.rows.length > 0) {
-        const reqRow = existingReq.rows[0];
-        const samePortfolio =
-          actor.assignedFactoryIds.includes(reqRow.factory_id) &&
-          (actor.role !== 'md' || !reqRow.portfolio_md_id || reqRow.portfolio_md_id === actor.id);
-        const empMatch = reqRow.employee_id.trim().toUpperCase() === employeeId;
-
-        if (!samePortfolio) {
-          throw new ConflictException({
-            errorCode: 'ERR_CROSS_PORTFOLIO_CONFLICT',
-            conflictField: empMatch ? 'employeeId' : 'email',
-            message:
-              'This email is associated with an existing account or registration request. Contact the authorized administrator before registering again.',
-          });
-        }
-
-        const errCode =
-          reqRow.status === 'AWAITING_VERIFICATION'
-            ? 'ERR_ACCOUNT_AWAITING_VERIFICATION'
-            : reqRow.status === 'PROVISIONING_FAILED'
-              ? 'ERR_ACCOUNT_PROVISIONING_FAILED'
-              : reqRow.status === 'ACTIVE'
-                ? 'ERR_ACCOUNT_REQUIRES_CLOSURE'
-                : 'ERR_DUPLICATE_REQUEST';
-        const suggestedAction =
-          reqRow.status === 'AWAITING_VERIFICATION'
-            ? 'RESEND_OR_REVOKE'
-            : reqRow.status === 'PROVISIONING_FAILED'
-              ? 'RETRY_OR_CANCEL'
-              : reqRow.status === 'ACTIVE'
-                ? 'RECONCILE_OR_CLOSE'
-                : 'REVIEW_OR_CANCEL';
-
-        throw new ConflictException({
-          errorCode: errCode,
-          conflictField: empMatch ? 'employeeId' : 'email',
-          existingRequestId: reqRow.id,
-          existingStatus: reqRow.status,
-          suggestedAction,
-          message: `An existing request (${reqRow.status}) already exists in your factory scope`,
-        });
-      }
-
-      const existingEnroll = await client.query<{ factory_id: string; is_active: boolean }>(
-        `SELECT factory_id, is_active FROM public.employee_enrollment
-         WHERE organization_id = $1 AND UPPER(btrim(employee_id)) = $2
-         LIMIT 1`,
-        [actor.organizationId, employeeId],
-      );
-      if (
-        existingEnroll.rows.length > 0 &&
-        existingEnroll.rows[0].is_active &&
-        !actor.assignedFactoryIds.includes(existingEnroll.rows[0].factory_id)
-      ) {
-        throw new ForbiddenException({
-          errorCode: 'ERR_FORBIDDEN_CROSS_FACTORY',
-          message: 'Employee ID is enrolled in another factory portfolio',
-        });
-      }
+      const factoryRow = conflictCheck.factoryRow!;
 
       await client.query(
         `INSERT INTO public.employee_enrollment (
@@ -1061,12 +1213,28 @@ export class AccountRequestsService {
         [requestId, reason, actor.id],
       );
 
+      await this.releaseUnlinkedEnrollmentEmail(client, req);
+
       if (req.provisioned_profile_id) {
+        const archivedEmail = `closed+${req.provisioned_profile_id}@archived.stitchflow.local`;
         await client.query(
-          `UPDATE public.profiles SET account_status = 'suspended', updated_by = $2, updated_at = NOW()
+          `UPDATE public.profiles
+           SET account_status = 'suspended',
+               email = $2,
+               updated_by = $3,
+               updated_at = NOW()
            WHERE id = $1 AND account_status = 'pending'`,
-          [req.provisioned_profile_id, actor.id],
+          [req.provisioned_profile_id, archivedEmail, actor.id],
         );
+        await client.query(
+          `UPDATE public.employee_enrollment
+           SET is_active = FALSE,
+               email = $3
+           WHERE organization_id = $1 AND UPPER(btrim(employee_id)) = $2`,
+          [req.organization_id, req.employee_id.trim().toUpperCase(), archivedEmail],
+        );
+      } else {
+        await this.releaseUnlinkedEnrollmentEmail(client, req);
       }
 
       await this.audit.record(
@@ -1088,17 +1256,32 @@ export class AccountRequestsService {
         client,
       );
 
-      return { record: upd.rows[0], supabaseUserId: req.supabase_user_id };
+      return {
+        record: upd.rows[0],
+        supabaseUserId: req.supabase_user_id,
+        provisionedProfileId: req.provisioned_profile_id,
+      };
     });
 
     if (revoked.supabaseUserId) {
       if (typeof this.redis.del === 'function') {
-        await this.redis.del(`sf:auth:purpose_grant:${revoked.supabaseUserId}`).catch(() => {});
+        await this.redis.del(`sf:auth:purpose_grant:${revoked.supabaseUserId}`);
       }
-      await this.db
-        .getSupabaseAdmin()
-        .auth.admin.updateUserById?.(revoked.supabaseUserId, { ban_duration: '876000h' })
-        .catch(() => {});
+      const admin = this.db.getSupabaseAdmin();
+      const archivedAuthEmail = `closed+${revoked.provisionedProfileId ?? revoked.supabaseUserId}@archived.stitchflow.local`;
+      const authRes = await admin.auth.admin.updateUserById?.(revoked.supabaseUserId, {
+        email: archivedAuthEmail,
+        email_confirm: true,
+        ban_duration: '876000h',
+        user_metadata: { accountClosed: true, closedAt: new Date().toISOString() },
+      });
+      if (authRes?.error) {
+        throw new ServiceUnavailableException({
+          errorCode: 'ERR_ACCOUNT_CLOSURE_AUTH_FAILED',
+          message: `Invitation revoked in database, but auth identity closure failed: ${authRes.error.message}`,
+          retryable: true,
+        });
+      }
     }
 
     return this.serializeRequest(revoked.record);
@@ -1135,6 +1318,8 @@ export class AccountRequestsService {
          RETURNING *`,
         [requestId, reason, actor.id],
       );
+
+      await this.releaseUnlinkedEnrollmentEmail(client, req);
 
       await this.audit.record(
         {
@@ -1180,105 +1365,23 @@ export class AccountRequestsService {
       });
     }
 
-    const profRes = await this.db.query<{
-      id: string;
-      employee_id: string;
-      email: string;
-      account_status: string;
-      active_factories: string[] | null;
-    }>(
-      `SELECT p.id, p.employee_id, p.email, p.account_status,
-              ARRAY_AGG(ua.factory_id) FILTER (WHERE ua.is_active = TRUE) AS active_factories
-       FROM public.profiles p
-       LEFT JOIN public.user_assignments ua ON ua.profile_id = p.id AND ua.is_active = TRUE
-       WHERE p.organization_id = $1
-         AND (($2::text IS NOT NULL AND UPPER(btrim(p.employee_id)) = $2)
-           OR ($3::text IS NOT NULL AND LOWER(btrim(p.email)) = $3))
-       GROUP BY p.id, p.employee_id, p.email, p.account_status
-       LIMIT 1`,
-      [actor.organizationId, employeeId, email],
-    );
+    const result = await this.evaluateIdentityConflict(this.db, actor, {
+      employeeId,
+      email,
+      factoryId: query.factoryId,
+      enforceFactoryOwnership: Boolean(query.factoryId),
+    });
 
-    if (profRes.rows.length > 0) {
-      const prof = profRes.rows[0];
-      const facs = prof.active_factories ?? [];
-      const samePortfolio = facs.length > 0 && facs.every((fid) => actor.assignedFactoryIds.includes(fid));
-      if (!samePortfolio) {
-        return {
-          eligible: false,
-          conflictingScope: 'cross_portfolio',
-          errorCode: 'ERR_CROSS_PORTFOLIO_CONFLICT',
-          message:
-            'This email is associated with an existing account or registration request. Contact the authorized administrator before registering again.',
-        };
-      }
+    if (result.conflict) {
       return {
         eligible: false,
-        conflictingScope: 'same_portfolio',
-        errorCode:
-          prof.account_status === 'suspended'
-            ? 'ERR_ACCOUNT_SUSPENDED'
-            : prof.account_status === 'pending'
-              ? 'ERR_ACCOUNT_AWAITING_VERIFICATION'
-              : 'ERR_ACCOUNT_ALREADY_ACTIVE',
-        existingProfileId: prof.id,
-        existingStatus: prof.account_status,
-        suggestedAction: prof.account_status === 'suspended' ? 'REACTIVATE_OR_CLOSE' : 'VIEW_USER',
-        message: `An account (${prof.account_status}) already exists in your scope`,
-      };
-    }
-
-    const reqRes = await this.db.query<{
-      id: string;
-      status: string;
-      factory_id: string;
-      portfolio_md_id: string | null;
-    }>(
-      `SELECT r.id, r.status, r.factory_id, r.portfolio_md_id
-       FROM public.account_creation_requests r
-       LEFT JOIN public.profiles p ON p.id = r.provisioned_profile_id
-       WHERE r.organization_id = $1
-         AND (($2::text IS NOT NULL AND UPPER(btrim(r.employee_id)) = $2)
-           OR ($3::text IS NOT NULL AND LOWER(btrim(r.email)) = $3))
-         AND r.status IN ('PENDING_APPROVAL', 'APPROVED_PROVISIONING', 'AWAITING_VERIFICATION', 'PROVISIONING_FAILED', 'ACTIVE')
-         AND NOT (r.status = 'AWAITING_VERIFICATION' AND p.email LIKE 'closed+%@archived.stitchflow.local')
-       ORDER BY r.created_at DESC
-       LIMIT 1`,
-      [actor.organizationId, employeeId, email],
-    );
-
-    if (reqRes.rows.length > 0) {
-      const r = reqRes.rows[0];
-      const samePortfolio =
-        actor.assignedFactoryIds.includes(r.factory_id) &&
-        (actor.role !== 'md' || !r.portfolio_md_id || r.portfolio_md_id === actor.id);
-      if (!samePortfolio) {
-        return {
-          eligible: false,
-          conflictingScope: 'cross_portfolio',
-          errorCode: 'ERR_CROSS_PORTFOLIO_CONFLICT',
-          message:
-            'This email is associated with an existing account or registration request. Contact the authorized administrator before registering again.',
-        };
-      }
-      return {
-        eligible: false,
-        conflictingScope: 'same_portfolio',
-        errorCode:
-          r.status === 'AWAITING_VERIFICATION'
-            ? 'ERR_ACCOUNT_AWAITING_VERIFICATION'
-            : r.status === 'PROVISIONING_FAILED'
-              ? 'ERR_ACCOUNT_PROVISIONING_FAILED'
-              : 'ERR_DUPLICATE_REQUEST',
-        existingRequestId: r.id,
-        existingStatus: r.status,
-        suggestedAction:
-          r.status === 'AWAITING_VERIFICATION'
-            ? 'RESEND_OR_REVOKE'
-            : r.status === 'PROVISIONING_FAILED'
-              ? 'RETRY_OR_CANCEL'
-              : 'REVIEW_OR_CANCEL',
-        message: `An existing request (${r.status}) already exists in your scope`,
+        conflictingScope: result.conflictingScope,
+        errorCode: result.errorCode,
+        ...(result.existingProfileId ? { existingProfileId: result.existingProfileId } : {}),
+        ...(result.existingRequestId ? { existingRequestId: result.existingRequestId } : {}),
+        ...(result.existingStatus ? { existingStatus: result.existingStatus } : {}),
+        ...(result.suggestedAction ? { suggestedAction: result.suggestedAction } : {}),
+        message: result.message,
       };
     }
 
@@ -1364,21 +1467,50 @@ export class AccountRequestsService {
       );
       await client.query(
         `UPDATE public.employee_enrollment
-         SET is_active = FALSE
+         SET is_active = FALSE,
+             email = $3
          WHERE organization_id = $1 AND UPPER(btrim(employee_id)) = $2`,
-        [actor.organizationId, target.employee_id.trim().toUpperCase()],
+        [actor.organizationId, target.employee_id.trim().toUpperCase(), archivedEmail],
       );
-      await client.query(
-        `UPDATE public.account_creation_requests
-         SET status = 'EXPIRED',
-             rejection_reason = $2,
-             rejected_by = $3,
-             rejected_at = NOW(),
-             updated_at = NOW()
-         WHERE provisioned_profile_id = $1
-           AND status IN ('PENDING_APPROVAL', 'PROVISIONING_FAILED')`,
-        [targetProfileId, reason, actor.id],
-      );
+
+      let pendingSchemaClosure = false;
+      await client.query('SAVEPOINT sp_close_acr');
+      try {
+        await client.query(
+          `UPDATE public.account_creation_requests
+           SET status = 'CLOSED',
+               rejection_reason = $2,
+               rejected_by = $3,
+               rejected_at = NOW(),
+               updated_at = NOW()
+           WHERE provisioned_profile_id = $1
+             AND status IN ('PENDING_APPROVAL', 'APPROVED_PROVISIONING', 'AWAITING_VERIFICATION', 'PROVISIONING_FAILED', 'ACTIVE')`,
+          [targetProfileId, reason, actor.id],
+        );
+        await client.query('RELEASE SAVEPOINT sp_close_acr');
+      } catch {
+        await client.query('ROLLBACK TO SAVEPOINT sp_close_acr');
+        await client.query('RELEASE SAVEPOINT sp_close_acr');
+        await client.query(
+          `UPDATE public.account_creation_requests
+           SET status = 'EXPIRED',
+               rejection_reason = $2,
+               rejected_by = $3,
+               rejected_at = NOW(),
+               updated_at = NOW()
+           WHERE provisioned_profile_id = $1
+             AND status IN ('PENDING_APPROVAL', 'PROVISIONING_FAILED')`,
+          [targetProfileId, reason, actor.id],
+        );
+        const remRes = await client.query<{ count: string }>(
+          `SELECT COUNT(*)::text AS count
+           FROM public.account_creation_requests
+           WHERE provisioned_profile_id = $1
+             AND status IN ('APPROVED_PROVISIONING', 'AWAITING_VERIFICATION', 'ACTIVE')`,
+          [targetProfileId],
+        );
+        pendingSchemaClosure = Number(remRes.rows[0]?.count ?? '0') > 0;
+      }
 
       await this.audit.record(
         {
@@ -1392,28 +1524,72 @@ export class AccountRequestsService {
           entityType: 'profile',
           entityId: targetProfileId,
           previousValues: { employeeId: target.employee_id, email: target.email, status: target.account_status },
-          newValues: { status: 'suspended', archivedEmail, reason },
+          newValues: { status: 'suspended', archivedEmail, reason, pendingSchemaClosure },
           reason,
           result: 'success',
         },
         client,
       );
 
-      return { id: targetProfileId, employeeId: target.employee_id, previousEmail: target.email };
+      return {
+        id: targetProfileId,
+        employeeId: target.employee_id,
+        previousEmail: target.email,
+        archivedEmail,
+        pendingSchemaClosure,
+      };
     });
 
     const admin = this.db.getSupabaseAdmin();
-    await admin.auth.admin.deleteUser?.(targetProfileId).catch(() => {});
-    await this.redis.invalidateUserAuthCache(targetProfileId).catch(() => {});
-    if (typeof this.redis.del === 'function') {
-      await this.redis.del(`sf:auth:purpose_grant:${targetProfileId}`).catch(() => {});
+    if (typeof admin?.auth?.admin?.updateUserById !== 'function') {
+      throw new ServiceUnavailableException({
+        errorCode: 'ERR_ACCOUNT_CLOSURE_AUTH_FAILED',
+        message: 'Supabase Auth admin client is unavailable; profile archived locally, retry closure to archive Auth identity.',
+        retryable: true,
+      });
+    }
+
+    const authUpdate = await admin.auth.admin.updateUserById(targetProfileId, {
+      email: closed.archivedEmail,
+      email_confirm: true,
+      ban_duration: '876000h',
+      user_metadata: {
+        accountClosed: true,
+        closedAt: new Date().toISOString(),
+        closedBy: actor.id,
+      },
+    });
+    if (authUpdate?.error) {
+      throw new ServiceUnavailableException({
+        errorCode: 'ERR_ACCOUNT_CLOSURE_AUTH_FAILED',
+        message: `Profile archived locally, but auth identity closure failed: ${authUpdate.error.message}`,
+        retryable: true,
+      });
+    }
+
+    let cacheInvalidated = true;
+    try {
+      await this.redis.invalidateUserAuthCache(targetProfileId);
+      if (typeof this.redis.del === 'function') {
+        await this.redis.del(`sf:auth:purpose_grant:${targetProfileId}`);
+      }
+    } catch (err) {
+      cacheInvalidated = false;
+      this.logger.warn(
+        `Auth cache invalidation failed during closeEmployeeAccount for ${targetProfileId}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
     }
 
     return {
       closed: true,
       id: closed.id,
       employeeId: closed.employeeId,
-      emailReleasedForReuse: true,
+      archivedEmail: closed.archivedEmail,
+      cacheInvalidated,
+      pendingSchemaClosure: closed.pendingSchemaClosure,
+      emailReleasedForReuse: !closed.pendingSchemaClosure,
     };
   }
 
@@ -1503,6 +1679,8 @@ export class AccountRequestsService {
            WHERE id = $1`,
           [requestId, actor.id, reason, resubmissionAllowed],
         );
+
+        await this.releaseUnlinkedEnrollmentEmail(client, req);
 
         await this.audit.record(
           {

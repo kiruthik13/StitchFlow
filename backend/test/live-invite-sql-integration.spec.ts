@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { ForbiddenException, ConflictException } from '@nestjs/common';
+import { ForbiddenException, ConflictException, ServiceUnavailableException } from '@nestjs/common';
+import { createClient } from '@supabase/supabase-js';
 import { Client } from 'pg';
 import { AccountRequestsService } from '../src/modules/users/account-requests.service';
 import { AuditService } from '../src/modules/audit/audit.service';
@@ -8,19 +9,21 @@ import { DatabaseService } from '../src/database/database.service';
 import { RedisService } from '../src/modules/redis/redis.service';
 import { AuthenticatedUser } from '../src/common/types/auth-user.type';
 
-function resolveDatabaseUrl(): string | null {
-  if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
+function resolveEnvVar(name: string): string | null {
+  if (process.env[name]) return process.env[name]!;
   const envPath = path.resolve(__dirname, '../.env');
   if (!fs.existsSync(envPath)) return null;
   const line = fs
     .readFileSync(envPath, 'utf8')
     .split(/\r?\n/)
-    .find((l) => l.startsWith('DATABASE_URL='));
+    .find((l) => l.startsWith(`${name}=`));
   if (!line) return null;
-  return line.slice(13).trim().replace(/^["']|["']$/g, '');
+  return line.slice(name.length + 1).trim().replace(/^["']|["']$/g, '');
 }
 
-const DB_URL = resolveDatabaseUrl();
+const DB_URL = resolveEnvVar('DATABASE_URL');
+const SUPABASE_URL = resolveEnvVar('SUPABASE_URL');
+const SUPABASE_SERVICE_ROLE_KEY = resolveEnvVar('SUPABASE_SERVICE_ROLE_KEY');
 const ORG_ID = '11111111-1111-1111-1111-111111111111';
 const FAC_TPR_1 = '22222222-2222-2222-2222-222222222201';
 const FAC_BLR_2 = '22222222-2222-2222-2222-222222222202';
@@ -77,10 +80,6 @@ describeIfDb('Live PostgreSQL Integration: Direct Invite SQL & Multi-MD Portfoli
     await client.query('BEGIN');
     try {
       const syntheticAuthId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeee99';
-      await client.query(
-        `INSERT INTO auth.users (id, email, aud, role) VALUES ($1, 'blr.test1@stitchflow.test', 'authenticated', 'authenticated') ON CONFLICT (id) DO NOTHING`,
-        [syntheticAuthId],
-      );
 
       const fakeDb = {
         query: (sql: string, params?: unknown[]) => client.query(sql, params),
@@ -98,11 +97,25 @@ describeIfDb('Live PostgreSQL Integration: Direct Invite SQL & Multi-MD Portfoli
         getSupabaseAdmin: () => ({
           auth: {
             admin: {
-              inviteUserByEmail: jest.fn().mockResolvedValue({
-                data: { user: { id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeee99' } },
-                error: null,
+              inviteUserByEmail: jest.fn(async (email: string) => {
+                await client.query(
+                  `INSERT INTO auth.users (id, email, aud, role) VALUES ($1, $2, 'authenticated', 'authenticated') ON CONFLICT (id) DO NOTHING`,
+                  [syntheticAuthId, email],
+                );
+                return {
+                  data: { user: { id: syntheticAuthId } },
+                  error: null,
+                };
               }),
-              deleteUser: jest.fn().mockResolvedValue({ data: {}, error: null }),
+              updateUserById: jest.fn(async (uid: string, attrs: { email?: string }) => {
+                if (attrs.email) {
+                  await client.query(`UPDATE auth.users SET email = $2, banned_until = NOW() + INTERVAL '100 years' WHERE id = $1`, [
+                    uid,
+                    attrs.email,
+                  ]);
+                }
+                return { data: { user: { id: uid, email: attrs.email } }, error: null };
+              }),
             },
           },
         }),
@@ -219,11 +232,30 @@ describeIfDb('Live PostgreSQL Integration: Direct Invite SQL & Multi-MD Portfoli
       });
       expect(eligAfterCancel.eligible).toBe(true);
 
-      // 6. Close account preserves profile + audit history, invalidates cache, and releases email for reuse
+      // 6. Close account preserves profile + audit history, invalidates cache, and reports pre-migration schema state honestly
       const closeRes = await service.closeEmployeeAccount(md03, syntheticAuthId, { reason: 'Left factory' });
       expect(closeRes.closed).toBe(true);
-      expect(closeRes.emailReleasedForReuse).toBe(true);
+      expect(closeRes.pendingSchemaClosure).toBe(true);
+      expect(closeRes.emailReleasedForReuse).toBe(false);
       expect(redis.invalidateUserAuthCache).toHaveBeenCalledWith(syntheticAuthId);
+
+      // 6b. Dry-run proposed migration 202612070030 inside ROLLBACK: idempotent re-closure transitions AWAITING_VERIFICATION -> CLOSED & releases email
+      const migPath = path.resolve(
+        __dirname,
+        '../../supabase/migrations/202612070030_proposed_account_lifecycle_and_recovery.sql',
+      );
+      const migSql = fs
+        .readFileSync(migPath, 'utf8')
+        .replace(/^\s*BEGIN;\s*$/gm, '')
+        .replace(/^\s*COMMIT;\s*$/gm, '');
+      await client.query(migSql);
+
+      const closeAfterMig = await service.closeEmployeeAccount(md03, syntheticAuthId, {
+        reason: 'Idempotent closure after 0030',
+      });
+      expect(closeAfterMig.closed).toBe(true);
+      expect(closeAfterMig.pendingSchemaClosure).toBe(false);
+      expect(closeAfterMig.emailReleasedForReuse).toBe(true);
 
       const eligAfterClose = await service.checkReRegistrationEligibility(md03, {
         employeeId: 'EMP-BLR-REHIRED',
@@ -231,6 +263,37 @@ describeIfDb('Live PostgreSQL Integration: Direct Invite SQL & Multi-MD Portfoli
         factoryId: FAC_BLR_2,
       });
       expect(eligAfterClose.eligible).toBe(true);
+
+      // 6c. NULL-safe check: AWAITING_VERIFICATION row with provisioned_profile_id = NULL is NOT silently bypassed
+      await client.query(
+        `INSERT INTO public.account_creation_requests (
+           organization_id, factory_id, employee_id, full_name, email,
+           requested_role, resolved_role, portfolio_md_id, status, enrollment_verified
+         ) VALUES ($1, $2, 'EMP-BLR-NULLPROF', 'Null Prof', 'blr.nullprof@stitchflow.test', 'operator', 'operator', $3, 'PENDING_APPROVAL', TRUE)`,
+        [ORG_ID, FAC_BLR_2, MD03_ID],
+      );
+      const eligNullProf = await service.checkReRegistrationEligibility(md03, {
+        employeeId: 'EMP-BLR-NULLPROF',
+        email: 'blr.nullprof@stitchflow.test',
+        factoryId: FAC_BLR_2,
+      });
+      expect(eligNullProf.eligible).toBe(false);
+      expect(eligNullProf.errorCode).toBe('ERR_DUPLICATE_REQUEST');
+
+      // 6d. EMP-1346 (MD01) cancel -> EMP-1044 (MD03) email reuse workflow inside ROLLBACK
+      const emp1346Req = await client.query(
+        `SELECT id FROM public.account_creation_requests WHERE organization_id = $1 AND employee_id = 'EMP-1346' LIMIT 1`,
+        [ORG_ID],
+      );
+      if (emp1346Req.rows.length > 0) {
+        await service.cancelRequest(md01, emp1346Req.rows[0].id, { reason: 'Authorized cancellation for reuse test' });
+        const elig1044 = await service.checkReRegistrationEligibility(md03, {
+          employeeId: 'EMP-1044',
+          email: 'kiruthikchidambaram04@gmail.com',
+          factoryId: FAC_BLR_2,
+        });
+        expect(elig1044.eligible).toBe(true);
+      }
 
       // 7. MD03 cannot close MD01's employee or run consistency audit outside scope
       const md01OpId = '448a9225-8a06-4c5f-a0b5-fb66cffe077c';
@@ -242,5 +305,181 @@ describeIfDb('Live PostgreSQL Integration: Direct Invite SQL & Multi-MD Portfoli
     } finally {
       await client.query('ROLLBACK');
     }
-  });
+  }, 30000);
+
+  it('surfaces Auth updateUserById failure as ServiceUnavailableException instead of returning emailReleasedForReuse: true', async () => {
+    await client.query('BEGIN');
+    try {
+      const syntheticId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeee98';
+      await client.query(
+        `INSERT INTO auth.users (id, email, aud, role) VALUES ($1, 'blr.authfail@stitchflow.test', 'authenticated', 'authenticated') ON CONFLICT (id) DO NOTHING`,
+        [syntheticId],
+      );
+      await client.query(
+        `INSERT INTO public.profiles (id, organization_id, employee_id, name, email, role_code, account_status)
+         VALUES ($1, $2, 'EMP-BLR-AF1', 'Auth Fail Test', 'blr.authfail@stitchflow.test', 'operator', 'active')`,
+        [syntheticId, ORG_ID],
+      );
+      await client.query(
+        `INSERT INTO public.user_assignments (profile_id, factory_id, is_primary, is_active, is_md_owner)
+         VALUES ($1, $2, TRUE, TRUE, FALSE)`,
+        [syntheticId, FAC_BLR_2],
+      );
+      await client.query(
+        `INSERT INTO public.employee_enrollment (organization_id, factory_id, employee_id, email, intended_role, is_active)
+         VALUES ($1, $2, 'EMP-BLR-AF1', 'blr.authfail@stitchflow.test', 'operator', TRUE)`,
+        [ORG_ID, FAC_BLR_2],
+      );
+
+      const fakeDb = {
+        query: (sql: string, params?: unknown[]) => client.query(sql, params),
+        withTransaction: async <T>(cb: (c: Client) => Promise<T>): Promise<T> => {
+          await client.query('SAVEPOINT sp_tx_af');
+          try {
+            const out = await cb(client);
+            await client.query('RELEASE SAVEPOINT sp_tx_af');
+            return out;
+          } catch (err) {
+            await client.query('ROLLBACK TO SAVEPOINT sp_tx_af');
+            throw err;
+          }
+        },
+        getSupabaseAdmin: () => ({
+          auth: {
+            admin: {
+              updateUserById: jest.fn().mockResolvedValue({
+                data: { user: null },
+                error: { message: 'Simulated Auth rate limit / outage' },
+              }),
+            },
+          },
+        }),
+      } as unknown as DatabaseService;
+
+      const redis = {
+        invalidateUserAuthCache: jest.fn().mockResolvedValue(undefined),
+        del: jest.fn().mockResolvedValue(undefined),
+      } as unknown as RedisService;
+
+      const service = new AccountRequestsService(fakeDb, redis, new AuditService(fakeDb));
+      const md03: AuthenticatedUser = {
+        id: MD03_ID,
+        organizationId: ORG_ID,
+        assignedFactoryIds: [FAC_BLR_2],
+        primaryFactoryId: FAC_BLR_2,
+        role: 'md',
+        accountStatus: 'active',
+        employeeId: 'EMP-MD03',
+        email: 'kiruthikbairavan12@gmail.com',
+        name: 'kiruthik chidambaram',
+        permissions: ['CAN_MANAGE_USERS'],
+      };
+
+      await expect(service.closeEmployeeAccount(md03, syntheticId, { reason: 'Auth fail check' })).rejects.toThrow(
+        ServiceUnavailableException,
+      );
+    } finally {
+      await client.query('ROLLBACK');
+    }
+  }, 30000);
+
+  it('performs non-destructive closure against real Supabase Auth without cascading profile deletion', async () => {
+    if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
+      return;
+    }
+
+    const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+      auth: { persistSession: false },
+    });
+    const testEmail = `sf.closure.${Date.now()}@example.com`;
+    const created = await supabaseAdmin.auth.admin.createUser({
+      email: testEmail,
+      password: 'TempClosureTest!2026',
+      email_confirm: true,
+    });
+    expect(created.error).toBeNull();
+    const ephemeralUserId = created.data.user!.id;
+
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `INSERT INTO public.profiles (id, organization_id, employee_id, name, email, role_code, account_status)
+         VALUES ($1, $2, 'EMP-BLR-REALAUTH', 'Real Auth Closure', $3, 'operator', 'active')`,
+        [ephemeralUserId, ORG_ID, testEmail],
+      );
+      await client.query(
+        `INSERT INTO public.user_assignments (profile_id, factory_id, is_primary, is_active, is_md_owner)
+         VALUES ($1, $2, TRUE, TRUE, FALSE)`,
+        [ephemeralUserId, FAC_BLR_2],
+      );
+      await client.query(
+        `INSERT INTO public.employee_enrollment (organization_id, factory_id, employee_id, email, intended_role, is_active)
+         VALUES ($1, $2, 'EMP-BLR-REALAUTH', $3, 'operator', TRUE)`,
+        [ORG_ID, FAC_BLR_2, testEmail],
+      );
+
+      const fakeDb = {
+        query: (sql: string, params?: unknown[]) => client.query(sql, params),
+        withTransaction: async <T>(cb: (c: Client) => Promise<T>): Promise<T> => {
+          await client.query('SAVEPOINT sp_tx_real');
+          try {
+            const out = await cb(client);
+            await client.query('RELEASE SAVEPOINT sp_tx_real');
+            return out;
+          } catch (err) {
+            await client.query('ROLLBACK TO SAVEPOINT sp_tx_real');
+            throw err;
+          }
+        },
+        getSupabaseAdmin: () => supabaseAdmin,
+      } as unknown as DatabaseService;
+
+      const redis = {
+        invalidateUserAuthCache: jest.fn().mockResolvedValue(undefined),
+        del: jest.fn().mockResolvedValue(undefined),
+      } as unknown as RedisService;
+
+      const service = new AccountRequestsService(fakeDb, redis, new AuditService(fakeDb));
+      const md03: AuthenticatedUser = {
+        id: MD03_ID,
+        organizationId: ORG_ID,
+        assignedFactoryIds: [FAC_BLR_2],
+        primaryFactoryId: FAC_BLR_2,
+        role: 'md',
+        accountStatus: 'active',
+        employeeId: 'EMP-MD03',
+        email: 'kiruthikbairavan12@gmail.com',
+        name: 'kiruthik chidambaram',
+        permissions: ['CAN_MANAGE_USERS'],
+      };
+
+      const closeRes = await service.closeEmployeeAccount(md03, ephemeralUserId, {
+        reason: 'Real Supabase Auth non-destructive closure test',
+      });
+      expect(closeRes.closed).toBe(true);
+      expect(closeRes.emailReleasedForReuse).toBe(true);
+
+      const profCheck = await client.query(`SELECT account_status, email FROM public.profiles WHERE id = $1`, [
+        ephemeralUserId,
+      ]);
+      expect(profCheck.rows).toHaveLength(1);
+      expect(profCheck.rows[0].account_status).toBe('suspended');
+      expect(profCheck.rows[0].email).toBe(`closed+${ephemeralUserId}@archived.stitchflow.local`);
+
+      const authCheck = await supabaseAdmin.auth.admin.getUserById(ephemeralUserId);
+      expect(authCheck.error).toBeNull();
+      expect(authCheck.data.user?.email).toBe(`closed+${ephemeralUserId}@archived.stitchflow.local`);
+      expect(authCheck.data.user?.banned_until).toBeTruthy();
+
+      const eligAfter = await service.checkReRegistrationEligibility(md03, {
+        employeeId: 'EMP-BLR-REUSE-REAL',
+        email: testEmail,
+        factoryId: FAC_BLR_2,
+      });
+      expect(eligAfter.eligible).toBe(true);
+    } finally {
+      await client.query('ROLLBACK').catch(() => {});
+      await supabaseAdmin.auth.admin.deleteUser(ephemeralUserId).catch(() => {});
+    }
+  }, 30000);
 });
