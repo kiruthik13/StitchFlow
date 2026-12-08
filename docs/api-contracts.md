@@ -32,14 +32,21 @@ All endpoints return structured JSON and stable `errorCode` keys for frontend `i
 | `GET` | `/api/v1/auth/me` | Authenticated | Return current profile, assignments, and server-verified permissions |
 | `GET` | `/api/v1/users` | `CAN_MANAGE_USERS` | List organization/factory-scoped employees |
 | `GET/POST/PATCH` | `/api/v1/users/roster`, `/roster/:employeeId` | `CAN_MANAGE_USERS` | Provision and update pre-enrolled employee roster entries |
-| `GET` | `/api/v1/users/registration-requests` | `CAN_APPROVE_SUBORDINATE_ACCOUNTS` / `CAN_MANAGE_USERS` | List paginated scoped account creation requests (`status`, `factoryId`, `role`, `search`, `page`, `limit`) |
-| `GET` | `/api/v1/users/registration-requests/pending-count` | `CAN_APPROVE_SUBORDINATE_ACCOUNTS` / `CAN_MANAGE_USERS` | Pending, failed-provisioning, and awaiting-verification request counts within actor scope |
-| `GET` | `/api/v1/users/registration-requests/:id`, `/:id/status` | `CAN_APPROVE_SUBORDINATE_ACCOUNTS` / `CAN_MANAGE_USERS` | Retrieve scoped request details and status |
-| `POST` | `/api/v1/users/registration-requests/:id/approve`, `/:id/reject` | `CAN_APPROVE_SUBORDINATE_ACCOUNTS` / `CAN_MANAGE_USERS` | Approve (idempotent Auth+profile provisioning + setup email) or reject request strictly within superior hierarchy |
-| `POST` | `/api/v1/users/registration-requests/:id/retry-provisioning`, `/:id/resend-setup` | `CAN_APPROVE_SUBORDINATE_ACCOUNTS` / `CAN_MANAGE_USERS` | Recover `PROVISIONING_FAILED` requests and resend approved setup instructions |
+| `POST` | `/api/v1/users/invite` | `CAN_MANAGE_USERS` (MD / FM) | Directly invite an employee within authorized factory scope (`evaluateIdentityConflict()` + `employee_enrollment` upsert + `account_creation_requests`) |
+| `GET` | `/api/v1/users/reregistration-eligibility` | `CAN_MANAGE_USERS` (MD / FM) | Unified pre-flight conflict check across `profiles`, `account_creation_requests`, `employee_enrollment`, and `auth.users` |
+| `GET` | `/api/v1/users/consistency-audit` | `CAN_MANAGE_USERS` (MD / FM) | Scoped dry-run consistency audit for inactive assignments and orphan registration requests |
+| `POST` | `/api/v1/users/roster/revoke-invite` | `CAN_MANAGE_USERS` | Revoke an unused pre-enrolled invitation token |
+| `GET` | `/api/v1/users/registration-requests` | `CAN_MANAGE_USERS` | List paginated scoped account creation requests (`status`, `factoryId`, `role`, `search`, `page`, `limit`) |
+| `GET` | `/api/v1/users/registration-requests/pending-count` | `CAN_MANAGE_USERS` | Pending, failed-provisioning, and awaiting-verification request counts within actor scope |
+| `GET` | `/api/v1/users/registration-requests/:id`, `/:id/status` | `CAN_MANAGE_USERS` | Retrieve scoped request details and status |
+| `POST` | `/api/v1/users/registration-requests/:id/approve`, `/:id/reject` | `CAN_MANAGE_USERS` | Approve (idempotent Auth+profile provisioning + setup email) or reject request strictly within superior hierarchy (unlinked rejection releases `employee_enrollment.email`) |
+| `POST` | `/api/v1/users/registration-requests/:id/retry-provisioning`, `/:id/resend-setup` | `CAN_MANAGE_USERS` | Recover `PROVISIONING_FAILED` requests and resend approved setup instructions |
+| `POST` | `/api/v1/users/registration-requests/:id/revoke`, `/:id/cancel` | `CAN_MANAGE_USERS` | Expire/revoke awaiting, pending, or failed requests; archives unlinked `employee_enrollment.email` (validating factory + email) and non-destructively archives Auth identity if provisioned |
+| `GET` | `/api/v1/users/registration-requests/:id/audit` | `CAN_MANAGE_USERS` | Retrieve scoped audit trail for an account creation request |
 | `PATCH` | `/api/v1/users/:id/approval` | `CAN_MANAGE_USERS` | Approve/reject pending employee & assign role/factory/line (blocks peer `md` escalation) |
 | `PATCH` | `/api/v1/users/:id/status` | `CAN_MANAGE_USERS` | Activate/suspend account |
 | `PATCH` | `/api/v1/users/:id/factories` | `CAN_MANAGE_USERS` (MD only) | Assign multi-factory (`factory-manager` only) or switch single-factory assignment within acting MD's portfolio |
+| `POST` | `/api/v1/users/:id/close` | `CAN_MANAGE_USERS` (MD / FM) | Non-destructively close employee account (`profiles` archived & suspended, `auth.users` email archived + banned via `updateUserById`, fail-closed Redis cache invalidation) |
 | `POST` | `/api/v1/governance/mds/enroll` | `PlatformAdminGuard` (`X-Platform-Admin-Key`) | Enroll independent Managing Director with explicit unowned initial factories |
 | `PATCH` | `/api/v1/governance/mds/:id/activate` | `PlatformAdminGuard` (`X-Platform-Admin-Key`) | Activate verified MD after exclusive ownership validation |
 | `PATCH` | `/api/v1/governance/mds/:id/factories` | `PlatformAdminGuard` (`X-Platform-Admin-Key`) | Assign additional unowned factories to an MD portfolio |

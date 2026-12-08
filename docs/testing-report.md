@@ -1,12 +1,25 @@
 # StitchFlow — Testing & Verification Report
 
-**Test Execution Date:** 2026-12-04  
-**Git Commit:** Full-stack audit & remediation working tree  
-**Environment:** Windows (local workstation), Node.js v22.23.5, PostgreSQL 18.7 (isolated local staging), TypeScript 6.0 (frontend), NestJS 10 / Jest 29 (backend)
+**Test Execution Date:** 2026-12-08  
+**Git Commit:** `7ab252fc6299d761548e474390b8f1726258b37b` (Railway deployment `bd4d54ff-6a5c-448b-b9bf-685e4c45cedb` `SUCCESS`)  
+**Environment:** Windows (local workstation), Node.js v22.23.5, Live Supabase PostgreSQL 17 (`29/29` migrations applied; `202612070030` dry-run via `ROLLBACK`), Real Supabase Auth Admin/Anon, TypeScript (frontend), NestJS 10 / Jest 29 (backend)
 
 ---
 
-## 1. Executed Automated Checks (2026-11-27)
+## 1. Latest Automated Checks (2026-12-08)
+
+| Check | Command | Result | Details |
+|---|---|---|---|
+| **Frontend TypeScript** | `npm run ts-check` (`tsc --noEmit`) | **PASSED** (exit 0) | 0 type errors across `app/` and `src/` |
+| **Multilingual Parity Gate** | `npm run i18n:check` (`node scripts/i18n-check.js`) | **PASSED** (exit 0) | Scanned 9 namespaces (`1084` keys × `3` languages: `en`, `ta`, `hi`) and `1804` static `t()` calls across `195` files; 0 missing/orphaned/mismatch |
+| **Backend Build** | `cd backend && npm run build` (`nest build`) | **PASSED** (exit 0) | Clean NestJS compilation |
+| **Full Backend Test Suite** | `cd backend && npm test -- --runInBand` | **PASSED** (exit 0) | **36/36 suites passed, 240/240 tests passed** (clean exit without `--forceExit`) |
+| **Live SQL + Supabase Auth Integration** | `test/live-invite-sql-integration.spec.ts` (included in Jest run) | **PASSED** (6/6) | Verified `MD01`/`MD03` factory isolation, `inviteEmployeeDirectly` + `202612070030` `ROLLBACK` dry-run, NULL-safe request check, `releaseUnlinkedEnrollmentEmail` factory+email guard, Auth & Redis fail-closed `ServiceUnavailableException`, and real Supabase Auth non-destructive closure + `JwtAuthGuard` old-JWT denial |
+| **Railway Production Health** | `GET https://stitchflow-backend-production-e577ff0c.up.railway.app/api/v1/health` | **PASSED** (`200 OK`) | `status: "ok"`, `database: "up"`, `redis: "up"`, `appliedMigrations: 29`, `latestMigration: "202612070029_restrict_account_approval_to_md_fm.sql"` |
+
+---
+
+## 2. Historical Automated Checks (2026-12-04)
 
 | Check | Command | Result | Details |
 |---|---|---|---|
