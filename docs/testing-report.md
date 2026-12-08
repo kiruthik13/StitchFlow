@@ -15,7 +15,7 @@
 | **Backend Build** | `cd backend && npm run build` (`nest build`) | **PASSED** (exit 0) | Clean NestJS compilation |
 | **Full Backend Test Suite** | `cd backend && npm test -- --runInBand` | **PASSED** (exit 0) | **36/36 suites passed, 240/240 tests passed** (clean exit without `--forceExit`) |
 | **Live SQL + Supabase Auth Integration** | `test/live-invite-sql-integration.spec.ts` (included in Jest run) | **PASSED** (6/6) | Verified `MD01`/`MD03` factory isolation, `inviteEmployeeDirectly` + `202612070030` `ROLLBACK` dry-run, NULL-safe request check, `releaseUnlinkedEnrollmentEmail` factory+email guard, Auth & Redis fail-closed `ServiceUnavailableException`, and real Supabase Auth non-destructive closure + `JwtAuthGuard` old-JWT denial |
-| **Railway Production Health** | `GET https://stitchflow-backend-production-e577ff0c.up.railway.app/api/v1/health` | **PASSED** (`200 OK`) | `status: "ok"`, `database: "up"`, `redis: "up"`, `appliedMigrations: 29`, `latestMigration: "202612070029_restrict_account_approval_to_md_fm.sql"` |
+| **Railway Production Health** | `GET https://stitchflow-backend-production-e577ff0c.up.railway.app/api/v1/health` | **PASSED** (`200 OK`) | `status: "ok"`, `database: "up"`, `redis: "up"`, `appliedMigrations: 30`, `latestMigration: "202612070030_proposed_account_lifecycle_and_recovery.sql"` |
 
 ---
 

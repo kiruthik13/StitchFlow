@@ -240,11 +240,11 @@ describeIfDb('Live PostgreSQL Integration: Direct Invite SQL & Multi-MD Portfoli
       });
       expect(eligAfterCancel.eligible).toBe(true);
 
-      // 6. Close account preserves profile + audit history, invalidates cache, and reports pre-migration schema state honestly
+      // 6. Close account preserves profile + audit history, invalidates cache, and releases email immediately with 202612070030 applied
       const closeRes = await service.closeEmployeeAccount(md03, syntheticAuthId, { reason: 'Left factory' });
       expect(closeRes.closed).toBe(true);
-      expect(closeRes.pendingSchemaClosure).toBe(true);
-      expect(closeRes.emailReleasedForReuse).toBe(false);
+      expect(closeRes.pendingSchemaClosure).toBe(false);
+      expect(closeRes.emailReleasedForReuse).toBe(true);
       expect(redis.invalidateUserAuthCache).toHaveBeenCalledWith(syntheticAuthId);
 
       // 6b. Dry-run proposed migration 202612070030 inside ROLLBACK: idempotent re-closure transitions AWAITING_VERIFICATION -> CLOSED & releases email
